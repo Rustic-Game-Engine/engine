@@ -730,9 +730,26 @@ mod tests {
         client
             .set_receive_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        client
-            .send(1, &ProtocolMessage::Control(ControlRequest::Pause))
-            .unwrap();
+        while !matches!(
+            client.receive().unwrap().message,
+            ProtocolMessage::Ready { .. }
+        ) {}
+        let control = |client: &mut AuthenticatedConnection, id, request| {
+            client.send(id, &ProtocolMessage::Control(request)).unwrap();
+            loop {
+                match client.receive().unwrap().message {
+                    ProtocolMessage::ControlAck(ack) => {
+                        assert_eq!(ack.request, request);
+                        break;
+                    }
+                    ProtocolMessage::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+        };
+        // Read each frame and acknowledgement before sending the next request.
+        // A Windows named pipe can block while the peer's receive buffer is full.
+        control(&mut client, 1, ControlRequest::Pause);
         for event in [
             WindowInputEvent::Key(KeyEvent {
                 key: "KeyW".into(),
@@ -764,9 +781,7 @@ mod tests {
                     )
                     .unwrap();
             }
-            client
-                .send(3, &ProtocolMessage::Control(ControlRequest::FrameAdvance))
-                .unwrap();
+            control(&mut client, 3, ControlRequest::FrameAdvance);
             client
                 .send(4, &ProtocolMessage::QueryEntity(entity_id.clone()))
                 .unwrap();
@@ -781,13 +796,7 @@ mod tests {
                 }
             }
         }
-        client
-            .send(5, &ProtocolMessage::Control(ControlRequest::Stop))
-            .unwrap();
-        while !matches!(
-            client.receive().unwrap().message,
-            ProtocolMessage::ControlAck(_)
-        ) {}
+        control(&mut client, 5, ControlRequest::Stop);
         assert!(server.join().unwrap().is_ok());
     }
 
