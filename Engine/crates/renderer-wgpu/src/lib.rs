@@ -1833,6 +1833,7 @@ impl SceneViewportRenderer {
             }
             pass.set_bind_group(1, self.surfaces.default_group(), &[]);
             pass.set_bind_group(2, self.reflections.get(None), &[]);
+            pass.set_bind_group(3, &self.shadows.bind, &[]);
             if let Some(grid) = &self.grid {
                 let key = u64::MAX;
                 if let Some(instance) = self.instances.get(&key) {
@@ -1847,7 +1848,6 @@ impl SceneViewportRenderer {
             // Record visible surfaces before drawing shells. Depth alone cannot
             // stop an expanded shell from covering concave or disconnected parts
             // of its own mesh; the stencil excludes visible selected surfaces.
-            pass.set_bind_group(3, &self.shadows.bind, &[]);
             for selected_pass in [false, true] {
                 for mesh in &scene.meshes {
                     if selected_pass
@@ -4032,7 +4032,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a graphics adapter; run explicitly for viewport qualification"]
-    fn viewport_renders_colored_selection_guides() {
+    fn viewport_renders_grid_and_colored_selection_guides() {
         let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
         let scene = ViewportScene {
             environment: engine_world::SceneEnvironment::default(),
@@ -4045,10 +4045,18 @@ mod tests {
                 vertices: vec![[-0.8, 0.0, 0.2], [0.8, 0.0, 0.2]],
                 color: [0.1, 0.8, 1.0, 1.0],
             }],
-            grid_vertices: Vec::new(),
+            grid_vertices: vec![[-0.8, 0.5, 0.2], [0.8, 0.5, 0.2]],
             clear_color: [0.0, 0.0, 0.0, 1.0],
         };
         let frame = renderer.render(64, 64, &scene).unwrap().unwrap();
+        let grid_region = &frame.rgba8[..24 * 64 * 4];
+        assert!(
+            grid_region
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] > 0)
+        );
         assert!(
             frame
                 .rgba8

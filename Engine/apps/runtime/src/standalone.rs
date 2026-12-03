@@ -1,20 +1,22 @@
 //! A distributable game uses this executable as its window and an isolated child simulation.
 use super::RuntimeWindowApp;
 use engine_play::pointer_input::{PointerDevice, PointerEvent, PointerPhase};
+use engine_play::window_input::{
+    MouseButton as GameMouseButton, WHEEL_PIXELS_PER_LINE, WindowInputEvent,
+};
 use engine_play::{ControlRequest, PlayMode, PlaySnapshot, RuntimeLaunch, SupervisedRuntime};
-use std::collections::BTreeSet;
+use engine_scripting::{KeyEvent, KeyEventState};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::PhysicalKey;
 
 pub(super) struct Standalone {
     runtime: SupervisedRuntime,
     _session: tempfile::TempDir,
-    keys: BTreeSet<String>,
     cursor: [f64; 2],
     mouse_down: bool,
 }
@@ -50,7 +52,6 @@ pub(super) fn run(executable: &Path) -> Result<(), String> {
     app.standalone = Some(Standalone {
         runtime,
         _session: session,
-        keys: BTreeSet::new(),
         cursor: [0.0; 2],
         mouse_down: false,
     });
@@ -89,32 +90,38 @@ impl Standalone {
     }
     pub(super) fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         self.runtime
-            .set_viewport_extent(engine_play::game_view_extent([width, height]))
+            .set_viewport_extent([width, height])
             .map_err(|e| e.to_string())
     }
     pub(super) fn stop(&mut self) -> Result<(), String> {
         self.runtime.stop().map(|_| ()).map_err(|e| e.to_string())
     }
-    pub(super) fn event(&mut self, event: &WindowEvent, size: [u32; 2]) -> Result<(), String> {
+    pub(super) fn event(
+        &mut self,
+        event: &WindowEvent,
+        size: [u32; 2],
+        scale_factor: f64,
+    ) -> Result<(), String> {
         match event {
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(key) = key_name(&event.logical_key) {
-                    if event.state == ElementState::Pressed {
-                        self.keys.insert(key);
-                    } else {
-                        self.keys.remove(&key);
-                    }
-                    self.runtime
-                        .set_input_keys(self.keys.iter().cloned().collect())
-                        .map_err(|e| e.to_string())?;
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                if let Some(key) = key_name(event.physical_key) {
+                    self.send_input(WindowInputEvent::Key(KeyEvent {
+                        key,
+                        state: match event.state {
+                            ElementState::Pressed => KeyEventState::Pressed,
+                            ElementState::Released => KeyEventState::Released,
+                        },
+                        repeat: event.repeat,
+                    }))?;
                 }
             }
             WindowEvent::Focused(false) => {
-                self.keys.clear();
                 self.mouse_down = false;
-                self.runtime
-                    .set_input_keys(Vec::new())
-                    .map_err(|e| e.to_string())?;
+                self.send_input(WindowInputEvent::FocusLost)?;
                 self.runtime
                     .reset_pointer_input()
                     .map_err(|e| e.to_string())?;
@@ -131,19 +138,26 @@ impl Standalone {
                     )?;
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
+            WindowEvent::MouseInput { state, button, .. } => {
+                let inside = normalized(self.cursor, size)
+                    .is_some_and(|(p, _)| p.iter().all(|v| (0.0..=1.0).contains(v)));
+                if let Some(button) = mouse_button(*button) {
+                    self.send_input(WindowInputEvent::MouseButton {
+                        button,
+                        down: *state == ElementState::Pressed,
+                        inside,
+                    })?;
+                }
+                if *button != MouseButton::Left {
+                    return Ok(());
+                }
                 let phase = if *state == ElementState::Pressed {
                     PointerPhase::Start
                 } else {
                     PointerPhase::End
                 };
                 if phase == PointerPhase::Start {
-                    self.mouse_down = normalized(self.cursor, size)
-                        .is_some_and(|p| p.iter().all(|v| (0.0..=1.0).contains(v)));
+                    self.mouse_down = inside;
                 }
                 if self.mouse_down {
                     self.pointer(
@@ -157,6 +171,10 @@ impl Standalone {
                 if phase == PointerPhase::End {
                     self.mouse_down = false;
                 }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let [x, y] = wheel_lines(*delta, scale_factor);
+                self.send_input(WindowInputEvent::MouseWheel { x, y })?;
             }
             WindowEvent::CursorLeft { .. } => {
                 self.mouse_down = false;
@@ -183,6 +201,12 @@ impl Standalone {
         }
         Ok(())
     }
+
+    fn send_input(&mut self, event: WindowInputEvent) -> Result<(), String> {
+        self.runtime
+            .send_window_input(event)
+            .map_err(|e| e.to_string())
+    }
     fn pointer(
         &mut self,
         device: PointerDevice,
@@ -191,7 +215,7 @@ impl Standalone {
         position: [f64; 2],
         size: [u32; 2],
     ) -> Result<(), String> {
-        let Some(position) = normalized(position, size) else {
+        let Some((position, aspect)) = normalized(position, size) else {
             return Ok(());
         };
         if phase == PointerPhase::Start && !position.iter().all(|v| (0.0..=1.0).contains(v)) {
@@ -204,18 +228,37 @@ impl Standalone {
                 phase,
                 position,
                 pressure: 1.0,
-                aspect: 16.0 / 9.0,
+                aspect,
             }])
             .map_err(|e| e.to_string())
     }
 }
 
-fn key_name(key: &Key) -> Option<String> {
+fn key_name(key: PhysicalKey) -> Option<String> {
     match key {
-        Key::Character(value) => Some(value.to_ascii_uppercase()),
-        Key::Named(NamedKey::Space) => Some("Space".into()),
-        Key::Named(value) => Some(format!("{value:?}")),
-        _ => None,
+        PhysicalKey::Code(value) => Some(format!("{value:?}")),
+        PhysicalKey::Unidentified(_) => None,
+    }
+}
+
+fn mouse_button(button: MouseButton) -> Option<GameMouseButton> {
+    Some(match button {
+        MouseButton::Left => GameMouseButton::Left,
+        MouseButton::Right => GameMouseButton::Right,
+        MouseButton::Middle => GameMouseButton::Middle,
+        MouseButton::Back => GameMouseButton::Back,
+        MouseButton::Forward => GameMouseButton::Forward,
+        MouseButton::Other(_) => return None,
+    })
+}
+
+fn wheel_lines(delta: MouseScrollDelta, scale_factor: f64) -> [f64; 2] {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) => [f64::from(x), f64::from(y)],
+        MouseScrollDelta::PixelDelta(pixels) => {
+            let pixels_per_line = WHEEL_PIXELS_PER_LINE * scale_factor;
+            [pixels.x / pixels_per_line, pixels.y / pixels_per_line]
+        }
     }
 }
 
@@ -223,27 +266,33 @@ fn key_name(key: &Key) -> Option<String> {
     clippy::cast_possible_truncation,
     reason = "physical cursor coordinates are normalized to bounded game image coordinates"
 )]
-fn normalized(position: [f64; 2], [width, height]: [u32; 2]) -> Option<[f32; 2]> {
+fn normalized(position: [f64; 2], [width, height]: [u32; 2]) -> Option<([f32; 2], f32)> {
     if width == 0 || height == 0 {
         return None;
     }
-    let width = f64::from(width);
-    let height = f64::from(height);
-    let game_width = width.min(height * 16.0 / 9.0);
-    let game_height = height.min(width * 9.0 / 16.0);
-    Some([
-        ((position[0] - (width - game_width) / 2.0) / game_width) as f32,
-        ((position[1] - (height - game_height) / 2.0) / game_height) as f32,
-    ])
+    let [render_width, render_height] = engine_play::window_view_extent([width, height]);
+    Some((
+        [
+            (position[0] / f64::from(width)) as f32,
+            (position[1] / f64::from(height)) as f32,
+        ],
+        (f64::from(render_width) / f64::from(render_height)) as f32,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn pointer_mapping_matches_letterboxed_game_image() {
-        assert_eq!(normalized([500.0, 500.0], [1000, 1000]), Some([0.5, 0.5]));
-        assert!(normalized([500.0, 0.0], [1000, 1000]).unwrap()[1] < 0.0);
+    fn pointer_mapping_matches_resized_game_image() {
+        assert_eq!(
+            normalized([500.0, 500.0], [1000, 1000]),
+            Some(([0.5, 0.5], 1.0))
+        );
+        assert_eq!(
+            normalized([0.0, 0.0], [2000, 1000]),
+            Some(([0.0, 0.0], 2.0))
+        );
         assert_eq!(normalized([0.0, 0.0], [0, 0]), None);
     }
     #[test]
@@ -258,11 +307,33 @@ mod tests {
 
     #[test]
     fn standalone_keys_match_editor_key_names() {
-        assert_eq!(key_name(&Key::Character("w".into())), Some("W".into()));
-        assert_eq!(key_name(&Key::Named(NamedKey::Space)), Some("Space".into()));
+        use winit::keyboard::KeyCode;
+        for (code, name) in [
+            (KeyCode::KeyW, "KeyW"),
+            (KeyCode::ShiftRight, "ShiftRight"),
+            (KeyCode::Space, "Space"),
+            (KeyCode::ArrowUp, "ArrowUp"),
+        ] {
+            assert_eq!(key_name(PhysicalKey::Code(code)).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "wheel fixtures use exactly representable line deltas"
+    )]
+    fn wheel_lines_preserve_direction_and_normalize_high_dpi_pixels() {
         assert_eq!(
-            key_name(&Key::Named(NamedKey::ArrowUp)),
-            Some("ArrowUp".into())
+            wheel_lines(MouseScrollDelta::LineDelta(-1.0, 2.0), 1.0),
+            [-1.0, 2.0]
+        );
+        assert_eq!(
+            wheel_lines(
+                MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(40.0, -80.0)),
+                2.0
+            ),
+            [0.5, -1.0]
         );
     }
 }

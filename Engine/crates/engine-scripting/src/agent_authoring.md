@@ -110,6 +110,8 @@ The local writable editor must have the selected project open. `playtest_control
 
 Use `playtest_keys` to interact through the plugin: for example `{"keys":["KeyW","Space"],"duration_ms":200}`. Physical names include KeyA..KeyZ, Digit0..Digit9, Space, Enter, Escape and ArrowLeft/Right/Up/Down. Keys affect only the game runtime, automatically release after 1..5000 milliseconds and clear on pause/stop; an empty list releases them immediately. This provides game keyboard interaction without typing into the desktop. Capture and inspect frames after movement, jumps, interactions, failure, restart and scene transitions; check logs for script or collision failures. Stop the runtime before authoring fixes. Runtime changes never silently replace authored scene data; resolve the editor's review explicitly.
 
+Test packaged desktop games with the window focused. Use `rustic.key("KeyW").held` in `FixedUpdate` and read keyboard edges, `Input.mouseButton("left").clicked`, and the signed `Input.mouseWheel().y` in `Update`. Mouse button and wheel queries also work over the game image in embedded Play. Resize a packaged game to wide and tall windows to check that the camera fills the window and object clicks still line up.
+
 ## Optional reference skills
 
 These are optional references, not installed dependencies or engine API specifications. Adapt general design ideas to Rustic; don't run installers or blindly follow another engine's API examples. Read only material relevant to the task. The bundled guidance above is original Rustic guidance; third-party skill contents are not copied or automatically executed.

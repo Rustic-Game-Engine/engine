@@ -202,7 +202,18 @@ fn run_authenticated_session(
             let request = match received.message {
                 ProtocolMessage::Control(request) => request,
                 ProtocolMessage::ResizeViewport(extent) => {
-                    viewport_extent = crate::game_view_extent(extent);
+                    viewport_extent = if config.mode == PlayMode::Standalone {
+                        crate::window_view_extent(extent)
+                    } else {
+                        crate::game_view_extent(extent)
+                    };
+                    continue;
+                }
+                ProtocolMessage::WindowInput(event) => {
+                    scripts
+                        .lock()
+                        .map_err(|_| RuntimeServerError::SimulationPoisoned)?
+                        .window_input(event);
                     continue;
                 }
                 ProtocolMessage::InputKeys(keys) => {
@@ -314,10 +325,11 @@ fn run_authenticated_session(
                     .control(request)?
             };
             if request == ControlRequest::FrameAdvance {
-                scripts
+                let mut scripts = scripts
                     .lock()
-                    .map_err(|_| RuntimeServerError::SimulationPoisoned)?
-                    .fixed_update(config.fixed_delta.as_secs_f64());
+                    .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
+                scripts.begin_window_input_frame();
+                scripts.fixed_update(config.fixed_delta.as_secs_f64());
             }
             if request == ControlRequest::Stop {
                 let mut scripts = scripts
@@ -494,6 +506,7 @@ fn start_simulation_worker(
                 let fixed_delta = simulation.fixed_delta().as_secs_f64();
                 drop(simulation);
                 if running && let Ok(mut scripts) = scripts.lock() {
+                    scripts.begin_window_input_frame();
                     for _ in 0..ticks {
                         scripts.fixed_update(fixed_delta);
                     }
@@ -577,15 +590,21 @@ mod tests {
 
     #[test]
     fn viewport_resizes_reach_the_renderer_without_advancing_paused_simulation() {
+        verify_viewport_resizes(PlayMode::Play, crate::game_view_extent);
+        verify_viewport_resizes(PlayMode::Standalone, crate::window_view_extent);
+    }
+
+    fn verify_viewport_resizes(mode: PlayMode, expected_extent: fn([u32; 2]) -> [u32; 2]) {
         let directory = tempfile::tempdir().unwrap();
         let snapshot = SnapshotBuilder::new(directory.path().join("play"))
             .stage(
-                PlayMode::Play,
+                mode,
                 SnapshotInput::new("scene/main.scene", b"scene".to_vec()),
                 &[],
             )
             .unwrap();
-        let config = startup_config(directory.path(), snapshot.root().to_path_buf());
+        let mut config = startup_config(directory.path(), snapshot.root().to_path_buf());
+        config.mode = mode;
         let endpoint = config.endpoint.clone();
         let token = config.authentication_token.clone();
         let server = thread::spawn(move || {
@@ -626,7 +645,7 @@ mod tests {
             loop {
                 match client.receive().unwrap().message {
                     ProtocolMessage::Frame(frame) => {
-                        assert_eq!([frame.width, frame.height], crate::game_view_extent(extent));
+                        assert_eq!([frame.width, frame.height], expected_extent(extent));
                         assert_eq!(frame.sequence, paused_tick);
                         rendered = true;
                     }
@@ -647,6 +666,137 @@ mod tests {
             client.receive().unwrap().message,
             ProtocolMessage::ControlAck(_)
         ) {}
+        assert!(server.join().unwrap().is_ok());
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "exercise the packaged runtime input exchange across two simulation steps"
+    )]
+    #[allow(
+        clippy::float_cmp,
+        reason = "the fixture writes exact integer translations"
+    )]
+    fn standalone_window_input_reaches_the_script_over_ipc() {
+        use crate::window_input::{MouseButton, WindowInputEvent};
+        use engine_scripting::{KeyEvent, KeyEventState};
+
+        let directory = tempfile::tempdir().unwrap();
+        let script = ScriptManifestEntry {
+            id: engine_scripting::ScriptId::new(),
+            language: engine_scripting::ScriptLanguage::Lua54,
+            relative_path: "scripts/input.lua".into(),
+            api_version: engine_scripting::ScriptApiVersion::CURRENT,
+            public_properties: Vec::new(),
+        };
+        let entity = EntitySnapshot {
+            scripts: vec![engine_world::ScriptComponent::new(script.id)],
+            ..EntitySnapshot::default()
+        };
+        let entity_id = entity.id.to_string();
+        let mut scene = SceneDocument::new("Window input");
+        scene.entities.push(entity);
+        let manifest = ScriptManifest {
+            format_version: engine_scripting::CURRENT_SCRIPT_MANIFEST_VERSION,
+            scripts: vec![script],
+        };
+        let snapshot = SnapshotBuilder::new(directory.path().join("play"))
+            .stage(
+                PlayMode::Standalone,
+                SnapshotInput::new("scene/main.scene", scene.to_bytes().unwrap()),
+                &[
+                    SnapshotInput::new(
+                        "config/scripts.ron",
+                        ron::ser::to_string(&manifest).unwrap().into_bytes(),
+                    ),
+                    SnapshotInput::new(
+                        "scripts/input.lua",
+                        br"return { FixedUpdate = function()
+                        local key = rustic.key('KeyW')
+                        rustic.set_translation(key.held and 1 or 0, Input.mouseWheel().y,
+                            Input.mouseButton('middle').clicked and 1 or 0)
+                    end }"
+                            .to_vec(),
+                    ),
+                ],
+            )
+            .unwrap();
+        let mut config = startup_config(directory.path(), snapshot.root().to_path_buf());
+        config.mode = PlayMode::Standalone;
+        let (endpoint, token) = (config.endpoint.clone(), config.authentication_token.clone());
+        let server = thread::spawn(move || run_runtime_server(config));
+        let mut client = connect_authenticated(&endpoint, token, Duration::from_secs(5)).unwrap();
+        client
+            .set_receive_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        while !matches!(
+            client.receive().unwrap().message,
+            ProtocolMessage::Ready { .. }
+        ) {}
+        let control = |client: &mut AuthenticatedConnection, id, request| {
+            client.send(id, &ProtocolMessage::Control(request)).unwrap();
+            loop {
+                match client.receive().unwrap().message {
+                    ProtocolMessage::ControlAck(ack) => {
+                        assert_eq!(ack.request, request);
+                        break;
+                    }
+                    ProtocolMessage::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+        };
+        // Read each frame and acknowledgement before sending the next request.
+        // A Windows named pipe can block while the peer's receive buffer is full.
+        control(&mut client, 1, ControlRequest::Pause);
+        for event in [
+            WindowInputEvent::Key(KeyEvent {
+                key: "KeyW".into(),
+                state: KeyEventState::Pressed,
+                repeat: false,
+            }),
+            WindowInputEvent::MouseButton {
+                button: MouseButton::Middle,
+                down: true,
+                inside: true,
+            },
+            WindowInputEvent::MouseButton {
+                button: MouseButton::Middle,
+                down: false,
+                inside: true,
+            },
+            WindowInputEvent::MouseWheel { x: 0.0, y: -2.0 },
+        ] {
+            client
+                .send(2, &ProtocolMessage::WindowInput(event))
+                .unwrap();
+        }
+        for (index, expected) in [[1.0, -2.0, 1.0], [0.0; 3]].into_iter().enumerate() {
+            if index > 0 {
+                client
+                    .send(
+                        2,
+                        &ProtocolMessage::WindowInput(WindowInputEvent::FocusLost),
+                    )
+                    .unwrap();
+            }
+            control(&mut client, 3, ControlRequest::FrameAdvance);
+            client
+                .send(4, &ProtocolMessage::QueryEntity(entity_id.clone()))
+                .unwrap();
+            loop {
+                match client.receive().unwrap().message {
+                    ProtocolMessage::LiveEntity(Some(entity)) => {
+                        assert_eq!(entity.translation, expected);
+                        break;
+                    }
+                    ProtocolMessage::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        control(&mut client, 5, ControlRequest::Stop);
         assert!(server.join().unwrap().is_ok());
     }
 

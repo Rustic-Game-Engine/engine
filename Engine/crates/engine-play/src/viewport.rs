@@ -13,6 +13,18 @@ pub fn game_view_extent([width, height]: [u32; 2]) -> [u32; 2] {
     } else {
         (width, (width * 9 / 16).max(1))
     };
+    bounded_extent([width, height])
+}
+
+/// Fits the whole window while preserving its aspect ratio within transport limits.
+pub fn window_view_extent(extent: [u32; 2]) -> [u32; 2] {
+    if extent.contains(&0) {
+        return [1, 1];
+    }
+    bounded_extent(extent.map(u64::from))
+}
+
+fn bounded_extent([width, height]: [u64; 2]) -> [u32; 2] {
     let largest = width.max(height);
     let divisor = largest.max(u64::from(MAX_GAME_DIMENSION));
     [width, height].map(|value| {
@@ -34,5 +46,13 @@ mod tests {
         assert_eq!(game_view_extent([7680, 4320]), [4096, 2304]);
         assert_eq!(game_view_extent([0, 0]), [1, 1]);
         assert_eq!(game_view_extent([u32::MAX, u32::MAX]), [4096, 2303]);
+    }
+
+    #[test]
+    fn window_view_keeps_wide_and_tall_aspect_ratios() {
+        assert_eq!(window_view_extent([2560, 1080]), [2560, 1080]);
+        assert_eq!(window_view_extent([1080, 1920]), [1080, 1920]);
+        assert_eq!(window_view_extent([8192, 2048]), [4096, 1024]);
+        assert_eq!(window_view_extent([0, 0]), [1, 1]);
     }
 }

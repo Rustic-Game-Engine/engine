@@ -193,7 +193,7 @@ impl SupervisedRuntime {
         &mut self,
         events: Vec<crate::pointer_input::PointerEvent>,
     ) -> Result<(), SupervisorError> {
-        self.send_pointer_message(&ProtocolMessage::PointerInput(events))
+        self.send_input_message(&ProtocolMessage::PointerInput(events))
     }
 
     /// Cancels captured pointers without generating clicks.
@@ -201,10 +201,26 @@ impl SupervisedRuntime {
     /// # Errors
     /// Returns an error if the runtime terminated or the IPC send fails.
     pub fn reset_pointer_input(&mut self) -> Result<(), SupervisorError> {
-        self.send_pointer_message(&ProtocolMessage::ResetPointerInput)
+        self.send_input_message(&ProtocolMessage::ResetPointerInput)
     }
 
-    fn send_pointer_message(&mut self, message: &ProtocolMessage) -> Result<(), SupervisorError> {
+    /// Forwards a focused game window's keyboard or mouse event to compatible runtimes.
+    ///
+    /// # Errors
+    /// Returns an error if the runtime terminated or the IPC send fails.
+    pub fn send_window_input(
+        &mut self,
+        event: crate::window_input::WindowInputEvent,
+    ) -> Result<(), SupervisorError> {
+        if self.connection.as_ref().is_some_and(|connection| {
+            connection.negotiated_version().minor < crate::protocol::WINDOW_INPUT_MINOR
+        }) {
+            return Ok(());
+        }
+        self.send_input_message(&ProtocolMessage::WindowInput(event))
+    }
+
+    fn send_input_message(&mut self, message: &ProtocolMessage) -> Result<(), SupervisorError> {
         if self.terminal {
             return Err(SupervisorError::AlreadyTerminated);
         }

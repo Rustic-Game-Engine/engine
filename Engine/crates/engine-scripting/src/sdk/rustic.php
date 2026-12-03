@@ -211,6 +211,8 @@ final class Smooth{
     static function smoothDamp(float $c,float $t,float $v,float $s,float $dt):array{global $rustic;return $rustic->query(["op"=>"smooth_damp","current"=>$c,"target"=>$t,"velocity"=>$v,"smooth_time"=>$s,"delta"=>$dt]);}
 }
 final class Input{
+    static function mouseButton(string $button):array{global $rustic;return $rustic->query(["op"=>"input_mouse_button","button"=>$button]);}
+    static function mouseWheel():array{global $rustic;return $rustic->query(["op"=>"input_mouse_wheel"]);}
     static function touches():array{global $rustic;return $rustic->query(["op"=>"input_touches"]);}
     static function touchEvents():array{global $rustic;return $rustic->query(["op"=>"input_touch_events"]);}
     static function clicks(?string $entity=null):array{global $rustic;return $rustic->query(["op"=>"input_clicks","entity"=>$entity===null?null:Gameplay::entity($entity)]);}

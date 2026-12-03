@@ -183,9 +183,15 @@ impl EditorPlaySession {
         if self.state != RuntimeState::Running {
             return Ok(());
         }
-        let events = self
-            .pointers
-            .collect(ui, crate::pointer_input::game_image_rect(rect));
+        let mut mouse = Vec::new();
+        let events =
+            self.pointers
+                .collect(ui, crate::pointer_input::game_image_rect(rect), &mut mouse);
+        for event in mouse {
+            self.runtime
+                .send_window_input(event)
+                .map_err(|e| e.to_string())?;
+        }
         if !events.is_empty() {
             self.runtime
                 .send_pointer_input(events)

@@ -207,6 +207,8 @@ Camera.transition=function(o,position,rotation,fov,duration,e)
 end
 
 Input={}
+function Input.mouseButton(button) return rustic.query({op='input_mouse_button',button=button}) end
+function Input.mouseWheel() return rustic.query({op='input_mouse_wheel'}) end
 function Input.touches() return rustic.query({op='input_touches'}) end
 function Input.touchEvents() return rustic.query({op='input_touch_events'}) end
 function Input.clicks(object) return rustic.query({op='input_clicks',entity=object and entity(object)}) end

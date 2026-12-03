@@ -272,6 +272,10 @@ Interpolation=Smooth
 
 class Input:
     @staticmethod
+    def mouseButton(button): return rustic.query(dict(op="input_mouse_button",button=button))
+    @staticmethod
+    def mouseWheel(): return rustic.query(dict(op="input_mouse_wheel"))
+    @staticmethod
     def touches(): return rustic.query(dict(op="input_touches"))
     @staticmethod
     def touchEvents(): return rustic.query(dict(op="input_touch_events"))

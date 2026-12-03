@@ -37,7 +37,8 @@ pub struct ProtocolVersion {
 }
 
 /// Protocol understood by this engine build.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 3, minor: 2 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 3, minor: 3 };
+pub(crate) const WINDOW_INPUT_MINOR: u16 = 3;
 
 /// Current values for the selected entity while the isolated runtime is active.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -246,6 +247,7 @@ pub enum ProtocolMessage {
         code: String,
         message: String,
     },
+    WindowInput(crate::window_input::WindowInputEvent),
 }
 
 impl ProtocolMessage {
@@ -258,6 +260,7 @@ impl ProtocolMessage {
             Self::InputKeys(_) => 13,
             Self::PointerInput(_) => 17,
             Self::ResetPointerInput => 18,
+            Self::WindowInput(_) => 19,
             Self::ResizeViewport(_) => 16,
             Self::QueryEntity(_) => 14,
             Self::LiveEntity(_) => 15,

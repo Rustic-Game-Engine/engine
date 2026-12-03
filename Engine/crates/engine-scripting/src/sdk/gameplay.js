@@ -83,6 +83,8 @@
   const Events={on:(n,f)=>connect(n,f),once:(n,f)=>connect(n,f,true),connect:(o,n,f)=>connect(n,f,false,o),disconnect:c=>c.disconnect(),
     emit:(name,args=[],source=null)=>rustic.gameplay({command:'emit',signal:{name,source:source==null?null:entity(source)},arguments:args})};
   globalThis.Input={
+    mouseButton:button=>rustic.query({op:'input_mouse_button',button}),
+    mouseWheel:()=>rustic.query({op:'input_mouse_wheel'}),
     touches:()=>rustic.query({op:'input_touches'}),
     touchEvents:()=>rustic.query({op:'input_touch_events'}),
     clicks:object=>rustic.query({op:'input_clicks',entity:object==null?null:entity(object)}),
