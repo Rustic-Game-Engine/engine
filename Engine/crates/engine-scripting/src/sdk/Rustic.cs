@@ -61,6 +61,8 @@ static class Rustic {
         public static (double value,double velocity) smoothDamp(double current,double target,double velocity,double smoothTime,double delta){var r=Query(new{op="smooth_damp",current,target,velocity,smooth_time=smoothTime,delta});return(r.GetProperty("value").GetDouble(),r.GetProperty("velocity").GetDouble());}
     }
     public static class Input{
+        public static JsonElement mouseButton(string button)=>Query(new{op="input_mouse_button",button});
+        public static JsonElement mouseWheel()=>Query(new{op="input_mouse_wheel"});
         public static JsonElement touches()=>Query(new{op="input_touches"});
         public static JsonElement touchEvents()=>Query(new{op="input_touch_events"});
         public static JsonElement clicks(string? entity=null)=>Query(new{op="input_clicks",entity=entity is null?null:Gameplay.Entity(entity)});

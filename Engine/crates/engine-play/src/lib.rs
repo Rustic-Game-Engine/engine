@@ -21,7 +21,8 @@ pub mod snapshot;
 #[cfg(feature = "native")]
 pub mod supervisor;
 pub mod viewport;
-pub use viewport::{MAX_GAME_DIMENSION, game_view_extent};
+pub mod window_input;
+pub use viewport::{MAX_GAME_DIMENSION, game_view_extent, window_view_extent};
 
 pub use changes::{
     ApplyRuntimeChangesTransaction, MapChangeStore, RuntimeChange, RuntimeChangeError,

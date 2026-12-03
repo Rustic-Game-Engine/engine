@@ -377,6 +377,8 @@ inline auto onCollisionStay(const std::string&e,std::function<void(const RusticV
 inline auto onCollisionExit(const std::string&e,std::function<void(const RusticValue::Array&)> fn){return Events::connect(e,"CollisionExit",std::move(fn));}
 }
 namespace Input{
+inline RusticValue mouseButton(const std::string& button){return rustic.query(rustic_detail::object({{"op","input_mouse_button"},{"button",button}}));}
+inline RusticValue mouseWheel(){return rustic.query(rustic_detail::object({{"op","input_mouse_wheel"}}));}
 inline RusticValue touches(){return rustic.query(rustic_detail::object({{"op","input_touches"}}));}
 inline RusticValue touchEvents(){return rustic.query(rustic_detail::object({{"op","input_touch_events"}}));}
 inline RusticValue clicks(const std::string& entity=""){return rustic.query(rustic_detail::object({{"op","input_clicks"},{"entity",entity.empty()?RusticValue():RusticValue(Gameplay::entity(entity))}}));}

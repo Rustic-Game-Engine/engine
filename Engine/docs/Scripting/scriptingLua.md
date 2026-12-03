@@ -134,10 +134,38 @@ current Play bridge does **not** forward press/release edges. Those fields remai
 false. `rustic.key_events()` returns an empty list, and
 `rustic.any_key_pressed()` remains false. Named `rustic.input("action")` actions
 remain inactive. Other names, including `Space`, `Escape`, `Digit1`, and function
-keys, are not forwarded yet. Keyboard forwarding currently applies to the editor's
-embedded **Play** viewport; a separate **New Window** or **Standalone** runtime
-window does not send its keyboard events to scripts. Use `.held` with the names
-listed above for gameplay movement in this build.
+keys, are not forwarded in embedded Play. The packaged desktop game sends the focused window's physical key names,
+including `KeyW`, `Space`, `Digit1`, and `ShiftRight`. Use `rustic.key(name).held`
+for movement in `FixedUpdate` and read `pressed`, `released`, and
+`rustic.key_events()` in `Update`. Focus loss releases held keys. Editor-launched
+New Window has no keyboard bridge.
+
+### Mouse buttons and wheel
+
+Attach this Lua object component to any object, start embedded Play or run the
+packaged desktop executable, and click or scroll over the game image.
+
+```lua
+return {
+  Update = function()
+    if Input.mouseButton("right").clicked then
+      rustic.log("info", "Right click")
+    end
+    local wheel = Input.mouseWheel()
+    if wheel.y ~= 0 then
+      rustic.log("info", wheel.y > 0 and "Wheel up" or "Wheel down")
+    end
+  end
+}
+```
+
+`Input.mouseButton(button)` reads `held`, `pressed`, `released`, and `clicked`
+for `left`, `right`, `middle`, `back`, or `forward`. A click starts and ends in
+the game view and does not require a target object. Use `Input.onClick` for
+object picking. `Input.mouseWheel()` returns the frame's signed `x` and `y`
+scroll deltas in line units. Positive values mean right and up, respectively.
+Negative values mean left and down. Pixel-based scrolling uses 40 logical pixels
+per line. Both methods report the same snapshot to each script during `Update`.
 
 ### Copyable top-down controller
 

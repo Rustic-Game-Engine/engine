@@ -75,6 +75,8 @@ class Rustic {
     }
     static class Interpolation extends Smooth {}
     static class Input{
+        static Object mouseButton(String button){return query(args("input_mouse_button","button",button));}
+        static Object mouseWheel(){return query(args("input_mouse_wheel"));}
         static Object touches(){return query(args("input_touches"));}
         static Object touchEvents(){return query(args("input_touch_events"));}
         static Object clicks(){return query(args("input_clicks"));}

@@ -260,7 +260,11 @@ impl RuntimeWindowApp {
                 format!("native runtime surface resize failed: {error}"),
             );
         } else if width > 0 && height > 0 {
-            self.mesh.model_view_projection = frame_fit(width as f32 / height as f32);
+            self.mesh.model_view_projection = if self.standalone.is_some() {
+                Mat4::IDENTITY.to_cols_array()
+            } else {
+                frame_fit(width as f32 / height as f32)
+            };
             if let Ok(mut extent) = self.viewport_extent.lock() {
                 *extent = engine_play::game_view_extent([width, height]);
             }
@@ -336,12 +340,12 @@ impl ApplicationHandler for RuntimeWindowApp {
             return;
         }
         if let Some(game) = &mut self.standalone {
-            let size = self
-                .window
-                .as_ref()
-                .map(|w| w.inner_size())
-                .unwrap_or_default();
-            if let Err(error) = game.event(&event, [size.width, size.height]) {
+            let Some(window) = &self.window else {
+                return;
+            };
+            let size = window.inner_size();
+            if let Err(error) = game.event(&event, [size.width, size.height], window.scale_factor())
+            {
                 self.fail(event_loop, error);
                 return;
             }
@@ -499,7 +503,12 @@ fn render_runtime(
             .as_mut()
             .ok_or("runtime renderer was not initialized")?;
         world.submit_gpu_particle_feedback(renderer.gpu_particle_context(), &[]);
-        let scene = renderer_wgpu::game_scene_with_models(world, 16.0 / 9.0, models);
+        let aspect = f64::from(width) / f64::from(height);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "bounded render dimensions yield a representable projection aspect"
+        )]
+        let scene = renderer_wgpu::game_scene_with_models(world, aspect as f32, models);
         renderer
             .set_effect_frame(world.effect_frame())
             .map_err(|error| error.to_string())?;

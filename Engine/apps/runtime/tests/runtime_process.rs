@@ -225,10 +225,12 @@ fn verify_play_modes(native_windows: bool) {
                     .unwrap();
                 assert_eq!(resized.fixed_tick, paused.fixed_tick);
                 let frame = runtime.take_latest_frame().unwrap().unwrap();
-                assert_eq!(
-                    [frame.width, frame.height],
+                let expected = if mode == PlayMode::Standalone {
+                    engine_play::window_view_extent(extent)
+                } else {
                     engine_play::game_view_extent(extent)
-                );
+                };
+                assert_eq!([frame.width, frame.height], expected);
                 let center =
                     usize::try_from((frame.height / 2 * frame.width + frame.width / 2) * 4)
                         .unwrap();

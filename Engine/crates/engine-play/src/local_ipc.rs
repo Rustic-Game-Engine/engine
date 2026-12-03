@@ -203,16 +203,17 @@ impl LocalIpcListener {
         if !token.securely_matches(&self.token) {
             return Err(ProtocolError::AuthenticationFailed);
         }
-        if minimum_minor > PROTOCOL_VERSION.minor {
+        let minor = PROTOCOL_VERSION.minor.min(hello.version.minor);
+        if minimum_minor > minor {
             return Err(ProtocolError::IncompatibleMinor {
                 minimum: minimum_minor,
-                supported: PROTOCOL_VERSION.minor,
+                supported: minor,
             });
         }
         self.consumed = true;
         let negotiated = ProtocolVersion {
             major: PROTOCOL_VERSION.major,
-            minor: PROTOCOL_VERSION.minor,
+            minor,
         };
         connection.set_negotiated_version(negotiated);
         connection.send(

@@ -220,6 +220,7 @@ impl RuntimeBehavior {
 
 struct GameplayContext {
     pointer_input: crate::pointer_input::PointerInput,
+    window_input: crate::window_input::WindowInput,
     scene: engine_core::SceneId,
     runtime: GameplayRuntime,
     physics: crate::physics::PhysicsWorld,
@@ -236,6 +237,7 @@ impl Default for GameplayContext {
     fn default() -> Self {
         Self {
             pointer_input: crate::pointer_input::PointerInput::default(),
+            window_input: crate::window_input::WindowInput::default(),
             scene: engine_core::SceneId::new(),
             runtime: GameplayRuntime::default(),
             physics: crate::physics::PhysicsWorld::default(),
@@ -1139,6 +1141,13 @@ impl GameplayHost for RuntimeHost {
         if op.starts_with("input_") {
             let context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
             return match op {
+                "input_mouse_button" => {
+                    let button = query.get("button").ok_or("mouse button is missing")?;
+                    let button =
+                        serde_json::from_value(button.clone()).map_err(|e| e.to_string())?;
+                    serde_json::to_value(context.window_input.button(button))
+                }
+                "input_mouse_wheel" => serde_json::to_value(context.window_input.frame_wheel),
                 "input_touches" => serde_json::to_value(context.pointer_input.touches()),
                 "input_touch_events" => serde_json::to_value(
                     context
@@ -2224,13 +2233,14 @@ impl GameplayHost for RuntimeHost {
         ActionState::default()
     }
     fn input_frame(&self) -> InputFrame {
-        InputFrame {
-            keys: self
-                .input_keys
-                .lock()
-                .map_or_else(|_| BTreeSet::new(), |keys| keys.clone()),
-            ..InputFrame::default()
+        let mut frame = self.gameplay.lock().map_or_else(
+            |_| InputFrame::default(),
+            |context| context.window_input.keys.clone(),
+        );
+        if let Ok(keys) = self.input_keys.lock() {
+            frame.keys.extend(keys.iter().cloned());
         }
+        frame
     }
     fn log(&mut self, level: &str, message: &str) -> Result<(), String> {
         let mut logs = self.logs.lock().map_err(|_| "script log lock poisoned")?;
@@ -2730,40 +2740,41 @@ mod tests {
     )]
     fn pointer_input_bindings_deliver_clicks_and_touch_queries_in_available_adapters() {
         use crate::pointer_input::{PointerDevice, PointerEvent, PointerPhase};
+        use crate::window_input::{MouseButton, WindowInputEvent};
         let fixtures: &[(ScriptLanguage, &str, &[u8])] = &[
             (ScriptLanguage::Lua54,"input.lua",br"return {Start=function()
                 Input.onClick(rustic.entity_id(),function(id,pos,device,pressure) assert(id=='finger' and pos[1]==0.5 and device=='touch');rustic.log('info','clicked') end)
                 Input.onTouchStart(function() rustic.log('info','touch start') end)
-            end,Update=function() assert(#Input.touches()==0 and #Input.touchEvents()==2 and #Input.clicks(rustic.entity_id())==1) end}"),
+            end,Update=function() assert(#Input.touches()==0 and #Input.touchEvents()==2 and #Input.clicks(rustic.entity_id())==1 and Input.mouseButton('right').clicked and Input.mouseWheel().y==-2) end}"),
             (ScriptLanguage::Luau,"input.luau",br"return {Start=function()
                 Input.onClick(rustic.entity_id(),function() rustic.log('info','clicked') end)
                 Input.onTouchStart(function() rustic.log('info','touch start') end)
-            end,Update=function() assert(#Input.touches()==0 and #Input.touchEvents()==2 and #Input.clicks(rustic.entity_id())==1) end}"),
-            (ScriptLanguage::JavaScript,"input.js",br"globalThis.behavior={Start(){Input.onClick(rustic.entity_id(),(id,pos,device)=>{if(id!=='finger'||pos[0]!==0.5||device!=='touch')throw Error('payload');rustic.log('info','clicked');});Input.onTouchStart(()=>rustic.log('info','touch start'));},Update(){if(Input.touches().length!==0||Input.touchEvents().length!==2||Input.clicks(rustic.entity_id()).length!==1)throw Error('input snapshot');}};"),
-            (ScriptLanguage::Web,"input.html",br"<!doctype html><html><head><title>Input</title></head><body><script>globalThis.behavior={Start(){Input.onClick(rustic.entity_id(),()=>rustic.log('info','clicked'));Input.onTouchStart(()=>rustic.log('info','touch start'));},Update(){if(Input.touchEvents().length!==2||Input.clicks().length!==1)throw Error('input snapshot');}};</script></body></html>"),
+            end,Update=function() assert(#Input.touches()==0 and #Input.touchEvents()==2 and #Input.clicks(rustic.entity_id())==1 and Input.mouseButton('right').clicked and Input.mouseWheel().y==-2) end}"),
+            (ScriptLanguage::JavaScript,"input.js",br"globalThis.behavior={Start(){Input.onClick(rustic.entity_id(),(id,pos,device)=>{if(id!=='finger'||pos[0]!==0.5||device!=='touch')throw Error('payload');rustic.log('info','clicked');});Input.onTouchStart(()=>rustic.log('info','touch start'));},Update(){if(Input.touches().length!==0||Input.touchEvents().length!==2||Input.clicks(rustic.entity_id()).length!==1||!Input.mouseButton('right').clicked||Input.mouseWheel().y!==-2)throw Error('input snapshot');}};"),
+            (ScriptLanguage::Web,"input.html",br"<!doctype html><html><head><title>Input</title></head><body><script>globalThis.behavior={Start(){Input.onClick(rustic.entity_id(),()=>rustic.log('info','clicked'));Input.onTouchStart(()=>rustic.log('info','touch start'));},Update(){if(Input.touchEvents().length!==2||Input.clicks().length!==1||!Input.mouseButton('right').clicked||Input.mouseWheel().y!==-2)throw Error('input snapshot');}};</script></body></html>"),
             (ScriptLanguage::Python,"input.py",br"from rustic import rustic,Input,run
 def on_start():
     Input.onClick(rustic.entity_id(),lambda *args: rustic.log('info','clicked'))
     Input.onTouchStart(lambda *args: rustic.log('info','touch start'))
 def update(dt):
-    assert len(Input.touches())==0 and len(Input.touchEvents())==2 and len(Input.clicks(rustic.entity_id()))==1
+    assert len(Input.touches())==0 and len(Input.touchEvents())==2 and len(Input.clicks(rustic.entity_id()))==1 and Input.mouseButton('right')['clicked'] and Input.mouseWheel()['y']==-2
 run(globals())"),
             (ScriptLanguage::C,"input.c",br#"#include "rustic.h"
 void clicked(const RusticValue *args,size_t n){if(n!=4||strcmp(args[0].string,"finger")||args[1].vector[0]!=0.5)r_fail("payload");rustic.log("info","clicked");}
 void touch(const RusticValue *args,size_t n){(void)args;(void)n;rustic.log("info","touch start");}
 void start(void){Input.onClick(rustic.entity_id(),clicked);Input.onTouchStart(touch);}
-void update(double dt){(void)dt;RusticPointerEvents events=Input.touchEvents();RusticObjectClicks clicks=Input.clicks(NULL);if(Input.touches().count!=0||events.count!=2||clicks.count!=1||strcmp(events.items[0].id,"finger")||strcmp(clicks.items[0].pointer.device,"touch"))r_fail("input snapshot");}
+void update(double dt){(void)dt;RusticPointerEvents events=Input.touchEvents();RusticObjectClicks clicks=Input.clicks(NULL);if(Input.touches().count!=0||events.count!=2||clicks.count!=1||strcmp(events.items[0].id,"finger")||strcmp(clicks.items[0].pointer.device,"touch")||!Input.mouseButton("right").clicked||Input.mouseWheel().y!=-2)r_fail("input snapshot");}
 int main(void){return rustic_run((RusticBehavior){.on_start=start,.update=update});}"#),
             (ScriptLanguage::Cpp,"input.cpp",br#"#include "rustic.hpp"
 void start(){Input::onClick(rustic.entity_id(),[](const RusticValue::Array&){rustic.log("info","clicked");});Input::onTouchStart([](const RusticValue::Array&){rustic.log("info","touch start");});}
-void update(double){if(Input::touches().array().size()!=0||Input::touchEvents().array().size()!=2||Input::clicks().array().size()!=1)throw std::runtime_error("input snapshot");}
+void update(double){if(Input::touches().array().size()!=0||Input::touchEvents().array().size()!=2||Input::clicks().array().size()!=1||!Input::mouseButton("right").object().at("clicked").boolean()||Input::mouseWheel().object().at("y").number()!=-2)throw std::runtime_error("input snapshot");}
 int main(){return rustic_run(RusticBehavior{.on_start=start,.update=update});}"#),
             (ScriptLanguage::CSharp,"input.cs",br#"using static Rustic;
-Run((callback,dt)=>{if(callback=="on_start"){Input.onClick(rustic.entity_id(),a=>rustic.log("info","clicked"));Input.onTouchStart(a=>rustic.log("info","touch start"));}if(callback=="update"&&(Input.touches().GetArrayLength()!=0||Input.touchEvents().GetArrayLength()!=2||Input.clicks().GetArrayLength()!=1))throw new System.Exception("input snapshot");});"#),
-            (ScriptLanguage::Java,"RusticBehavior.java",br#"class RusticBehavior extends Rustic{public static void main(String[]args)throws Exception{run((callback,dt)->{if(callback.equals("on_start")){Input.onClick(rustic.entity_id(),a->rustic.log("info","clicked"));Input.onTouchStart(a->rustic.log("info","touch start"));}if(callback.equals("update")&&(((java.util.List<?>)Input.touches()).size()!=0||((java.util.List<?>)Input.touchEvents()).size()!=2||((java.util.List<?>)Input.clicks()).size()!=1))throw new RuntimeException("input snapshot");});}}"#),
+Run((callback,dt)=>{if(callback=="on_start"){Input.onClick(rustic.entity_id(),a=>rustic.log("info","clicked"));Input.onTouchStart(a=>rustic.log("info","touch start"));}if(callback=="update"&&(Input.touches().GetArrayLength()!=0||Input.touchEvents().GetArrayLength()!=2||Input.clicks().GetArrayLength()!=1||!Input.mouseButton("right").GetProperty("clicked").GetBoolean()||Input.mouseWheel().GetProperty("y").GetDouble()!=-2))throw new System.Exception("input snapshot");});"#),
+            (ScriptLanguage::Java,"RusticBehavior.java",br#"class RusticBehavior extends Rustic{public static void main(String[]args)throws Exception{run((callback,dt)->{if(callback.equals("on_start")){Input.onClick(rustic.entity_id(),a->rustic.log("info","clicked"));Input.onTouchStart(a->rustic.log("info","touch start"));}if(callback.equals("update")&&(((java.util.List<?>)Input.touches()).size()!=0||((java.util.List<?>)Input.touchEvents()).size()!=2||((java.util.List<?>)Input.clicks()).size()!=1||!((Boolean)((java.util.Map<?,?>)Input.mouseButton("right")).get("clicked"))||((Number)((java.util.Map<?,?>)Input.mouseWheel()).get("y")).doubleValue()!=-2))throw new RuntimeException("input snapshot");});}}"#),
             (ScriptLanguage::Php,"input.php",br"<?php
 require_once __DIR__.'/rustic.php';
-rustic_run(['on_start'=>function(){global $rustic;Input::onClick($rustic->entity_id(),fn(...$args)=>$rustic->log('info','clicked'));Input::onTouchStart(fn(...$args)=>$rustic->log('info','touch start'));},'update'=>function($dt){if(count(Input::touches())!==0||count(Input::touchEvents())!==2||count(Input::clicks())!==1)throw new Exception('input snapshot');}]);"),
+rustic_run(['on_start'=>function(){global $rustic;Input::onClick($rustic->entity_id(),fn(...$args)=>$rustic->log('info','clicked'));Input::onTouchStart(fn(...$args)=>$rustic->log('info','touch start'));},'update'=>function($dt){if(count(Input::touches())!==0||count(Input::touchEvents())!==2||count(Input::clicks())!==1||!Input::mouseButton('right')['clicked']||Input::mouseWheel()['y']!=-2)throw new Exception('input snapshot');}]);"),
         ];
         for &(language, name, source) in fixtures {
             if !matches!(
@@ -2822,6 +2833,17 @@ rustic_run(['on_start'=>function(){global $rustic;Input::onClick($rustic->entity
                 .collect();
             {
                 let mut context = gameplay.lock().unwrap();
+                for down in [true, false] {
+                    context.window_input.event(WindowInputEvent::MouseButton {
+                        button: MouseButton::Right,
+                        down,
+                        inside: true,
+                    });
+                }
+                context
+                    .window_input
+                    .event(WindowInputEvent::MouseWheel { x: 0.0, y: -2.0 });
+                context.window_input.begin_frame();
                 let GameplayContext {
                     pointer_input,
                     runtime,

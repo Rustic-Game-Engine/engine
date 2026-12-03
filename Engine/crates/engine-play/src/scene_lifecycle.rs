@@ -332,8 +332,10 @@ impl RuntimeScripts {
         if !empty_selected && (!active_kept || selected.as_deref() != Some(&self.active.name)) {
             let empty = self.empty_runtime();
             let mut previous = std::mem::replace(&mut self.active, empty);
+            let mut window_input = crate::window_input::WindowInput::default();
             if let Ok(mut context) = previous.gameplay.lock() {
                 context.pointer_input = crate::pointer_input::PointerInput::default();
+                window_input = std::mem::take(&mut context.window_input);
                 for name in [
                     "Click",
                     "TouchStart",
@@ -371,6 +373,9 @@ impl RuntimeScripts {
                         }
                     }
                 }
+            }
+            if let Ok(mut context) = self.active.gameplay.lock() {
+                context.window_input = window_input;
             }
         }
         for behavior in &mut self.globals {
@@ -442,6 +447,16 @@ impl RuntimeScripts {
     pub fn set_input_keys(&mut self, keys: Vec<String>) {
         self.active.set_input_keys(keys);
     }
+    pub fn window_input(&mut self, event: crate::window_input::WindowInputEvent) {
+        if let Ok(mut context) = self.active.gameplay.lock() {
+            context.window_input.event(event);
+        }
+    }
+    pub fn begin_window_input_frame(&mut self) {
+        if let Ok(mut context) = self.active.gameplay.lock() {
+            context.window_input.begin_frame();
+        }
+    }
     pub fn pointer_input(&mut self, events: Vec<crate::pointer_input::PointerEvent>) {
         if let Ok(mut context) = self.active.gameplay.lock() {
             context.pointer_input.enqueue(events);
@@ -450,6 +465,9 @@ impl RuntimeScripts {
     pub fn reset_pointer_input(&mut self) {
         if let Ok(mut context) = self.active.gameplay.lock() {
             context.pointer_input.reset();
+            context
+                .window_input
+                .event(crate::window_input::WindowInputEvent::CancelMouse);
         }
     }
     pub fn drain_logs(&self) -> Vec<(String, String)> {
