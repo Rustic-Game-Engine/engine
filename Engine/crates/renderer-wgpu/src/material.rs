@@ -296,8 +296,7 @@ mod tests {
                 },
                 instance_key: 1,
                 mesh_key: 1,
-                vertices: vec![],
-                indices: vec![],
+                geometry: crate::ViewportGeometry::new(vec![], vec![]),
                 model: glam::Mat4::IDENTITY.to_cols_array(),
                 color: [1.0; 4],
                 selected: false,
@@ -356,7 +355,7 @@ pub(super) fn effect_direction(mesh: &super::ViewportMesh, direction: [f32; 3]) 
     let model = glam::Mat4::from_cols_array(&mesh.model);
     let mut minimum = f32::INFINITY;
     let mut maximum = f32::NEG_INFINITY;
-    for vertex in &mesh.vertices {
+    for vertex in &mesh.geometry.vertices {
         let value = direction.dot(model.transform_point3(glam::Vec3::from_array(vertex.position)));
         minimum = minimum.min(value);
         maximum = maximum.max(value);
@@ -511,10 +510,12 @@ impl MaterialCache {
                     .as_ref()
                     .map(|path| self.boundary_image(root, path))
                     .transpose()?;
-                for (face_index, face) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                for (face_index, face) in
+                    mesh.geometry.indices.as_chunks::<3>().0.iter().enumerate()
+                {
                     let Some(vertices) = face
                         .iter()
-                        .map(|index| mesh.vertices.get(*index as usize))
+                        .map(|index| mesh.geometry.vertices.get(*index as usize))
                         .collect::<Option<Vec<_>>>()
                     else {
                         continue;
@@ -673,14 +674,16 @@ mod boundary_tests {
                 double_sided: false,
                 instance_key: super::super::effect_geometry_key(target, 0),
                 mesh_key: 1,
-                vertices: [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]]
-                    .map(|position| super::super::ViewportVertex {
-                        position,
-                        normal: [0.0, 0.0, 1.0],
-                        uv: [0.5; 2],
-                    })
-                    .to_vec(),
-                indices: vec![0, 1, 2],
+                geometry: crate::ViewportGeometry::new(
+                    [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]]
+                        .map(|position| super::super::ViewportVertex {
+                            position,
+                            normal: [0.0, 0.0, 1.0],
+                            uv: [0.5; 2],
+                        })
+                        .to_vec(),
+                    vec![0, 1, 2],
+                ),
                 model: glam::Mat4::IDENTITY.to_cols_array(),
                 color: [1.0; 4],
                 textures: SurfaceTextures::default(),

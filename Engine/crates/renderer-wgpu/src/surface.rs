@@ -12,6 +12,9 @@ pub(super) struct SurfaceCache {
     stamps: HashMap<String, Vec<SourceStamp>>,
 }
 fn key(material: &SurfaceTextures) -> String {
+    if *material == SurfaceTextures::default() {
+        return String::new();
+    }
     let mut recipe = material.clone();
     recipe.effect_source = None;
     format!("{recipe:?}")
@@ -86,7 +89,9 @@ impl SurfaceCache {
         let mut active = std::collections::HashSet::new();
         for material in std::iter::once(&default).chain(scene.meshes.iter().map(|m| &m.textures)) {
             let key = key(material);
-            active.insert(key.clone());
+            if !active.insert(key.clone()) {
+                continue;
+            }
             let stamp = source_stamps(root, material);
             if self.groups.contains_key(&key) && self.stamps.get(&key) == Some(&stamp) {
                 continue;
@@ -343,14 +348,16 @@ mod tests {
                 textures: SurfaceTextures::default(),
                 instance_key: 1,
                 mesh_key: 1,
-                vertices: [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]
-                    .map(|position| ViewportVertex {
-                        position,
-                        normal: [0.0, 0.0, -1.0],
-                        uv: [0.5, 0.5],
-                    })
-                    .to_vec(),
-                indices: vec![0, 2, 1],
+                geometry: crate::ViewportGeometry::new(
+                    [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]
+                        .map(|position| ViewportVertex {
+                            position,
+                            normal: [0.0, 0.0, -1.0],
+                            uv: [0.5, 0.5],
+                        })
+                        .to_vec(),
+                    vec![0, 2, 1],
+                ),
                 model: identity_matrix(),
                 color: [1.0; 4],
                 selected: false,
@@ -387,7 +394,7 @@ mod tests {
         image.save(directory.path().join("albedo.png")).unwrap();
         scene.environment.ambient_intensity = 1.0;
         scene.environment.ambient_color = [1.0; 3];
-        for vertex in &mut scene.meshes[0].vertices {
+        for vertex in &mut std::sync::Arc::make_mut(&mut scene.meshes[0].geometry).vertices {
             vertex.uv = [0.25, 0.5];
         }
         scene.meshes[0]

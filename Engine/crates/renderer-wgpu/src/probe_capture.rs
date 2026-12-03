@@ -455,8 +455,6 @@ impl SceneViewportRenderer {
             QualityLevel::High => 32,
         });
         for mesh in &scene.meshes {
-            super::validate_viewport_mesh(mesh)?;
-            self.ensure_mesh(mesh)?;
             self.ensure_instance(mesh.instance_key);
         }
         let directions = [
@@ -525,8 +523,16 @@ impl SceneViewportRenderer {
                     probe.capture_position,
                 )?;
             }
+            self.write_lighting(&scene);
             for mesh in &scene.meshes {
-                self.write_instance(mesh.instance_key, mesh.model, mesh.color, false, &scene);
+                self.write_instance(
+                    mesh.instance_key,
+                    mesh.model,
+                    mesh.color,
+                    false,
+                    &scene,
+                    Some(mesh),
+                );
             }
             let view = cube.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -655,17 +661,19 @@ mod tests {
                     },
                     instance_key: key,
                     mesh_key: key,
-                    vertices: primitive
-                        .positions
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| super::super::ViewportVertex {
-                            uv: primitive.tex_coords[i],
-                            position: *p,
-                            normal: primitive.normals[i],
-                        })
-                        .collect(),
-                    indices: primitive.indices.clone(),
+                    geometry: crate::ViewportGeometry::new(
+                        primitive
+                            .positions
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| super::super::ViewportVertex {
+                                uv: primitive.tex_coords[i],
+                                position: *p,
+                                normal: primitive.normals[i],
+                            })
+                            .collect(),
+                        primitive.indices.clone(),
+                    ),
                     model: Mat4::from_rotation_translation(
                         glam::Quat::from_rotation_arc(Vec3::Y, -direction),
                         direction * 3.0,

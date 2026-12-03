@@ -280,6 +280,7 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
     renderer.set_environment_root(&root);
     let ui = super::game_ui::GameUi::load(&root)?;
     let mut previous = Instant::now();
+    let mut scene_builder = renderer_wgpu::GameSceneBuilder::default();
     loop {
         let message = socket.read().map_err(|e| e.to_string())?;
         let text = match message {
@@ -306,9 +307,7 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
             input.reset,
         )?;
         previous = now;
-        let scene = game.render_world(|world| {
-            renderer_wgpu::game_scene_with_models(world, 16.0 / 9.0, &models)
-        })?;
+        let scene = game.render_world(|world| scene_builder.build(world, 16.0 / 9.0, &models))?;
         let mut frame = renderer
             .render(WIDTH, HEIGHT, &scene)
             .map_err(|e| e.to_string())?

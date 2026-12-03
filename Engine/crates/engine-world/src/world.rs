@@ -819,6 +819,14 @@ impl SceneWorld {
         Ok(&self.component::<Children>(id)?.0)
     }
 
+    /// Borrows an entity's authored name.
+    /// # Errors
+    /// Returns [`WorldError::EntityNotFound`] when the entity is absent.
+    pub fn entity_name(&self, id: EntityId) -> Result<Option<&str>, WorldError> {
+        let entity = self.ecs_entity(id)?;
+        Ok(self.ecs.get::<Name>(entity).map(|name| name.0.as_str()))
+    }
+
     /// Captures an entity's authored components.
     ///
     /// # Errors

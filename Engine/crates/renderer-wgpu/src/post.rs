@@ -1008,15 +1008,17 @@ mod tests {
             double_sided: false,
             instance_key: 709,
             mesh_key: 709,
-            vertices: [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]]
-                .into_iter()
-                .map(|p| ViewportVertex {
-                    position: [p[0], p[1], 0.25],
-                    normal: [0., 0., -1.],
-                    uv: [0.; 2],
-                })
-                .collect(),
-            indices: vec![0, 2, 1, 0, 3, 2],
+            geometry: crate::ViewportGeometry::new(
+                [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]]
+                    .into_iter()
+                    .map(|p| ViewportVertex {
+                        position: [p[0], p[1], 0.25],
+                        normal: [0., 0., -1.],
+                        uv: [0.; 2],
+                    })
+                    .collect(),
+                vec![0, 2, 1, 0, 3, 2],
+            ),
             model: Mat4::IDENTITY.to_cols_array(),
             color: [0., 0., 0., 1.],
             selected: false,

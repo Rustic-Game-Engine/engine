@@ -44,10 +44,17 @@ pub(super) fn project(scene: &ViewportScene, decal: &RenderDecal) -> Option<View
         }
         let model = Mat4::from_cols_array(&receiver.model);
         let normals = model.inverse().transpose();
-        for triangle in receiver.indices.as_chunks::<3>().0.iter().take(200_000) {
+        for triangle in receiver
+            .geometry
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .take(200_000)
+        {
             let mut polygon: Vec<ClipVertex> = triangle
                 .iter()
-                .filter_map(|i| receiver.vertices.get(*i as usize))
+                .filter_map(|i| receiver.geometry.vertices.get(*i as usize))
                 .map(|v| {
                     let position = inverse
                         .transform_point3(model.transform_point3(Vec3::from_array(v.position)));
@@ -119,8 +126,7 @@ pub(super) fn project(scene: &ViewportScene, decal: &RenderDecal) -> Option<View
         textures: engine_world::SurfaceTextures::default(),
         instance_key: key(decal.entity),
         mesh_key: key(decal.entity),
-        vertices,
-        indices,
+        geometry: crate::ViewportGeometry::new(vertices, indices),
         model: Mat4::IDENTITY.to_cols_array(),
         color: decal.appearance.color.sample(0.),
         selected: false,
@@ -210,24 +216,26 @@ mod tests {
             textures: engine_world::SurfaceTextures::default(),
             instance_key: 1,
             mesh_key: 1,
-            vertices: vec![
-                ViewportVertex {
-                    position: [-4., 0., -4.],
-                    normal: [0., 1., 0.],
-                    uv: [0.; 2],
-                },
-                ViewportVertex {
-                    position: [4., 0., -4.],
-                    normal: [0., 1., 0.],
-                    uv: [0.; 2],
-                },
-                ViewportVertex {
-                    position: [0., 0., 4.],
-                    normal: [0., 1., 0.],
-                    uv: [0.; 2],
-                },
-            ],
-            indices: vec![0, 1, 2],
+            geometry: crate::ViewportGeometry::new(
+                vec![
+                    ViewportVertex {
+                        position: [-4., 0., -4.],
+                        normal: [0., 1., 0.],
+                        uv: [0.; 2],
+                    },
+                    ViewportVertex {
+                        position: [4., 0., -4.],
+                        normal: [0., 1., 0.],
+                        uv: [0.; 2],
+                    },
+                    ViewportVertex {
+                        position: [0., 0., 4.],
+                        normal: [0., 1., 0.],
+                        uv: [0.; 2],
+                    },
+                ],
+                vec![0, 1, 2],
+            ),
             model: Mat4::IDENTITY.to_cols_array(),
             color: [1.; 4],
             selected: false,
@@ -261,10 +269,15 @@ mod tests {
             layers: u32::MAX,
         };
         let mesh = project(&scene, &decal).unwrap();
-        assert!(!mesh.indices.is_empty());
-        assert!(mesh.vertices.iter().all(|v| v.position[0].abs() <= 1.001
-            && v.position[2].abs() <= 1.001
-            && (v.position[1] - 0.002).abs() < 0.00001));
+        assert!(!mesh.geometry.indices.is_empty());
+        assert!(
+            mesh.geometry
+                .vertices
+                .iter()
+                .all(|v| v.position[0].abs() <= 1.001
+                    && v.position[2].abs() <= 1.001
+                    && (v.position[1] - 0.002).abs() < 0.00001)
+        );
         for shape in [
             engine_world::effects::VolumeShape::Sphere,
             engine_world::effects::VolumeShape::Cylinder,
@@ -276,6 +289,7 @@ mod tests {
             if shape != engine_world::effects::VolumeShape::Plane {
                 assert!(
                     projection
+                        .geometry
                         .vertices
                         .iter()
                         .all(|vertex| vertex.position[0].hypot(vertex.position[2]) <= 1.02)

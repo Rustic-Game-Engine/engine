@@ -479,6 +479,7 @@ fn render_runtime(
 ) -> Result<(), String> {
     let snapshot_root = config.snapshot_root.clone();
     let mut resources = None;
+    let mut scene_builder = renderer_wgpu::GameSceneBuilder::default();
     run_runtime_server_with_viewport_renderer(config, move |world, tick, requested_extent| {
         let [width, height] = if let Some(extent) = &native_extent {
             *extent.lock().map_err(|_| "viewport extent lock poisoned")?
@@ -508,7 +509,7 @@ fn render_runtime(
             clippy::cast_possible_truncation,
             reason = "bounded render dimensions yield a representable projection aspect"
         )]
-        let scene = renderer_wgpu::game_scene_with_models(world, aspect as f32, models);
+        let scene = scene_builder.build(world, aspect as f32, models);
         renderer
             .set_effect_frame(world.effect_frame())
             .map_err(|error| error.to_string())?;

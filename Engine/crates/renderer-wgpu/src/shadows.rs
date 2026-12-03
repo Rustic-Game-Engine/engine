@@ -3,13 +3,13 @@
     clippy::cast_precision_loss,
     reason = "eight shadow faces and 1024-pixel maps bound GPU conversions"
 )]
-use super::{RendererError, ViewportScene, ViewportVertex, f32_bytes};
+use super::{GeometryBounds, RendererError, ViewportScene, ViewportVertex, f32_bytes};
 use glam::{Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
 use wgpu::util::DeviceExt as _;
 
 const MAX_FACES: usize = 8;
-const MAX_CASTERS: usize = 4096;
+pub(super) const MAX_CASTERS: usize = 4096;
 pub(super) const SHADOW_WGSL: &str = r"
 struct ShadowData {
     matrices: array<mat4x4<f32>,8>,
@@ -50,9 +50,9 @@ pub(super) struct ShadowMesh<'a> {
     pub indices: &'a wgpu::Buffer,
     pub index_count: u32,
     pub model: Mat4,
+    pub bounds: Option<GeometryBounds>,
     pub uniform_values: &'a [f32],
     pub material: &'a wgpu::BindGroup,
-    pub casts_shadows: bool,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShadowStats {
@@ -275,7 +275,18 @@ impl Shadows {
         scene: &ViewportScene,
         meshes: &[ShadowMesh<'_>],
         instance_layout: &wgpu::BindGroupLayout,
+        lighting_uniform: &wgpu::Buffer,
     ) -> Result<(), RendererError> {
+        if meshes.is_empty() {
+            // The atlas remains bound, with zero active faces when there are no casters.
+            if !self.faces.is_empty() {
+                queue.write_buffer(&self.uniform, 0, &f32_bytes(&[0.0; 164]));
+            }
+            self.faces.clear();
+            self.instances.clear();
+            self.stats = ShadowStats::default();
+            return Ok(());
+        }
         self.prepare_faces(scene)?;
         if !self.faces.is_empty() && self.resolution != 1024 {
             let resolution = 1024.min(device.limits().max_texture_dimension_2d);
@@ -304,7 +315,7 @@ impl Shadows {
         }
         values.extend([self.faces.len() as f32, self.resolution as f32, 0., 0.]);
         queue.write_buffer(&self.uniform, 0, &f32_bytes(&values));
-        self.prepare_instances(device, queue, meshes, instance_layout)
+        self.prepare_instances(device, queue, meshes, instance_layout, lighting_uniform)
     }
     fn prepare_instances(
         &mut self,
@@ -312,14 +323,17 @@ impl Shadows {
         queue: &wgpu::Queue,
         meshes: &[ShadowMesh<'_>],
         instance_layout: &wgpu::BindGroupLayout,
+        lighting_uniform: &wgpu::Buffer,
     ) -> Result<(), RendererError> {
         let mut live = HashSet::new();
         for (face_index, face) in self.faces.iter().enumerate() {
-            for mesh in meshes
-                .iter()
-                .filter(|mesh| mesh.casts_shadows)
-                .take(MAX_CASTERS)
-            {
+            for mesh in meshes {
+                if mesh
+                    .bounds
+                    .is_some_and(|bounds| !bounds.in_view(face.matrix * mesh.model))
+                {
+                    continue;
+                }
                 if mesh.uniform_values.len() < 32
                     || mesh.uniform_values.iter().any(|value| !value.is_finite())
                 {
@@ -344,10 +358,16 @@ impl Shadows {
                     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("rustic-shadow-instance-bind"),
                         layout: instance_layout,
-                        entries: &[wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: uniform.as_entire_binding(),
-                        }],
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: uniform.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: lighting_uniform.as_entire_binding(),
+                            },
+                        ],
                     });
                     self.instances.insert(
                         key,
@@ -394,11 +414,7 @@ impl Shadows {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
-            for mesh in meshes
-                .iter()
-                .filter(|mesh| mesh.casts_shadows)
-                .take(MAX_CASTERS)
-            {
+            for mesh in meshes {
                 if let Some(instance) = self.instances.get(&(face, mesh.instance_key)) {
                     pass.set_bind_group(0, &instance.bind, &[]);
                     pass.set_bind_group(1, mesh.material, &[]);
@@ -486,7 +502,7 @@ fn scene_bounds(scene: &ViewportScene) -> (Vec3, f32) {
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
     for mesh in &scene.meshes {
         let model = Mat4::from_cols_array(&mesh.model);
-        for vertex in &mesh.vertices {
+        for vertex in &mesh.geometry.vertices {
             let point = model.transform_point3(Vec3::from(vertex.position));
             if point.is_finite() {
                 minimum = minimum.min(point);

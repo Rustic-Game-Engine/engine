@@ -406,7 +406,9 @@ impl EditorApp {
                         .map_err(|e| e.to_string())?;
                 }
                 let (id, model) = import_model_asset(&root, relative)?;
-                self.model_assets.insert(id, model);
+                if self.model_assets.insert(id, model).is_some() {
+                    self.viewport_geometry.clear();
+                }
                 let entity = self
                     .document
                     .add_model(name, id, None, LocalTransform::IDENTITY)
@@ -676,17 +678,18 @@ impl EditorApp {
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: i as u64,
                 mesh_key: i as u64,
-                vertices: m
-                    .positions
-                    .iter()
-                    .enumerate()
-                    .map(|(j, p)| ViewportVertex {
-                        uv: m.texcoords.get(j).copied().unwrap_or([0.0; 2]),
-                        position: *p,
-                        normal: m.normals.get(j).copied().unwrap_or([0.0, 1.0, 0.0]),
-                    })
-                    .collect(),
-                indices: m.indices.clone(),
+                geometry: renderer_wgpu::ViewportGeometry::new(
+                    m.positions
+                        .iter()
+                        .enumerate()
+                        .map(|(j, p)| ViewportVertex {
+                            uv: m.texcoords.get(j).copied().unwrap_or([0.0; 2]),
+                            position: *p,
+                            normal: m.normals.get(j).copied().unwrap_or([0.0, 1.0, 0.0]),
+                        })
+                        .collect(),
+                    m.indices.clone(),
+                ),
                 model: Mat4::IDENTITY.to_cols_array(),
                 color: [0.65, 0.65, 0.65, 1.0],
                 selected: false,

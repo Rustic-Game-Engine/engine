@@ -64,7 +64,8 @@ struct Instance {
     group: wgpu::BindGroup,
     previous_vertices: wgpu::Buffer,
     capacity: usize,
-    positions: Vec<[f32; 3]>,
+    geometry: std::sync::Arc<super::ViewportGeometry>,
+    uploaded_geometry: Option<std::sync::Arc<super::ViewportGeometry>>,
     model: Mat4,
     wind: glam::Vec3,
 }
@@ -257,11 +258,13 @@ impl DepthCapture {
         }
         let vp = Mat4::from_cols_array(&scene.view_projection);
         let previous = self.previous_view.unwrap_or(vp);
-        self.instances
-            .retain(|key, _| scene.meshes.iter().any(|m| m.instance_key == *key));
+        let active: std::collections::HashSet<_> =
+            scene.meshes.iter().map(|m| m.instance_key).collect();
+        self.instances.retain(|key, _| active.contains(key));
         for mesh in &scene.meshes {
             let model = Mat4::from_cols_array(&mesh.model);
-            let positions: Vec<_> = mesh.vertices.iter().map(|v| v.position).collect();
+            let vertex_count = mesh.geometry.vertices.len();
+            let existing = self.instances.contains_key(&mesh.instance_key);
             let instance = self.instances.entry(mesh.instance_key).or_insert_with(|| {
                 let uniform = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("effects-motion-instance"),
@@ -277,7 +280,7 @@ impl DepthCapture {
                         resource: uniform.as_entire_binding(),
                     }],
                 });
-                let capacity = positions.len().max(1).next_power_of_two();
+                let capacity = vertex_count.max(1).next_power_of_two();
                 let previous_vertices = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("effects-previous-vertices"),
                     size: capacity as u64 * 12,
@@ -289,14 +292,18 @@ impl DepthCapture {
                     group,
                     previous_vertices,
                     capacity,
-                    positions: positions.clone(),
+                    geometry: mesh.geometry.clone(),
+                    uploaded_geometry: None,
                     model,
                     wind: glam::Vec3::ZERO,
                 }
             });
-            let valid = self.previous_view.is_some() && instance.positions.len() == positions.len();
-            if positions.len() > instance.capacity {
-                instance.capacity = positions.len().next_power_of_two();
+            let valid = existing
+                && self.previous_view.is_some()
+                && instance.geometry.vertices.len() == vertex_count;
+            if vertex_count > instance.capacity {
+                instance.capacity = vertex_count.next_power_of_two();
+                instance.uploaded_geometry = None;
                 instance.previous_vertices = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("effects-previous-vertices"),
                     size: instance.capacity as u64 * 12,
@@ -305,13 +312,19 @@ impl DepthCapture {
                 });
             }
             let old = if valid {
-                &instance.positions
+                &instance.geometry
             } else {
-                &positions
+                &mesh.geometry
             };
-            let data: Vec<f32> = old.iter().flatten().copied().collect();
-            if !data.is_empty() {
+            if !old.vertices.is_empty()
+                && instance
+                    .uploaded_geometry
+                    .as_ref()
+                    .is_none_or(|uploaded| !std::sync::Arc::ptr_eq(uploaded, old))
+            {
+                let data: Vec<f32> = old.vertices.iter().flat_map(|v| v.position).collect();
                 queue.write_buffer(&instance.previous_vertices, 0, &f32_bytes(&data));
+                instance.uploaded_geometry = Some(old.clone());
             }
             let modifier = frame
                 .surfaces
@@ -366,7 +379,7 @@ impl DepthCapture {
             values.push(0.);
             instance.wind = wind;
             queue.write_buffer(&instance.uniform, 0, &f32_bytes(&values));
-            instance.positions = positions;
+            instance.geometry = mesh.geometry.clone();
             instance.model = model;
         }
         self.previous_view = Some(vp);
