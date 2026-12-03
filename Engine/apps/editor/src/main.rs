@@ -159,8 +159,7 @@ struct EditorApp {
     external_scene_change_pending: bool,
     project_filter: String,
     preview: Option<egui::TextureHandle>,
-    viewport_request: SyncSender<ViewportRenderRequest>,
-    preview_result: Receiver<ViewportRenderResult>,
+    viewport_worker: Option<ViewportRendererWorker>,
     preview_status: String,
     preview_dirty: bool,
     camera: EditorCamera,
@@ -232,7 +231,7 @@ impl EditorApp {
             });
         let project_scan = Some(spawn_project_scan(document.project().root().to_path_buf()));
         let scene_disk_snapshot = std::fs::read(document.scene_path()).ok();
-        let (viewport_request, preview_result) =
+        let viewport_worker =
             spawn_viewport_renderer(document.project().root().to_path_buf(), context.clone());
         let game_settings = GameSettings::load(document.project().root()).unwrap_or_default();
         if !read_only
@@ -281,8 +280,7 @@ impl EditorApp {
             external_scene_change_pending: false,
             project_filter: String::new(),
             preview: None,
-            viewport_request,
-            preview_result,
+            viewport_worker: Some(viewport_worker),
             preview_status: "Preparing loaded-scene render…".to_owned(),
             preview_dirty: false,
             camera: EditorCamera::default(),
@@ -388,7 +386,10 @@ impl EditorApp {
             scene,
             effects,
         };
-        match self.viewport_request.try_send(request) {
+        let Some(worker) = &self.viewport_worker else {
+            return;
+        };
+        match worker.requests.try_send(request) {
             Ok(()) => {
                 self.agent_frame_sequence += 1;
                 self.preview_dirty = false;
@@ -428,7 +429,10 @@ impl EditorApp {
         context.request_repaint_after(Duration::from_secs(1));
         // Completion notifications can coalesce into one UI repaint. Consume the
         // newest result so an older extent cannot hide the finished resize.
-        let preview = self.preview_result.try_iter().last();
+        let preview = self
+            .viewport_worker
+            .as_ref()
+            .and_then(|worker| worker.results.try_iter().last());
         if let Some((sequence, result, feedback)) = preview.filter(|_| self.play.is_none()) {
             if let Some((context, acks)) = feedback {
                 self.effect_preview.submit_gpu_feedback(context, &acks);
@@ -1590,6 +1594,9 @@ impl Drop for EditorApp {
     fn drop(&mut self) {
         if let Some(play) = self.play.take() {
             let _ = play.stop();
+        }
+        if let Some(worker) = self.viewport_worker.take() {
+            worker.shutdown();
         }
         self.workspace.ui_scale = self.workspace.ui_scale.clamp(0.75, 2.5);
         let _ = self
@@ -3448,16 +3455,33 @@ struct ViewportRenderRequest {
     effects: engine_world::effects::EffectFrame,
 }
 
+struct ViewportRendererWorker {
+    requests: SyncSender<ViewportRenderRequest>,
+    results: Receiver<ViewportRenderResult>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl ViewportRendererWorker {
+    fn shutdown(self) {
+        let Self {
+            requests,
+            results,
+            thread,
+        } = self;
+        // Unblock either channel before waiting for the worker to release the GPU device.
+        drop(requests);
+        drop(results);
+        let _ = thread.join();
+    }
+}
+
 fn spawn_viewport_renderer(
     project_root: PathBuf,
     context: egui::Context,
-) -> (
-    SyncSender<ViewportRenderRequest>,
-    Receiver<ViewportRenderResult>,
-) {
+) -> ViewportRendererWorker {
     let (request_sender, request_receiver) = mpsc::sync_channel::<ViewportRenderRequest>(1);
     let (result_sender, result_receiver) = mpsc::sync_channel(2);
-    thread::Builder::new()
+    let thread = thread::Builder::new()
         .name("editor-viewport-renderer".to_owned())
         .spawn(move || {
             let mut renderer = match SceneViewportRenderer::new(BackendRequest::Auto) {
@@ -3496,7 +3520,32 @@ fn spawn_viewport_renderer(
             }
         })
         .expect("viewport renderer worker");
-    (request_sender, result_receiver)
+    ViewportRendererWorker {
+        requests: request_sender,
+        results: result_receiver,
+        thread,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn viewport_worker_shutdown_unblocks_a_pending_result_and_joins() {
+    let (requests, _request_receiver) = mpsc::sync_channel(1);
+    let (result_sender, results) = mpsc::sync_channel(0);
+    let (finished_sender, finished_receiver) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        assert!(result_sender.send((0, Ok(None), None)).is_err());
+        finished_sender.send(()).unwrap();
+    });
+
+    ViewportRendererWorker {
+        requests,
+        results,
+        thread,
+    }
+    .shutdown();
+
+    finished_receiver.try_recv().unwrap();
 }
 
 fn default_dock(workspace: &EditorWorkspace) -> Tree<EditorTab> {
