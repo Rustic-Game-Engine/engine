@@ -10,6 +10,7 @@ mod game_ui;
 struct BrowserGame {
     session: GameSession,
     renderer: SceneViewportRenderer,
+    scene_builder: renderer_wgpu::GameSceneBuilder,
     models: std::collections::BTreeMap<engine_core::AssetId, engine_assets::ModelArtifact>,
     ui: game_ui::GameUi,
 }
@@ -42,6 +43,7 @@ fn initialize() -> Result<(), String> {
         *slot.borrow_mut() = Some(BrowserGame {
             session,
             renderer,
+            scene_builder: renderer_wgpu::GameSceneBuilder::default(),
             models,
             ui,
         })
@@ -79,7 +81,7 @@ pub extern "C" fn rustic_tick(width: u32, height: u32, seconds: f64) {
         let [width, height] = engine_play::game_view_extent([width, height]);
         let (scene, effects) = game.session.render_world(|world| {
             (
-                renderer_wgpu::game_scene_with_models(world, 16.0 / 9.0, &game.models),
+                game.scene_builder.build(world, 16.0 / 9.0, &game.models),
                 world.effect_frame().clone(),
             )
         })?;

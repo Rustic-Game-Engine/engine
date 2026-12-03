@@ -80,12 +80,6 @@ struct Uniforms {
     color: vec4<f32>,
     normal_matrix: mat4x4<f32>,
     lighting: vec4<f32>,
-    lights: array<Light, 32>,
-    ambient: vec4<f32>,
-    sun: vec4<f32>,
-    sun_direction: vec4<f32>,
-    haze: vec4<f32>,
-    camera: vec4<f32>,
     effect: vec4<f32>,
     edge: vec4<f32>,
     probe_position: array<vec4<f32>,4>,
@@ -96,6 +90,14 @@ struct Uniforms {
     surface_uv: vec4<f32>,
     effect_direction:vec4<f32>,effect_options:vec4<f32>,effect_color:vec4<f32>,effect_misc:vec4<f32>,wind:vec4<f32>,
 };
+struct FrameLighting {
+    lights: array<Light, 32>,
+    ambient: vec4<f32>,
+    sun: vec4<f32>,
+    sun_direction: vec4<f32>,
+    haze: vec4<f32>,
+    camera: vec4<f32>,
+};
 struct Light {
     position_kind: vec4<f32>,
     direction_range: vec4<f32>,
@@ -103,6 +105,7 @@ struct Light {
     cone: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<uniform> frame_lighting: FrameLighting;
 struct Surface { uv: vec4<f32>, strength: vec4<f32>, mask: vec4<u32>,base_color:vec4<f32>,emissive_color:vec4<f32>,factors:vec4<f32> };
 @group(1) @binding(0) var maps: texture_2d_array<f32>;
 @group(1) @binding(1) var map_sampler: sampler;
@@ -224,15 +227,15 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     var color = uniforms.color * surface.base_color * sample_map(0u, input.uv, vec4<f32>(1.0));
     let influence=select(1.,textureSampleLevel(effect_maps,map_sampler,input.local_position.xy,1,0.).r,uniforms.effect_options.y>0.5);color*=mix(vec4<f32>(1.),uniforms.effect_color,influence);
     if uniforms.effect.z > 0.5 {let edge=min(min(input.uv.x,1.-input.uv.x),min(input.uv.y,1.-input.uv.y));color.a*=smoothstep(0.,max(uniforms.effect.y,0.001),edge);color.a*=smoothstep(uniforms.effect_misc.y,min(1.,uniforms.effect_misc.y+0.1),dot(geometric * face_direction,normalize(uniforms.effect_direction.xyz+vec3<f32>(0.000001))));}
-    let v = normalize(uniforms.camera.xyz-input.world_position+vec3<f32>(0.000001));
+    let v = normalize(frame_lighting.camera.xyz-input.world_position+vec3<f32>(0.000001));
     let ao = mix(1.,clamp(sample_map(4u,input.uv,vec4<f32>(1.0)).r,0.0,1.0),surface.factors.x);
-    var radiance = color.rgb * uniforms.ambient.rgb * uniforms.ambient.w * ao;
+    var radiance = color.rgb * frame_lighting.ambient.rgb * frame_lighting.ambient.w * ao;
     let pbr = surface.mask.x != 0u || surface.factors.z>0.5 || uniforms.effect.z>0.5;
-    var sun_response = color.rgb * max(dot(n,uniforms.sun_direction.xyz),0.0);
-    if pbr { sun_response = brdf(n,coat_n,v,uniforms.sun_direction.xyz,input.uv,color.rgb); }
-    radiance += uniforms.sun.rgb * uniforms.sun.w * sun_response * select(1.,sample_shadow(32u,input.world_position,dot(n,uniforms.sun_direction.xyz)),uniforms.lighting.z>0.5);
+    var sun_response = color.rgb * max(dot(n,frame_lighting.sun_direction.xyz),0.0);
+    if pbr { sun_response = brdf(n,coat_n,v,frame_lighting.sun_direction.xyz,input.uv,color.rgb); }
+    radiance += frame_lighting.sun.rgb * frame_lighting.sun.w * sun_response * select(1.,sample_shadow(32u,input.world_position,dot(n,frame_lighting.sun_direction.xyz)),uniforms.lighting.z>0.5);
     for (var i = 0u; i < u32(uniforms.lighting.x); i += 1u) {
-        let light = uniforms.lights[i];
+        let light = frame_lighting.lights[i];
         var direction = -light.direction_range.xyz;
         var attenuation = 1.0;
         if light.position_kind.w > 0.5 {
@@ -271,9 +274,9 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
         let reflection=environment_probe(index,uv,roughness(input.uv)*max(uniforms.probe_dimensions[index].w-1.,0.));
         radiance+=reflection*fresnel(mix(vec3<f32>(0.04),color.rgb,metalness(input.uv)),max(dot(n,v),0.))*probe.w;
     }
-    let distance = max(length(input.world_position-uniforms.camera.xyz)-uniforms.camera.w,0.0);
-    let haze = 1.0-exp(-uniforms.haze.w*distance);
-    let fog_color=uniforms.haze.rgb/max(vec3<f32>(1.)-min(uniforms.haze.rgb,vec3<f32>(0.999)),vec3<f32>(0.00001));
+    let distance = max(length(input.world_position-frame_lighting.camera.xyz)-frame_lighting.camera.w,0.0);
+    let haze = 1.0-exp(-frame_lighting.haze.w*distance);
+    let fog_color=frame_lighting.haze.rgb/max(vec3<f32>(1.)-min(frame_lighting.haze.rgb,vec3<f32>(0.999)),vec3<f32>(0.00001));
     return vec4<f32>(mix(radiance,fog_color,haze),color.a);
 }
 struct ShadowData {
@@ -460,6 +463,19 @@ pub struct ViewportVertex {
     pub normal: [f32; 3],
 }
 
+/// Local-space buffers shared by instances and renderer passes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportGeometry {
+    vertices: Vec<ViewportVertex>,
+    indices: Vec<u32>,
+}
+
+impl ViewportGeometry {
+    pub fn new(vertices: Vec<ViewportVertex>, indices: Vec<u32>) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self { vertices, indices })
+    }
+}
+
 /// One immutable scene instance. Stable keys allow GPU resource reuse across frames.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewportMesh {
@@ -468,8 +484,7 @@ pub struct ViewportMesh {
     pub textures: engine_world::SurfaceTextures,
     pub instance_key: u64,
     pub mesh_key: u64,
-    pub vertices: Vec<ViewportVertex>,
-    pub indices: Vec<u32>,
+    pub geometry: std::sync::Arc<ViewportGeometry>,
     pub model: [f32; 16],
     pub color: [f32; 4],
     pub selected: bool,
@@ -747,6 +762,7 @@ pub struct SurfaceRenderer {
     context: BackendContext,
     configuration: wgpu::SurfaceConfiguration,
     lifecycle: SurfaceLifecycle,
+    presentation: SurfaceMeshRenderer,
 }
 
 #[cfg(not(target_os = "emscripten"))]
@@ -840,6 +856,7 @@ impl SurfaceRenderer {
                 request,
                 instance,
                 surface,
+                presentation: SurfaceMeshRenderer::new(&context.device, configuration.format),
                 context,
                 configuration,
                 lifecycle: SurfaceLifecycle::new(),
@@ -959,9 +976,8 @@ impl SurfaceRenderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let command = encode_surface_mesh(
+        let command = self.presentation.encode(
             &self.context,
-            self.configuration.format,
             self.configuration.width,
             self.configuration.height,
             &view,
@@ -1188,7 +1204,57 @@ pub fn render_offscreen(
     render_with_context(&context, width, height, mesh)
 }
 
+#[derive(Clone, Copy)]
+struct GeometryBounds {
+    center: glam::Vec3,
+    extent: glam::Vec3,
+}
+
+impl GeometryBounds {
+    fn new(vertices: &[ViewportVertex]) -> Self {
+        let mut min = glam::Vec3::splat(f32::INFINITY);
+        let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
+        for vertex in vertices {
+            let point = glam::Vec3::from_array(vertex.position);
+            min = min.min(point);
+            max = max.max(point);
+        }
+        Self {
+            center: min * 0.5 + max * 0.5,
+            extent: max * 0.5 - min * 0.5,
+        }
+    }
+
+    fn in_view(self, clip: glam::Mat4) -> bool {
+        let [x, y, z, w] = [clip.row(0), clip.row(1), clip.row(2), clip.row(3)];
+        // WebGPU uses 0 <= z <= w. Test each plane against the full local-space box.
+        ![w + x, w - x, w + y, w - y, z, w - z]
+            .into_iter()
+            .any(|plane| {
+                let normal = plane.truncate();
+                let distance = normal.dot(self.center) + plane.w;
+                let radius = normal.abs().dot(self.extent);
+                let tolerance = 8.0
+                    * f32::EPSILON
+                    * (normal.abs().dot(self.center.abs()) + plane.w.abs() + radius);
+                distance + radius < -tolerance
+            })
+    }
+}
+
+fn mesh_can_deform(mesh: &ViewportMesh) -> bool {
+    mesh.textures
+        .wind_response
+        .is_some_and(|response| response != 0.)
+        || mesh
+            .textures
+            .maps
+            .contains_key(&engine_world::TextureMap::Height)
+}
+
 struct CachedViewportMesh {
+    geometry: std::sync::Arc<ViewportGeometry>,
+    bounds: GeometryBounds,
     digest: [u8; 32],
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -1196,6 +1262,7 @@ struct CachedViewportMesh {
 }
 
 struct CachedViewportInstance {
+    values: Vec<f32>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
@@ -1237,6 +1304,7 @@ pub struct SceneViewportRenderer {
     request: BackendRequest,
     context: BackendContext,
     bind_layout: wgpu::BindGroupLayout,
+    lighting_uniform: wgpu::Buffer,
     shadows: shadows::Shadows,
     solid_pipeline: wgpu::RenderPipeline,
     double_sided_pipeline: wgpu::RenderPipeline,
@@ -1261,6 +1329,7 @@ impl SceneViewportRenderer {
         validate_and_reflect_wgsl(VIEWPORT_SHADER)?;
         let context = pollster::block_on(BackendContext::initialize(request))?;
         let bind_layout = viewport_bind_layout(&context.device);
+        let lighting_uniform = viewport_lighting_buffer(&context.device);
         let surfaces = surface::SurfaceCache::new(&context.device);
         let reflections = reflections::ReflectionCache::new(&context.device);
         debug_assert!(VIEWPORT_SHADER.contains(shadows::SHADOW_WGSL));
@@ -1339,6 +1408,7 @@ impl SceneViewportRenderer {
             request,
             context,
             bind_layout,
+            lighting_uniform,
             shadows,
             solid_pipeline,
             double_sided_pipeline,
@@ -1543,12 +1613,6 @@ impl SceneViewportRenderer {
             self.pending_readback = None;
             return Ok(Some(self.completed_frame(width, height, rgba8)));
         }
-        self.sky.prepare(
-            &self.context.device,
-            &self.context.queue,
-            &self.environment_root,
-            scene,
-        )?;
         let mut resolved_scene = scene.clone();
         resolve_effect_textures(
             &mut resolved_scene,
@@ -1595,7 +1659,14 @@ impl SceneViewportRenderer {
         }
         self.prepare_shadows(scene)?;
         self.update_reflection_captures(scene)?;
-        let mut visible_scene = scene.clone();
+        let active_meshes: std::collections::HashSet<_> = scene
+            .meshes
+            .iter()
+            .map(|mesh| mesh.mesh_key)
+            .chain(scene.guides.iter().map(|guide| guide.key))
+            .collect();
+        let camera_position = scene.camera_position;
+        let mut visible_scene = resolved_scene;
         let camera_layers = self
             .effect_frame
             .camera_visibility_layers
@@ -1606,14 +1677,14 @@ impl SceneViewportRenderer {
                     effect_in_view(
                         &self.effect_frame,
                         source,
-                        glam::Vec3::from_array(scene.camera_position),
+                        glam::Vec3::from_array(camera_position),
                     )
                 })
         });
         decals::apply_view_fade(
             &mut visible_scene,
             &self.effect_frame,
-            glam::Vec3::from_array(scene.camera_position),
+            glam::Vec3::from_array(camera_position),
         );
         let scene = &visible_scene;
         self.sky.prepare(
@@ -1622,17 +1693,6 @@ impl SceneViewportRenderer {
             &self.environment_root,
             scene,
         )?;
-        self.depth_capture.prepare(
-            &self.context.device,
-            &self.context.queue,
-            width,
-            height,
-            scene,
-            &self.effect_frame,
-        );
-        if let Some(depth) = self.depth_capture.view() {
-            self.effects.set_depth(&self.context.device, depth);
-        }
         let mut transparent_frame = self.effect_frame.clone();
         transparent_frame
             .particles
@@ -1671,6 +1731,27 @@ impl SceneViewportRenderer {
                     != 0
             }
         });
+        let clip_from_world = glam::Mat4::from_cols_array(&visible_scene.view_projection);
+        visible_scene.meshes.retain(|mesh| {
+            mesh_can_deform(mesh)
+                || mesh.selected
+                || self.meshes.get(&mesh.mesh_key).is_none_or(|gpu| {
+                    gpu.bounds
+                        .in_view(clip_from_world * glam::Mat4::from_cols_array(&mesh.model))
+                })
+        });
+        let scene = &visible_scene;
+        self.depth_capture.prepare(
+            &self.context.device,
+            &self.context.queue,
+            width,
+            height,
+            scene,
+            &self.effect_frame,
+        );
+        if let Some(depth) = self.depth_capture.view() {
+            self.effects.set_depth(&self.context.device, depth);
+        }
         self.effects.prepare(
             &self.context.device,
             &self.context.queue,
@@ -1706,17 +1787,23 @@ impl SceneViewportRenderer {
                 &self.effect_asset_paths,
             )?;
         }
+        self.write_lighting(scene);
         self.ensure_grid(&scene.grid_vertices)?;
         for guide in &scene.guides {
             self.ensure_guide(guide)?;
             self.ensure_instance(guide.key);
-            self.write_instance(guide.key, identity_matrix(), guide.color, true, scene);
+            self.write_instance(guide.key, identity_matrix(), guide.color, true, scene, None);
         }
         for mesh in &scene.meshes {
-            validate_viewport_mesh(mesh)?;
-            self.ensure_mesh(mesh)?;
             self.ensure_instance(mesh.instance_key);
-            self.write_instance(mesh.instance_key, mesh.model, mesh.color, false, scene);
+            self.write_instance(
+                mesh.instance_key,
+                mesh.model,
+                mesh.color,
+                false,
+                scene,
+                Some(mesh),
+            );
             if mesh.selected {
                 let outline_key = mesh.instance_key ^ (1_u64 << 63);
                 self.ensure_instance(outline_key);
@@ -1755,6 +1842,7 @@ impl SceneViewportRenderer {
                         .map_or([1.0, 0.48, 0.04, 1.0], |o| o.color),
                     true,
                     scene,
+                    None,
                 );
             }
         }
@@ -1764,14 +1852,9 @@ impl SceneViewportRenderer {
             [0.28, 0.31, 0.35, 1.0],
             true,
             scene,
+            None,
         );
 
-        let active_meshes: std::collections::HashSet<_> = scene
-            .meshes
-            .iter()
-            .map(|m| m.mesh_key)
-            .chain(scene.guides.iter().map(|g| g.key))
-            .collect();
         self.meshes.retain(|key, _| active_meshes.contains(key));
         let active_instances: std::collections::HashSet<_> = scene
             .meshes
@@ -2044,23 +2127,32 @@ impl SceneViewportRenderer {
         self.stats.target_generations = self.stats.target_generations.saturating_add(1);
     }
 
-    fn ensure_mesh(&mut self, mesh: &ViewportMesh) -> Result<(), RendererError> {
-        let digest = viewport_mesh_digest(&mesh.vertices, &mesh.indices);
+    fn ensure_mesh(&mut self, mesh: &ViewportMesh, triangles: bool) -> Result<(), RendererError> {
         if self
             .meshes
             .get(&mesh.mesh_key)
-            .is_some_and(|cached| cached.digest == digest)
+            .is_some_and(|cached| std::sync::Arc::ptr_eq(&cached.geometry, &mesh.geometry))
         {
             return Ok(());
         }
-        let index_count = u32::try_from(mesh.indices.len())
+        if triangles {
+            validate_viewport_geometry(&mesh.geometry)?;
+        }
+        let digest = viewport_mesh_digest(&mesh.geometry.vertices, &mesh.geometry.indices);
+        if let Some(cached) = self.meshes.get_mut(&mesh.mesh_key)
+            && cached.digest == digest
+        {
+            cached.geometry = mesh.geometry.clone();
+            return Ok(());
+        }
+        let index_count = u32::try_from(mesh.geometry.indices.len())
             .map_err(|_| RendererError::InvalidMesh("index count exceeds u32".to_owned()))?;
         let vertices = self
             .context
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("rustic-viewport-mesh-vertices"),
-                contents: &viewport_vertex_bytes(&mesh.vertices),
+                contents: &viewport_vertex_bytes(&mesh.geometry.vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
         let indices = self
@@ -2068,12 +2160,14 @@ impl SceneViewportRenderer {
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("rustic-viewport-mesh-indices"),
-                contents: &u32_bytes(&mesh.indices),
+                contents: &u32_bytes(&mesh.geometry.indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
         self.meshes.insert(
             mesh.mesh_key,
             CachedViewportMesh {
+                geometry: mesh.geometry.clone(),
+                bounds: GeometryBounds::new(&mesh.geometry.vertices),
                 digest,
                 vertices,
                 indices,
@@ -2106,20 +2200,19 @@ impl SceneViewportRenderer {
             textures: engine_world::SurfaceTextures::default(),
             instance_key: u64::MAX,
             mesh_key: u64::MAX,
-            vertices,
-            indices,
+            geometry: crate::ViewportGeometry::new(vertices, indices),
             model: identity_matrix(),
             color: [0.28, 0.31, 0.35, 1.0],
             selected: false,
         };
-        let digest = viewport_mesh_digest(&mesh.vertices, &mesh.indices);
+        let digest = viewport_mesh_digest(&mesh.geometry.vertices, &mesh.geometry.indices);
         if self.grid.as_ref().is_none_or(|grid| grid.digest != digest) {
             let vertices =
                 self.context
                     .device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("rustic-viewport-grid-vertices"),
-                        contents: &viewport_vertex_bytes(&mesh.vertices),
+                        contents: &viewport_vertex_bytes(&mesh.geometry.vertices),
                         usage: wgpu::BufferUsages::VERTEX,
                     });
             let indices =
@@ -2127,14 +2220,16 @@ impl SceneViewportRenderer {
                     .device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("rustic-viewport-grid-indices"),
-                        contents: &u32_bytes(&mesh.indices),
+                        contents: &u32_bytes(&mesh.geometry.indices),
                         usage: wgpu::BufferUsages::INDEX,
                     });
             self.grid = Some(CachedViewportMesh {
+                geometry: mesh.geometry.clone(),
+                bounds: GeometryBounds::new(&mesh.geometry.vertices),
                 digest,
                 vertices,
                 indices,
-                index_count: u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX),
+                index_count: u32::try_from(mesh.geometry.indices.len()).unwrap_or(u32::MAX),
             });
             self.stats.mesh_uploads = self.stats.mesh_uploads.saturating_add(1);
         }
@@ -2177,29 +2272,40 @@ impl SceneViewportRenderer {
             textures: engine_world::SurfaceTextures::default(),
             instance_key: guide.key,
             mesh_key: guide.key,
-            vertices,
-            indices,
+            geometry: crate::ViewportGeometry::new(vertices, indices),
             model: identity_matrix(),
             color: guide.color,
             selected: false,
         };
-        self.ensure_mesh(&mesh)
+        self.ensure_mesh(&mesh, false)
     }
 
     fn prepare_shadows(&mut self, scene: &ViewportScene) -> Result<(), RendererError> {
         for mesh in &scene.meshes {
-            self.ensure_mesh(mesh)?;
+            validate_viewport_mesh(mesh)?;
+            self.ensure_mesh(mesh, true)?;
         }
-        let values: Vec<_> = scene
+        let casters: Vec<_> = scene
             .meshes
+            .iter()
+            .filter(|mesh| mesh.textures.cast_shadows)
+            .take(shadows::MAX_CASTERS)
+            .collect();
+        let values: Vec<_> = casters
             .iter()
             .map(|mesh| {
-                self.instance_values(mesh.instance_key, mesh.model, mesh.color, false, scene)
+                self.instance_values(
+                    mesh.instance_key,
+                    mesh.model,
+                    mesh.color,
+                    false,
+                    scene,
+                    Some(mesh),
+                )
             })
             .collect();
-        let meshes: Vec<_> = scene
-            .meshes
-            .iter()
+        let meshes: Vec<_> = casters
+            .into_iter()
             .zip(&values)
             .filter_map(|(mesh, values)| {
                 self.meshes
@@ -2210,9 +2316,9 @@ impl SceneViewportRenderer {
                         indices: &gpu.indices,
                         index_count: gpu.index_count,
                         model: glam::Mat4::from_cols_array(&mesh.model),
+                        bounds: (!mesh_can_deform(mesh)).then_some(gpu.bounds),
                         uniform_values: values,
                         material: self.surfaces.group(&mesh.textures),
-                        casts_shadows: mesh.textures.cast_shadows,
                     })
             })
             .collect();
@@ -2222,7 +2328,11 @@ impl SceneViewportRenderer {
             scene,
             &meshes,
             &self.bind_layout,
+            &self.lighting_uniform,
         )?;
+        if self.shadows.stats().maps == 0 {
+            return Ok(());
+        }
         let mut encoder =
             self.context
                 .device
@@ -2237,7 +2347,7 @@ impl SceneViewportRenderer {
         self.instances.entry(key).or_insert_with(|| {
             let uniform = self.context.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("rustic-viewport-instance-uniform"),
-                size: 2944,
+                size: 816,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -2247,12 +2357,19 @@ impl SceneViewportRenderer {
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("rustic-viewport-instance-bind-group"),
                     layout: &self.bind_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform.as_entire_binding(),
-                    }],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.lighting_uniform.as_entire_binding(),
+                        },
+                    ],
                 });
             CachedViewportInstance {
+                values: Vec::new(),
                 uniform,
                 bind_group,
             }
@@ -2270,89 +2387,42 @@ impl SceneViewportRenderer {
         color: [f32; 4],
         unlit: bool,
         scene: &ViewportScene,
+        mesh: Option<&ViewportMesh>,
     ) -> Vec<f32> {
-        let lights = if unlit {
-            &[][..]
-        } else {
-            scene.lights.as_slice()
-        };
-        let mut values = Vec::with_capacity(588);
-        values.extend(multiply_matrix(scene.view_projection, model));
+        let modifier = mesh.and_then(|mesh| {
+            self.effect_frame
+                .surfaces
+                .iter()
+                .find(|m| material::surface_matches(m, mesh))
+        });
+        let decal = self
+            .effect_frame
+            .decals
+            .iter()
+            .find(|d| decals::key(d.entity) == key);
+        let mut values = Vec::with_capacity(204);
+        let transform = glam::Mat4::from_cols_array(&model);
+        values.extend(
+            (glam::Mat4::from_cols_array(&scene.view_projection) * transform).to_cols_array(),
+        );
         values.extend(model);
         values.extend(color);
-        values.extend(
-            glam::Mat4::from_cols_array(&model)
-                .inverse()
-                .transpose()
-                .to_cols_array(),
-        );
+        values.extend(transform.inverse().transpose().to_cols_array());
         values.extend([
-            f32::from(u8::try_from(lights.len().min(32)).unwrap_or(32)),
-            if unlit { 1.0 } else { 0.0 },
-            if scene
-                .meshes
-                .iter()
-                .find(|m| m.instance_key == key)
-                .is_none_or(|m| m.textures.receive_shadows)
-            {
-                1.
+            if unlit {
+                0.0
             } else {
-                0.
+                f32::from(u8::try_from(scene.lights.len().min(32)).unwrap_or(32))
+            },
+            if unlit { 1.0 } else { 0.0 },
+            if mesh.is_none_or(|m| m.textures.receive_shadows) {
+                1.0
+            } else {
+                0.0
             },
             0.0,
         ]);
-        for light in lights.iter().take(32) {
-            let transform = glam::Mat4::from_cols_array(&light.transform);
-            let (_, rotation, position) = transform.to_scale_rotation_translation();
-            let direction = rotation * glam::Vec3::Z;
-            let kind = match light.kind {
-                engine_world::LightKind::Directional => 0.0,
-                engine_world::LightKind::Point => 1.0,
-                engine_world::LightKind::Spot => 2.0,
-            };
-            values.extend([position.x, position.y, position.z, kind]);
-            values.extend([direction.x, direction.y, direction.z, light.range]);
-            values.extend([
-                light.color[0],
-                light.color[1],
-                light.color[2],
-                light.intensity,
-            ]);
-            values.extend([
-                light.spot_outer_angle_radians.cos(),
-                (light.spot_outer_angle_radians * 0.8).cos(),
-                0.0,
-                0.0,
-            ]);
-        }
-        values.resize(568, 0.0);
-        let fallback = engine_world::SceneEnvironment::default();
-        let env = if scene.environment.enabled {
-            &scene.environment
-        } else {
-            &fallback
-        };
-        values.extend(env.ambient_color);
-        values.push(env.ambient_intensity);
-        values.extend(env.sun_color);
-        values.push(env.sun_intensity);
-        values.extend(
-            glam::Vec3::from_array(env.sun_direction)
-                .normalize()
-                .to_array(),
-        );
-        values.push(0.0);
-        values.extend(env.haze_color);
-        values.push(env.haze_density);
-        values.extend(scene.camera_position);
-        values.push(env.haze_start);
-        if let Some(modifier) = self.effect_frame.surfaces.iter().find(|m| {
-            scene
-                .meshes
-                .iter()
-                .find(|mesh| mesh.instance_key == key)
-                .is_some_and(|mesh| material::surface_matches(m, mesh))
-        }) {
+        if let Some(modifier) = modifier {
             values.extend([
                 modifier.dissolve,
                 modifier.edge_width,
@@ -2365,12 +2435,7 @@ impl SceneViewportRenderer {
             ]);
             values.extend(modifier.edge_color);
             values.push(modifier.emission);
-        } else if let Some(decal) = self
-            .effect_frame
-            .decals
-            .iter()
-            .find(|d| decals::key(d.entity) == key)
-        {
+        } else if let Some(decal) = decal {
             values.extend([
                 0.0,
                 decal.edge_fade,
@@ -2427,37 +2492,17 @@ impl SceneViewportRenderer {
                     .to_cols_array(),
             );
         }
-        if let Some(modifier) = self.effect_frame.surfaces.iter().find(|m| {
-            scene
-                .meshes
-                .iter()
-                .find(|mesh| mesh.instance_key == key)
-                .is_some_and(|mesh| material::surface_matches(m, mesh))
-        }) {
+        if let Some(modifier) = modifier {
             values.extend([modifier.uv_rotation, modifier.dissolve_noise_scale, 0., 0.]);
         } else {
             values.extend([0., 24., 0., 0.]);
         }
-        if let Some(modifier) = self.effect_frame.surfaces.iter().find(|m| {
-            scene
-                .meshes
-                .iter()
-                .find(|mesh| mesh.instance_key == key)
-                .is_some_and(|mesh| material::surface_matches(m, mesh))
-        }) {
+        if let Some(modifier) = modifier {
             values.extend(modifier.uv_scale);
             values.extend(modifier.uv_offset);
         } else {
             values.extend([1., 1., 0., 0.]);
         }
-        let modifier = self.effect_frame.surfaces.iter().find(|m| {
-            scene
-                .meshes
-                .iter()
-                .find(|mesh| mesh.instance_key == key)
-                .is_some_and(|mesh| material::surface_matches(m, mesh))
-        });
-        let mesh = scene.meshes.iter().find(|m| m.instance_key == key);
         values.extend(modifier.zip(mesh).map_or([0.; 4], |(m, mesh)| {
             material::effect_direction(mesh, m.direction)
         }));
@@ -2489,36 +2534,93 @@ impl SceneViewportRenderer {
         });
         values.extend(wind.to_array());
         values.push(0.);
-        if let Some(decal) = self
-            .effect_frame
-            .decals
-            .iter()
-            .find(|d| decals::key(d.entity) == key)
-        {
+        if let Some(decal) = decal {
             let direction = decal
                 .transform
                 .transform_vector3(glam::Vec3::Y)
                 .normalize_or_zero();
-            values[716..719].copy_from_slice(&direction.to_array());
-            values[729] = decal.angle_fade;
+            values[184..187].copy_from_slice(&direction.to_array());
+            values[197] = decal.angle_fade;
         }
         values
     }
+    fn write_lighting(&self, scene: &ViewportScene) {
+        self.context.queue.write_buffer(
+            &self.lighting_uniform,
+            0,
+            &f32_bytes(&viewport_lighting(scene)),
+        );
+    }
+
     fn write_instance(
-        &self,
+        &mut self,
         key: u64,
         model: [f32; 16],
         color: [f32; 4],
         unlit: bool,
         scene: &ViewportScene,
+        mesh: Option<&ViewportMesh>,
     ) {
-        let values = self.instance_values(key, model, color, unlit, scene);
-        if let Some(instance) = self.instances.get(&key) {
+        let values = self.instance_values(key, model, color, unlit, scene, mesh);
+        if let Some(instance) = self.instances.get_mut(&key)
+            && instance.values != values
+        {
             self.context
                 .queue
                 .write_buffer(&instance.uniform, 0, &f32_bytes(&values));
+            instance.values = values;
         }
     }
+}
+
+fn viewport_lighting(scene: &ViewportScene) -> Vec<f32> {
+    let mut values = Vec::with_capacity(532);
+    for light in scene.lights.iter().take(32) {
+        let transform = glam::Mat4::from_cols_array(&light.transform);
+        let (_, rotation, position) = transform.to_scale_rotation_translation();
+        let direction = rotation * glam::Vec3::Z;
+        let kind = match light.kind {
+            engine_world::LightKind::Directional => 0.0,
+            engine_world::LightKind::Point => 1.0,
+            engine_world::LightKind::Spot => 2.0,
+        };
+        values.extend([position.x, position.y, position.z, kind]);
+        values.extend([direction.x, direction.y, direction.z, light.range]);
+        values.extend([
+            light.color[0],
+            light.color[1],
+            light.color[2],
+            light.intensity,
+        ]);
+        values.extend([
+            light.spot_outer_angle_radians.cos(),
+            (light.spot_outer_angle_radians * 0.8).cos(),
+            0.0,
+            0.0,
+        ]);
+    }
+    values.resize(512, 0.0);
+    let fallback = engine_world::SceneEnvironment::default();
+    let env = if scene.environment.enabled {
+        &scene.environment
+    } else {
+        &fallback
+    };
+    values.extend(env.ambient_color);
+    values.push(env.ambient_intensity);
+    values.extend(env.sun_color);
+    values.push(env.sun_intensity);
+    values.extend(
+        glam::Vec3::from_array(env.sun_direction)
+            .normalize()
+            .to_array(),
+    );
+    values.push(0.0);
+    values.extend(env.haze_color);
+    values.push(env.haze_density);
+    values.extend(scene.camera_position);
+    values.push(env.haze_start);
+    values
 }
 
 fn srgb_channel_linear(value: f32) -> f32 {
@@ -2537,19 +2639,32 @@ fn display_channel_radiance(value: f32) -> f32 {
     };
     linear / (1. - linear).max(0.00001)
 }
+fn viewport_lighting_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rustic-viewport-lighting"),
+        size: 2128,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 fn viewport_bind_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("rustic-viewport-bind-layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
+        entries: &[
+            uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            uniform(1, wgpu::ShaderStages::FRAGMENT),
+        ],
     })
 }
 
@@ -2704,23 +2819,25 @@ fn viewport_pipeline(
     })
 }
 
-fn validate_viewport_mesh(mesh: &ViewportMesh) -> Result<(), RendererError> {
-    if mesh.vertices.is_empty() || mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3)
+fn validate_viewport_geometry(geometry: &ViewportGeometry) -> Result<(), RendererError> {
+    if geometry.vertices.is_empty()
+        || geometry.indices.is_empty()
+        || !geometry.indices.len().is_multiple_of(3)
     {
         return Err(RendererError::InvalidMesh(
             "viewport mesh must contain triangles".to_owned(),
         ));
     }
-    if mesh
+    if geometry
         .indices
         .iter()
-        .any(|index| *index as usize >= mesh.vertices.len())
+        .any(|index| *index as usize >= geometry.vertices.len())
     {
         return Err(RendererError::InvalidMesh(
             "viewport index is out of bounds".to_owned(),
         ));
     }
-    if mesh
+    if geometry
         .vertices
         .iter()
         .flat_map(|vertex| {
@@ -2730,7 +2847,19 @@ fn validate_viewport_mesh(mesh: &ViewportMesh) -> Result<(), RendererError> {
                 .chain(vertex.normal)
                 .chain(vertex.uv)
         })
-        .chain(mesh.model)
+        .any(|value| !value.is_finite())
+    {
+        return Err(RendererError::InvalidMesh(
+            "viewport mesh contains non-finite geometry".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_viewport_mesh(mesh: &ViewportMesh) -> Result<(), RendererError> {
+    if mesh
+        .model
+        .into_iter()
         .chain(mesh.color)
         .any(|value| !value.is_finite())
     {
@@ -2801,18 +2930,6 @@ fn mapped_viewport_pixels(targets: &ViewportTargets) -> Result<Vec<u8>, Renderer
     Ok(rgba)
 }
 
-fn multiply_matrix(left: [f32; 16], right: [f32; 16]) -> [f32; 16] {
-    let mut output = [0.0; 16];
-    for column in 0..4 {
-        for row in 0..4 {
-            output[column * 4 + row] = (0..4)
-                .map(|index| left[index * 4 + row] * right[column * 4 + index])
-                .sum();
-        }
-    }
-    output
-}
-
 #[allow(
     clippy::cast_precision_loss,
     reason = "viewport extents are bounded by GPU texture limits and mapped to float screen coordinates"
@@ -2843,7 +2960,7 @@ fn selection_outline_model_with_width(
     padding: f32,
 ) -> [f32; 16] {
     let mut half_extents = glam::Vec3::ZERO;
-    for vertex in &mesh.vertices {
+    for vertex in &mesh.geometry.vertices {
         half_extents = half_extents.max(glam::Vec3::from(vertex.position).abs());
     }
     let model = glam::Mat4::from_cols_array(&mesh.model);
@@ -3175,233 +3292,281 @@ fn render_with_context(
     })
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "surface rendering mirrors the auditable offscreen M2 fixture without leaking backend resources"
-)]
 #[cfg(not(target_os = "emscripten"))]
-fn encode_surface_mesh(
-    context: &BackendContext,
-    color_format: wgpu::TextureFormat,
-    width: u32,
-    height: u32,
-    color_view: &wgpu::TextureView,
-    mesh: &TexturedMesh,
-) -> Result<wgpu::CommandBuffer, RendererError> {
-    let index_count = u32::try_from(mesh.indices.len())
-        .map_err(|_| RendererError::InvalidMesh("index count exceeds u32".to_owned()))?;
-    let device = &context.device;
-    let queue = &context.queue;
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("rustic-m2-surface-textured-mesh-wgsl"),
-        source: wgpu::ShaderSource::Wgsl(MESH_SHADER.into()),
-    });
-    let uniform_bytes = f32_bytes(&mesh.model_view_projection);
-    let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("rustic-m2-surface-camera-transform"),
-        contents: &uniform_bytes,
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("rustic-m2-surface-source-texture"),
-        size: wgpu::Extent3d {
-            width: mesh.texture_width,
-            height: mesh.texture_height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        texture.as_image_copy(),
-        &mesh.texture_rgba8,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(mesh.texture_width * 4),
-            rows_per_image: Some(mesh.texture_height),
-        },
-        texture.size(),
-    );
-    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("rustic-m2-surface-linear-sampler"),
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
-    let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("rustic-m2-surface-bind-layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("rustic-m2-surface-bind-group"),
-        layout: &bind_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-        ],
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("rustic-m2-surface-pipeline-layout"),
-        bind_group_layouts: &[Some(&bind_layout)],
-        immediate_size: 0,
-    });
-    let vertex_attributes = [
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x3,
-            offset: 0,
-            shader_location: 0,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x2,
-            offset: 12,
-            shader_location: 1,
-        },
-    ];
-    let vertex_layout = wgpu::VertexBufferLayout {
-        array_stride: 20,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &vertex_attributes,
-    };
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("rustic-m2-surface-textured-depth-pipeline"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[Some(vertex_layout)],
-        },
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
-    let vertex_bytes = vertex_bytes(&mesh.vertices);
-    let index_bytes = u32_bytes(&mesh.indices);
-    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("rustic-m2-surface-vertices"),
-        contents: &vertex_bytes,
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("rustic-m2-surface-indices"),
-        contents: &index_bytes,
-        usage: wgpu::BufferUsages::INDEX,
-    });
-    let depth = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("rustic-m2-surface-depth"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Depth32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("rustic-m2-surface-command-encoder"),
-    });
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("rustic-m2-surface-main-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.035,
-                        g: 0.045,
-                        b: 0.065,
-                        a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
+struct SurfaceMeshRenderer {
+    pipeline: wgpu::RenderPipeline,
+    bind_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniform: wgpu::Buffer,
+    source: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    depth: Option<([u32; 2], wgpu::TextureView)>,
+}
+
+#[cfg(not(target_os = "emscripten"))]
+impl SurfaceMeshRenderer {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the presentation pipeline and bind layout are initialized together"
+    )]
+    fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rustic-m2-surface-textured-mesh-wgsl"),
+            source: wgpu::ShaderSource::Wgsl(MESH_SHADER.into()),
         });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-        pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..index_count, 0, 0..1);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rustic-m2-surface-linear-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rustic-m2-surface-bind-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rustic-m2-surface-pipeline-layout"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 0,
+        });
+        let vertex_attributes = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 12,
+                shader_location: 1,
+            },
+        ];
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: 20,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &vertex_attributes,
+        };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rustic-m2-surface-textured-depth-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(vertex_layout)],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rustic-m2-surface-camera-transform"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            pipeline,
+            bind_layout,
+            sampler,
+            uniform,
+            source: None,
+            depth: None,
+        }
     }
-    Ok(encoder.finish())
+
+    fn prepare_source(&mut self, device: &wgpu::Device, mesh: &TexturedMesh) {
+        if self.source.as_ref().is_some_and(|(texture, _)| {
+            texture.width() == mesh.texture_width && texture.height() == mesh.texture_height
+        }) {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rustic-m2-surface-source-texture"),
+            size: wgpu::Extent3d {
+                width: mesh.texture_width,
+                height: mesh.texture_height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rustic-m2-surface-bind-group"),
+            layout: &self.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.source = Some((texture, bind_group));
+    }
+
+    fn prepare_depth(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if self
+            .depth
+            .as_ref()
+            .is_some_and(|(size, _)| *size == [width, height])
+        {
+            return;
+        }
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rustic-m2-surface-depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        self.depth = Some(([width, height], depth_view));
+    }
+
+    fn encode(
+        &mut self,
+        context: &BackendContext,
+        width: u32,
+        height: u32,
+        color_view: &wgpu::TextureView,
+        mesh: &TexturedMesh,
+    ) -> Result<wgpu::CommandBuffer, RendererError> {
+        let index_count = u32::try_from(mesh.indices.len())
+            .map_err(|_| RendererError::InvalidMesh("index count exceeds u32".to_owned()))?;
+        let device = &context.device;
+        let queue = &context.queue;
+        self.prepare_source(device, mesh);
+        self.prepare_depth(device, width, height);
+        let (texture, bind_group) = self.source.as_ref().expect("surface source was prepared");
+        let (_, depth_view) = self.depth.as_ref().expect("surface depth was prepared");
+        queue.write_buffer(&self.uniform, 0, &f32_bytes(&mesh.model_view_projection));
+        queue.write_texture(
+            texture.as_image_copy(),
+            &mesh.texture_rgba8,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(mesh.texture_width * 4),
+                rows_per_image: Some(mesh.texture_height),
+            },
+            texture.size(),
+        );
+        let vertex_bytes = vertex_bytes(&mesh.vertices);
+        let index_bytes = u32_bytes(&mesh.indices);
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rustic-m2-surface-vertices"),
+            contents: &vertex_bytes,
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rustic-m2-surface-indices"),
+            contents: &index_bytes,
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("rustic-m2-surface-command-encoder"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rustic-m2-surface-main-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.035,
+                            g: 0.045,
+                            b: 0.065,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..index_count, 0, 0..1);
+        }
+        Ok(encoder.finish())
+    }
 }
 
 const fn identity_matrix() -> [f32; 16] {
@@ -3484,14 +3649,16 @@ mod tests {
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: 1,
                 mesh_key: 1,
-                vertices: [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]
-                    .map(|position| ViewportVertex {
-                        uv: [0.0; 2],
-                        position,
-                        normal: [0.0, 0.0, -1.0],
-                    })
-                    .to_vec(),
-                indices: vec![0, 2, 1],
+                geometry: crate::ViewportGeometry::new(
+                    [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]
+                        .map(|position| ViewportVertex {
+                            uv: [0.0; 2],
+                            position,
+                            normal: [0.0, 0.0, -1.0],
+                        })
+                        .to_vec(),
+                    vec![0, 2, 1],
+                ),
                 model: identity_matrix(),
                 color: [1.0; 4],
                 selected: false,
@@ -3506,8 +3673,8 @@ mod tests {
         assert!(front > 100);
         // Same surface viewed from its reverse winding, with the outward normal reversed.
         scene.meshes[0].mesh_key = 2;
-        scene.meshes[0].indices = vec![0, 1, 2];
-        for vertex in &mut scene.meshes[0].vertices {
+        std::sync::Arc::make_mut(&mut scene.meshes[0].geometry).indices = vec![0, 1, 2];
+        for vertex in &mut std::sync::Arc::make_mut(&mut scene.meshes[0].geometry).vertices {
             vertex.normal = [0.0, 0.0, 1.0];
         }
         assert_eq!(
@@ -3540,14 +3707,16 @@ mod tests {
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: 1,
                 mesh_key: 1,
-                vertices: [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]
-                    .map(|position| ViewportVertex {
-                        uv: [0.0; 2],
-                        position,
-                        normal: [0.0, 0.0, -1.0],
-                    })
-                    .to_vec(),
-                indices: vec![0, 2, 1],
+                geometry: crate::ViewportGeometry::new(
+                    [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]
+                        .map(|position| ViewportVertex {
+                            uv: [0.0; 2],
+                            position,
+                            normal: [0.0, 0.0, -1.0],
+                        })
+                        .to_vec(),
+                    vec![0, 2, 1],
+                ),
                 model: identity_matrix(),
                 color: [1.0; 4],
                 selected: false,
@@ -3622,14 +3791,16 @@ mod tests {
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: 1,
                 mesh_key: 1,
-                vertices: [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]
-                    .map(|position| ViewportVertex {
-                        uv: [0.0; 2],
-                        position,
-                        normal: [0.0, 0.0, -1.0],
-                    })
-                    .to_vec(),
-                indices: vec![0, 2, 1],
+                geometry: crate::ViewportGeometry::new(
+                    [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]
+                        .map(|position| ViewportVertex {
+                            uv: [0.0; 2],
+                            position,
+                            normal: [0.0, 0.0, -1.0],
+                        })
+                        .to_vec(),
+                    vec![0, 2, 1],
+                ),
                 model: identity_matrix(),
                 color: [1.0; 4],
                 selected: false,
@@ -3732,7 +3903,7 @@ mod tests {
         let models = std::collections::BTreeMap::from([(asset, model)]);
         let bind = game_scene_with_models(&world, 1., &models);
         assert!(bind.meshes.iter().all(|mesh| mesh.double_sided));
-        assert_eq!(bind.meshes[0].vertices[0].position, [0., 0., 0.]);
+        assert_eq!(bind.meshes[0].geometry.vertices[0].position, [0., 0., 0.]);
         joint.local_transform.translation.x = 2.;
         world
             .apply_commands(&[engine_world::WorldCommand::SetLocalTransform {
@@ -3742,10 +3913,11 @@ mod tests {
             .unwrap();
         world.propagate_transforms();
         let posed = game_scene_with_models(&world, 1., &models);
-        assert_eq!(posed.meshes[0].vertices[0].position, [1., 0., 0.]);
+        assert_eq!(posed.meshes[0].geometry.vertices[0].position, [1., 0., 0.]);
         assert_eq!(posed.meshes[0].mesh_key, bind.meshes[0].mesh_key);
         assert!(
             posed.meshes[0]
+                .geometry
                 .vertices
                 .iter()
                 .flat_map(|v| v.normal)
@@ -3836,15 +4008,17 @@ mod tests {
                 double_sided: false,
                 instance_key: key,
                 mesh_key: key,
-                vertices: [[-size, -size], [size, -size], [size, size], [-size, size]]
-                    .into_iter()
-                    .map(|p| ViewportVertex {
-                        position: [p[0] + x, p[1], z],
-                        normal: [0., 0., -1.],
-                        uv: [0.; 2],
-                    })
-                    .collect(),
-                indices: vec![0, 2, 1, 0, 3, 2],
+                geometry: crate::ViewportGeometry::new(
+                    [[-size, -size], [size, -size], [size, size], [-size, size]]
+                        .into_iter()
+                        .map(|p| ViewportVertex {
+                            position: [p[0] + x, p[1], z],
+                            normal: [0., 0., -1.],
+                            uv: [0.; 2],
+                        })
+                        .collect(),
+                    vec![0, 2, 1, 0, 3, 2],
+                ),
                 model: identity_matrix(),
                 color,
                 selected: false,
@@ -3977,8 +4151,7 @@ mod tests {
             textures: engine_world::SurfaceTextures::default(),
             instance_key,
             mesh_key,
-            vertices: vertices.clone(),
-            indices: vec![0, 2, 1],
+            geometry: crate::ViewportGeometry::new(vertices.clone(), vec![0, 2, 1]),
             model: [
                 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, z, 1.0,
             ],
@@ -4067,6 +4240,66 @@ mod tests {
         );
     }
 
+    #[test]
+    fn frustum_keeps_intersecting_bounds_and_rejects_outside_bounds() {
+        use glam::{Mat4, Vec3};
+        let mesh = selected_cube(Mat4::IDENTITY);
+        let bounds = GeometryBounds::new(&mesh.geometry.vertices);
+        assert!(bounds.in_view(Mat4::from_translation(Vec3::new(1.4, 0., 0.4))));
+        assert!(bounds.in_view(Mat4::from_scale_rotation_translation(
+            Vec3::new(-3., 1., 1.),
+            glam::Quat::from_rotation_z(0.4),
+            Vec3::new(2., 0., 0.4),
+        )));
+        assert!(!bounds.in_view(Mat4::from_translation(Vec3::new(1.6, 0., 0.4))));
+        assert!(!bounds.in_view(Mat4::from_translation(Vec3::new(0., 0., -0.6))));
+        assert!(!bounds.in_view(Mat4::from_translation(Vec3::new(0., 0., 1.6))));
+    }
+
+    #[test]
+    #[ignore = "requires a physical or software graphics adapter"]
+    fn large_scene_reuses_geometry_and_draws_only_visible_instances() {
+        use glam::{Mat4, Vec3};
+        let mut cache = ViewportGeometryCache::default();
+        let primitive = engine_world::Primitive::Cube { size: 0.6 };
+        let (mesh_key, geometry) = cache.primitive(&primitive).unwrap();
+        cache.finish_frame();
+        assert!(std::sync::Arc::ptr_eq(
+            &geometry,
+            &cache.primitive(&primitive).unwrap().1,
+        ));
+        let mut visible = selected_cube(Mat4::from_translation(Vec3::new(0., 0., 0.5)));
+        visible.selected = false;
+        visible.textures.cast_shadows = false;
+        visible.geometry = geometry;
+        visible.mesh_key = mesh_key;
+        let mut scene = ViewportScene {
+            environment: engine_world::SceneEnvironment::default(),
+            camera_position: [0.; 3],
+            view_projection: identity_matrix(),
+            meshes: vec![visible.clone()],
+            lights: Vec::new(),
+            guides: Vec::new(),
+            grid_vertices: Vec::new(),
+            clear_color: [0., 0., 0., 1.],
+        };
+        let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
+        let reference = renderer.render(64, 64, &scene).unwrap().unwrap();
+        let uploads = renderer.stats().mesh_uploads;
+        for key in 100..10_100 {
+            scene.meshes.push(ViewportMesh {
+                instance_key: key,
+                model: Mat4::from_translation(Vec3::new(4., 0., 0.5)).to_cols_array(),
+                ..visible.clone()
+            });
+        }
+        let frame = renderer.render(64, 64, &scene).unwrap().unwrap();
+        assert_eq!(frame.rgba8, reference.rgba8);
+        assert_eq!(renderer.stats().mesh_uploads, uploads);
+        assert_eq!(renderer.instances.len(), 2);
+        assert_eq!(renderer.shadow_stats().caster_draws, 0);
+    }
+
     fn selected_cube(model: glam::Mat4) -> ViewportMesh {
         let primitive = engine_world::Primitive::Cube { size: 1.0 }.mesh().unwrap();
         ViewportMesh {
@@ -4074,17 +4307,19 @@ mod tests {
             textures: engine_world::SurfaceTextures::default(),
             instance_key: 10,
             mesh_key: 20,
-            vertices: primitive
-                .positions
-                .iter()
-                .zip(&primitive.normals)
-                .map(|(position, normal)| ViewportVertex {
-                    uv: [0.0; 2],
-                    position: *position,
-                    normal: *normal,
-                })
-                .collect(),
-            indices: primitive.indices,
+            geometry: crate::ViewportGeometry::new(
+                primitive
+                    .positions
+                    .iter()
+                    .zip(&primitive.normals)
+                    .map(|(position, normal)| ViewportVertex {
+                        uv: [0.0; 2],
+                        position: *position,
+                        normal: *normal,
+                    })
+                    .collect(),
+                primitive.indices,
+            ),
             model: model.to_cols_array(),
             color: [0.2, 0.35, 0.65, 1.0],
             selected: true,
@@ -4289,17 +4524,19 @@ mod tests {
         .mesh()
         .unwrap();
         let mut mesh = selected_cube(glam::Mat4::IDENTITY);
-        mesh.vertices = primitive
-            .positions
-            .iter()
-            .zip(&primitive.normals)
-            .map(|(position, normal)| ViewportVertex {
-                uv: [0.0; 2],
-                position: *position,
-                normal: *normal,
-            })
-            .collect();
-        mesh.indices = primitive.indices;
+        mesh.geometry = ViewportGeometry::new(
+            primitive
+                .positions
+                .iter()
+                .zip(&primitive.normals)
+                .map(|(position, normal)| ViewportVertex {
+                    uv: [0.0; 2],
+                    position: *position,
+                    normal: *normal,
+                })
+                .collect(),
+            primitive.indices,
+        );
         let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
         for eye in [
             glam::Vec3::new(0.0, 3.0, 0.1),
@@ -4454,8 +4691,7 @@ mod tests {
             textures: engine_world::SurfaceTextures::default(),
             instance_key: 10,
             mesh_key: 20,
-            vertices: vertices.clone(),
-            indices: primitive.indices.clone(),
+            geometry: crate::ViewportGeometry::new(vertices.clone(), primitive.indices.clone()),
             model: glam::Mat4::from_scale(glam::Vec3::new(scale, 0.5, 0.5)).to_cols_array(),
             color: [0.2, 0.35, 0.65, 1.0],
             selected: true,
@@ -4604,7 +4840,8 @@ pub fn append_effect_frame(scene: &mut ViewportScene, frame: &engine_world::effe
             }
             let model = Mat4::from_cols_array(&mesh.model);
             let inverse = model.inverse();
-            for vertex in &mut mesh.vertices {
+            mesh.mesh_key = geometry_key(&("water-mesh", mesh.instance_key));
+            for vertex in &mut std::sync::Arc::make_mut(&mut mesh.geometry).vertices {
                 let world = model.transform_point3(Vec3::from_array(vertex.position));
                 let sample = water.disturbance.sample(world);
                 vertex.position = inverse
@@ -4650,23 +4887,25 @@ pub fn append_effect_frame(scene: &mut ViewportScene, frame: &engine_world::effe
             },
             instance_key: key,
             mesh_key: key,
-            vertices: geometry
-                .mesh
-                .positions
-                .iter()
-                .enumerate()
-                .map(|(i, p)| ViewportVertex {
-                    position: *p,
-                    normal: geometry
-                        .mesh
-                        .normals
-                        .get(i)
-                        .copied()
-                        .unwrap_or([0., 1., 0.]),
-                    uv: geometry.mesh.tex_coords.get(i).copied().unwrap_or([0., 0.]),
-                })
-                .collect(),
-            indices: geometry.mesh.indices.clone(),
+            geometry: crate::ViewportGeometry::new(
+                geometry
+                    .mesh
+                    .positions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| ViewportVertex {
+                        position: *p,
+                        normal: geometry
+                            .mesh
+                            .normals
+                            .get(i)
+                            .copied()
+                            .unwrap_or([0., 1., 0.]),
+                        uv: geometry.mesh.tex_coords.get(i).copied().unwrap_or([0., 0.]),
+                    })
+                    .collect(),
+                geometry.mesh.indices.clone(),
+            ),
             model: Mat4::IDENTITY.to_cols_array(),
             color: geometry.color,
             selected: false,
@@ -4714,18 +4953,148 @@ fn render_surface(
         .visibility_layers;
     textures
 }
+/// Frame-to-frame cache for reusable primitive and imported geometry.
+#[derive(Default)]
+pub struct ViewportGeometryCache {
+    meshes: HashMap<u64, (std::sync::Arc<ViewportGeometry>, u64)>,
+    frame: u64,
+}
+
+impl ViewportGeometryCache {
+    pub fn primitive(
+        &mut self,
+        primitive: &engine_world::Primitive,
+    ) -> Option<(u64, std::sync::Arc<ViewportGeometry>)> {
+        use engine_world::Primitive;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        "primitive".hash(&mut hash);
+        std::mem::discriminant(primitive).hash(&mut hash);
+        match primitive {
+            Primitive::Cube { size } => size.to_bits().hash(&mut hash),
+            Primitive::RectangularPrism { size } => size.map(f32::to_bits).hash(&mut hash),
+            Primitive::Plane { size } | Primitive::Rectangle2d { size } => {
+                size.map(f32::to_bits).hash(&mut hash);
+            }
+            Primitive::Sphere {
+                radius,
+                segments,
+                rings,
+            } => (radius.to_bits(), segments, rings).hash(&mut hash),
+            Primitive::Cylinder {
+                radius,
+                height,
+                segments,
+            }
+            | Primitive::Cone {
+                radius,
+                height,
+                segments,
+            } => {
+                (radius.to_bits(), height.to_bits(), segments).hash(&mut hash);
+            }
+            Primitive::Capsule {
+                radius,
+                height,
+                segments,
+                rings,
+            } => {
+                (radius.to_bits(), height.to_bits(), segments, rings).hash(&mut hash);
+            }
+            Primitive::Torus {
+                major_radius,
+                minor_radius,
+                segments,
+                sides,
+            } => {
+                (
+                    major_radius.to_bits(),
+                    minor_radius.to_bits(),
+                    segments,
+                    sides,
+                )
+                    .hash(&mut hash);
+            }
+            Primitive::Circle2d { radius, segments } => {
+                (radius.to_bits(), segments).hash(&mut hash);
+            }
+            Primitive::Polygon2d { points } => {
+                for point in points {
+                    point.map(f32::to_bits).hash(&mut hash);
+                }
+            }
+        }
+        let key = hash.finish();
+        if let Some((geometry, frame)) = self.meshes.get_mut(&key) {
+            *frame = self.frame;
+            return Some((key, geometry.clone()));
+        }
+        let mesh = primitive.mesh().ok()?;
+        let geometry = self.mesh(key, || {
+            ViewportGeometry::new(
+                mesh.positions
+                    .into_iter()
+                    .zip(mesh.normals)
+                    .zip(mesh.tex_coords)
+                    .map(|((position, normal), uv)| ViewportVertex {
+                        uv,
+                        position,
+                        normal,
+                    })
+                    .collect(),
+                mesh.indices,
+            )
+        });
+        Some((key, geometry))
+    }
+
+    pub fn mesh(
+        &mut self,
+        key: u64,
+        build: impl FnOnce() -> std::sync::Arc<ViewportGeometry>,
+    ) -> std::sync::Arc<ViewportGeometry> {
+        let (geometry, frame) = self
+            .meshes
+            .entry(key)
+            .or_insert_with(|| (build(), self.frame));
+        *frame = self.frame;
+        geometry.clone()
+    }
+
+    pub fn finish_frame(&mut self) {
+        self.meshes.retain(|_, (_, frame)| *frame == self.frame);
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    pub fn clear(&mut self) {
+        self.meshes.clear();
+    }
+}
+
+fn geometry_key(value: &impl Hash) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hash);
+    hash.finish()
+}
+
+/// Reuses scene extraction and geometry across a game session's frames.
+#[derive(Default)]
+pub struct GameSceneBuilder {
+    world: engine_world::RenderWorldBuffer,
+    geometry: ViewportGeometryCache,
+}
+
 /// Builds a game frame from the live simulation world. Highest camera order wins.
 /// No active camera produces an empty frame instead of a fabricated viewpoint.
 pub fn game_scene(world: &engine_world::SceneWorld, aspect: f32) -> ViewportScene {
-    let mut scene = base_game_scene(world, aspect);
-    append_effect_frame(&mut scene, world.effect_frame());
-
-    scene
+    GameSceneBuilder::default().build(world, aspect, &std::collections::BTreeMap::new())
 }
 
-fn base_game_scene(world: &engine_world::SceneWorld, aspect: f32) -> ViewportScene {
-    let mut buffer = engine_world::RenderWorldBuffer::new();
-    let extracted = buffer.extract(world);
+fn base_game_scene(
+    world: &engine_world::SceneWorld,
+    aspect: f32,
+    extracted: &engine_world::RenderWorld<'_>,
+    cache: &mut ViewportGeometryCache,
+) -> ViewportScene {
     let mut scene = ViewportScene {
         environment: engine_world::SceneEnvironment::default(),
         camera_position: [0.0; 3],
@@ -4746,12 +5115,10 @@ fn base_game_scene(world: &engine_world::SceneWorld, aspect: f32) -> ViewportSce
         .to_array();
     scene.view_projection = camera.view_projection(aspect).to_cols_array();
     for primitive in extracted.primitives {
-        let Ok(mesh) = primitive.primitive.mesh() else {
+        let Some((mesh_key, geometry)) = cache.primitive(&primitive.primitive) else {
             continue;
         };
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        primitive.entity.hash(&mut hasher);
-        let key = hasher.finish();
+        let key = geometry_key(&primitive.entity);
         scene.meshes.push(ViewportMesh {
             textures: render_surface(world, primitive.entity),
             double_sided: world
@@ -4759,19 +5126,8 @@ fn base_game_scene(world: &engine_world::SceneWorld, aspect: f32) -> ViewportSce
                 .unwrap_or_default()
                 .double_sided,
             instance_key: key,
-            mesh_key: key,
-            vertices: mesh
-                .positions
-                .iter()
-                .zip(&mesh.normals)
-                .zip(&mesh.tex_coords)
-                .map(|((position, normal), uv)| ViewportVertex {
-                    uv: *uv,
-                    position: *position,
-                    normal: *normal,
-                })
-                .collect(),
-            indices: mesh.indices,
+            mesh_key,
+            geometry,
             model: primitive.transform,
             color: world
                 .part_attributes(primitive.entity)
@@ -4887,8 +5243,7 @@ pub fn append_mesh_particle_models(
                         },
                         instance_key: key,
                         mesh_key: key,
-                        vertices: vec![],
-                        indices: vec![],
+                        geometry: crate::ViewportGeometry::new(vec![], vec![]),
                         model: Mat4::IDENTITY.to_cols_array(),
                         color: color.map(|v| f32::from(v) / 15.),
                         selected: false,
@@ -4923,8 +5278,8 @@ pub fn append_mesh_particle_models(
                 particle.position,
             ) * local;
             let normal_matrix = transform.inverse().transpose();
-            let offset = batch.vertices.len() as u32;
-            batch
+            let offset = batch.geometry.vertices.len() as u32;
+            std::sync::Arc::make_mut(&mut batch.geometry)
                 .vertices
                 .extend(source.positions.iter().enumerate().map(|(i, p)| {
                     ViewportVertex {
@@ -4940,7 +5295,7 @@ pub fn append_mesh_particle_models(
                         uv: source.texcoords.get(i).copied().unwrap_or([0.; 2]),
                     }
                 }));
-            batch
+            std::sync::Arc::make_mut(&mut batch.geometry)
                 .indices
                 .extend(source.indices.iter().map(|i| i + offset));
         }
@@ -4948,49 +5303,87 @@ pub fn append_mesh_particle_models(
     scene.meshes.extend(batches.into_values());
 }
 
-/// Render imported rigid and skinned models using source node poses from the runtime scene.
-#[allow(
-    clippy::too_many_lines,
-    reason = "build model materials and skinned geometry against the same extracted frame"
-)]
+/// Builds one game frame including imported models.
 pub fn game_scene_with_models(
     world: &engine_world::SceneWorld,
     aspect: f32,
     models: &std::collections::BTreeMap<engine_world::AssetId, engine_assets::ModelArtifact>,
 ) -> ViewportScene {
+    GameSceneBuilder::default().build(world, aspect, models)
+}
+
+impl GameSceneBuilder {
+    /// Build a frame from the session's immutable model library.
+    pub fn build(
+        &mut self,
+        world: &engine_world::SceneWorld,
+        aspect: f32,
+        models: &std::collections::BTreeMap<engine_world::AssetId, engine_assets::ModelArtifact>,
+    ) -> ViewportScene {
+        let extracted = self.world.extract(world);
+        let mut scene = base_game_scene(world, aspect, &extracted, &mut self.geometry);
+        append_game_models(
+            &mut scene,
+            world,
+            extracted.meshes,
+            models,
+            &mut self.geometry,
+        );
+        self.geometry.finish_frame();
+        append_mesh_particle_models(&mut scene, world.effect_frame(), models);
+        append_effect_frame(&mut scene, world.effect_frame());
+        scene
+    }
+}
+
+/// Render imported rigid and skinned models using source node poses from the runtime scene.
+#[allow(
+    clippy::too_many_lines,
+    reason = "model geometry and materials use the same extracted pose"
+)]
+fn append_game_models(
+    scene: &mut ViewportScene,
+    world: &engine_world::SceneWorld,
+    meshes: &[engine_world::RenderMesh],
+    models: &std::collections::BTreeMap<engine_world::AssetId, engine_assets::ModelArtifact>,
+    cache: &mut ViewportGeometryCache,
+) {
     use glam::{Mat4, Vec3};
-    let mut scene = base_game_scene(world, aspect);
-    for entity in world.entity_ids() {
-        let Ok(Some(mesh)) = world.mesh(entity) else {
+    for mesh in meshes {
+        let entity = mesh.entity;
+        let Some(model) = models.get(&mesh.mesh) else {
             continue;
         };
-        let Some(model) = models.get(&mesh.asset) else {
-            continue;
-        };
-        let Ok(owner) = world.world_transform(entity) else {
-            continue;
-        };
+        let mut posed_nodes = HashMap::new();
+        if !model.nodes.is_empty() {
+            let mut descendants = world.children(entity).unwrap_or_default().to_vec();
+            while let Some(id) = descendants.pop() {
+                if let Ok(Some(name)) = world.entity_name(id)
+                    && let Some(index) = name
+                        .strip_prefix("node_")
+                        .and_then(|index| index.parse::<usize>().ok())
+                    && index < model.nodes.len()
+                    && name == format!("node_{index}")
+                {
+                    posed_nodes
+                        .entry(index)
+                        .and_modify(|current: &mut engine_world::EntityId| {
+                            *current = (*current).min(id);
+                        })
+                        .or_insert(id);
+                }
+                descendants.extend_from_slice(world.children(id).unwrap_or_default());
+            }
+        }
+        let owner_inverse =
+            (!posed_nodes.is_empty()).then(|| Mat4::from_cols_array(&mesh.transform).inverse());
         let mut matrices = Vec::new();
         for (index, node) in model.nodes.iter().enumerate() {
-            let name = format!("node_{index}");
-            let posed = world.entity_ids().find(|id| {
-                if world.snapshot(*id).ok().and_then(|s| s.name).as_deref() != Some(&name) {
-                    return false;
-                }
-                let mut parent = world.parent(*id).ok().flatten();
-                while let Some(p) = parent {
-                    if p == entity {
-                        return true;
-                    }
-                    parent = world.parent(p).ok().flatten();
-                }
-                false
-            });
-            if let Some(id) = posed {
+            if let Some((&id, inverse)) = posed_nodes.get(&index).zip(owner_inverse) {
                 matrices.push(
                     world
                         .world_transform(id)
-                        .map_or(Mat4::IDENTITY, |t| owner.0.inverse() * t.0),
+                        .map_or(Mat4::IDENTITY, |t| inverse * t.0),
                 );
             } else {
                 let local = |node: &engine_assets::ModelNode| {
@@ -5017,96 +5410,107 @@ pub fn game_scene_with_models(
                 matrices.push(matrix);
             }
         }
+        let textures = render_surface(world, entity);
+        let attributes = world.part_attributes(entity).unwrap_or_default();
         for (index, source) in model.meshes.iter().enumerate() {
-            let vertices = source
-                .positions
-                .iter()
-                .enumerate()
-                .map(|(vertex, p)| {
-                    let mut position = Vec3::from_array(*p);
-                    let mut normal = Vec3::from_array(
-                        source.normals.get(vertex).copied().unwrap_or([0., 1., 0.]),
-                    );
-                    if let (Some(skin), Some(joints), Some(weights)) = (
-                        &source.skin,
-                        source.joints.get(vertex),
-                        source.weights.get(vertex),
-                    ) {
-                        let mut skinned = Vec3::ZERO;
-                        let mut n = Vec3::ZERO;
-                        let mut total = 0.;
-                        for k in 0..4 {
-                            let palette = usize::from(joints[k]);
-                            if weights[k] <= 0.0 {
-                                continue;
+            let rigid = source
+                .source_node
+                .and_then(|i| matrices.get(i))
+                .map(|&matrix| (matrix, matrix.inverse().transpose()));
+            let palette = source.skin.as_ref().map(|skin| {
+                skin.joints
+                    .iter()
+                    .zip(&skin.inverse_bind)
+                    .map(|(joint, bind)| {
+                        matrices.get(*joint).map(|matrix| {
+                            let matrix = *matrix * Mat4::from_cols_array(bind);
+                            (matrix, matrix.inverse().transpose())
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let pose_bits = |matrix: Mat4| matrix.to_cols_array().map(f32::to_bits);
+            let mut pose = std::collections::hash_map::DefaultHasher::new();
+            rigid.map(|(matrix, _)| pose_bits(matrix)).hash(&mut pose);
+            if let Some(palette) = &palette {
+                for joint in palette {
+                    joint.map(|(matrix, _)| pose_bits(matrix)).hash(&mut pose);
+                }
+            }
+            let key = geometry_key(&(entity, index));
+            let cache_key = geometry_key(&("game-model", mesh.mesh, index, pose.finish()));
+            let geometry = cache.mesh(cache_key, || {
+                let vertices = source
+                    .positions
+                    .iter()
+                    .enumerate()
+                    .map(|(vertex, p)| {
+                        let mut position = Vec3::from_array(*p);
+                        let mut normal = Vec3::from_array(
+                            source.normals.get(vertex).copied().unwrap_or([0., 1., 0.]),
+                        );
+                        if let (Some(palette), Some(joints), Some(weights)) = (
+                            &palette,
+                            source.joints.get(vertex),
+                            source.weights.get(vertex),
+                        ) {
+                            let mut skinned = Vec3::ZERO;
+                            let mut n = Vec3::ZERO;
+                            let mut total = 0.;
+                            for k in 0..4 {
+                                if weights[k] <= 0.0 {
+                                    continue;
+                                }
+                                if let Some(Some((matrix, normal_matrix))) =
+                                    palette.get(usize::from(joints[k]))
+                                {
+                                    skinned += matrix.transform_point3(position) * weights[k];
+                                    n += normal_matrix.transform_vector3(normal) * weights[k];
+                                    total += weights[k];
+                                }
                             }
-                            if let (Some(joint), Some(bind)) =
-                                (skin.joints.get(palette), skin.inverse_bind.get(palette))
-                                && let Some(matrix) = matrices.get(*joint)
-                            {
-                                let matrix = *matrix * Mat4::from_cols_array(bind);
-                                skinned += matrix.transform_point3(position) * weights[k];
-                                n += matrix.inverse().transpose().transform_vector3(normal)
-                                    * weights[k];
-                                total += weights[k];
+                            if total > 0.0 {
+                                position = skinned / total;
+                                normal = n.normalize_or_zero();
                             }
+                        } else if let Some((matrix, normal_matrix)) = rigid {
+                            position = matrix.transform_point3(position);
+                            normal = normal_matrix.transform_vector3(normal).normalize_or_zero();
                         }
-                        if total > 0.0 {
-                            position = skinned / total;
-                            normal = n.normalize_or_zero();
+                        ViewportVertex {
+                            uv: source.texcoords.get(vertex).copied().unwrap_or([0.0; 2]),
+                            position: position.to_array(),
+                            normal: normal.to_array(),
                         }
-                    } else if let Some(matrix) = source.source_node.and_then(|i| matrices.get(i)) {
-                        position = matrix.transform_point3(position);
-                        normal = matrix
-                            .inverse()
-                            .transpose()
-                            .transform_vector3(normal)
-                            .normalize_or_zero();
-                    }
-                    ViewportVertex {
-                        uv: source.texcoords.get(vertex).copied().unwrap_or([0.0; 2]),
-                        position: position.to_array(),
-                        normal: normal.to_array(),
-                    }
-                })
-                .collect();
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (entity, index).hash(&mut hasher);
-            let key = hasher.finish();
+                    })
+                    .collect();
+                ViewportGeometry::new(vertices, source.indices.clone())
+            });
             let mut color = model
                 .materials
                 .get(source.material_index.unwrap_or(0))
                 .map_or([0.6, 0.6, 0.6, 1.], |m| m.base_color);
-            let textures = render_surface(world, entity);
             if textures.material.is_some()
                 || textures
                     .maps
                     .contains_key(&engine_world::TextureMap::BaseColor)
             {
-                color = world.part_attributes(entity).unwrap_or_default().color;
+                color = attributes.color;
             } else {
-                color[3] *= world.part_attributes(entity).unwrap_or_default().color[3];
+                color[3] *= attributes.color[3];
             }
             scene.meshes.push(ViewportMesh {
-                double_sided: world
-                    .part_attributes(entity)
-                    .unwrap_or_default()
-                    .double_sided,
-                textures,
+                double_sided: attributes.double_sided,
+                textures: textures.clone(),
                 instance_key: key,
-                mesh_key: key,
-                vertices,
-                indices: source.indices.clone(),
-                model: owner.0.to_cols_array(),
+                mesh_key: if palette.is_some() { key } else { cache_key },
+                geometry,
+                model: mesh.transform,
                 color,
                 selected: false,
             });
         }
     }
-    append_mesh_particle_models(&mut scene, world.effect_frame(), models);
-    append_effect_frame(&mut scene, world.effect_frame());
-
-    scene
 }
 
 #[cfg(test)]

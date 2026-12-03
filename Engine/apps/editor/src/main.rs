@@ -170,6 +170,7 @@ struct EditorApp {
     scene_graph: scene_graph::SceneGraph,
     ui_designer: ui_designer::UiDesigner,
     render_world: RenderWorldBuffer,
+    viewport_geometry: renderer_wgpu::ViewportGeometryCache,
     effect_preview: effects::EffectPreview,
     model_assets: BTreeMap<AssetId, ModelArtifact>,
     detach_inspector: bool,
@@ -291,6 +292,7 @@ impl EditorApp {
             scene_graph: scene_graph::SceneGraph::default(),
             ui_designer: ui_designer::UiDesigner::default(),
             render_world: RenderWorldBuffer::new(),
+            viewport_geometry: renderer_wgpu::ViewportGeometryCache::default(),
             effect_preview: effects::EffectPreview::default(),
             model_assets,
             detach_inspector: false,
@@ -371,6 +373,7 @@ impl EditorApp {
             self.camera,
             self.viewport_extent,
             &mut self.render_world,
+            &mut self.viewport_geometry,
             &self.model_assets,
         );
         let effects = self.effect_preview.runtime.frame().clone();
@@ -795,6 +798,7 @@ impl EditorApp {
                 }
                 self.scene_disk_snapshot = std::fs::read(self.document.scene_path()).ok();
                 self.model_assets = load_project_model_assets(&project_root);
+                self.viewport_geometry.clear();
                 self.project_scan = Some(spawn_project_scan(project_root));
                 self.last_project_scan = Instant::now();
                 self.refresh_preview();
@@ -1696,6 +1700,7 @@ impl eframe::App for EditorApp {
             ui_designer: &mut self.ui_designer,
             effect_preview: &mut self.effect_preview,
             model_assets: &mut self.model_assets,
+            viewport_geometry: &mut self.viewport_geometry,
             project_file_action: &mut project_file_action,
         };
         ui_theme::workspace(ui, |ui| self.dock.ui(&mut viewer, ui));
@@ -1740,6 +1745,7 @@ struct EditorViewer<'a> {
     ui_designer: &'a mut ui_designer::UiDesigner,
     effect_preview: &'a mut effects::EffectPreview,
     model_assets: &'a mut BTreeMap<AssetId, ModelArtifact>,
+    viewport_geometry: &'a mut renderer_wgpu::ViewportGeometryCache,
     project_file_action: &'a mut Option<ProjectFileAction>,
 }
 
@@ -2022,7 +2028,9 @@ impl EditorViewer<'_> {
                                 .document
                                 .add_model(name, asset_id, parent, transform)
                                 .map_err(|error| error.to_string())?;
-                            self.model_assets.insert(asset_id, model);
+                            if self.model_assets.insert(asset_id, model).is_some() {
+                                self.viewport_geometry.clear();
+                            }
                             Ok(entity)
                         },
                     ) {
@@ -3634,6 +3642,7 @@ fn viewport_scene(
     camera: EditorCamera,
     extent: [u32; 2],
     render_world_buffer: &mut RenderWorldBuffer,
+    geometry_cache: &mut renderer_wgpu::ViewportGeometryCache,
     model_assets: &BTreeMap<AssetId, ModelArtifact>,
 ) -> ViewportScene {
     let aspect = extent[0].to_f32().unwrap_or(1.0) / extent[1].max(1).to_f32().unwrap_or(1.0);
@@ -3641,26 +3650,10 @@ fn viewport_scene(
     let render_world = render_world_buffer.extract(document.world());
     for extracted in render_world.primitives {
         let entity = extracted.entity;
-        let primitive = &extracted.primitive;
-        let Ok(generated) = primitive.mesh() else {
+        let Some((mesh_key, geometry)) = geometry_cache.primitive(&extracted.primitive) else {
             continue;
         };
-        let mesh_key = hash_value(&format!("{primitive:?}"));
         let instance_key = hash_value(&entity);
-        let vertices = generated
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(index, position)| ViewportVertex {
-                uv: generated.tex_coords.get(index).copied().unwrap_or([0.0; 2]),
-                position: *position,
-                normal: generated
-                    .normals
-                    .get(index)
-                    .copied()
-                    .unwrap_or([0.0, 1.0, 0.0]),
-            })
-            .collect();
         let attributes = document.world().part_attributes(entity).unwrap_or_default();
         meshes.push(ViewportMesh {
             double_sided: attributes.double_sided,
@@ -3672,8 +3665,7 @@ fn viewport_scene(
             },
             instance_key,
             mesh_key,
-            vertices,
-            indices: generated.indices,
+            geometry,
             model: extracted.transform,
             color: attributes.color,
             selected: document.selected() == Some(entity),
@@ -3687,28 +3679,28 @@ fn viewport_scene(
             .world()
             .part_attributes(extracted.entity)
             .unwrap_or_default();
+        let mut textures = document.world().resolved_textures(extracted.entity);
+        textures.material = textures.material.or(extracted.material);
+        textures.visibility_layers = attributes.visibility_layers;
         for (mesh_index, imported) in model.meshes.iter().enumerate() {
-            let vertices = imported
-                .positions
-                .iter()
-                .enumerate()
-                .map(|(index, position)| ViewportVertex {
-                    uv: imported.texcoords.get(index).copied().unwrap_or([0.0; 2]),
-                    position: *position,
-                    normal: imported
-                        .normals
-                        .get(index)
-                        .copied()
-                        .unwrap_or([0.0, 1.0, 0.0]),
-                })
-                .collect();
-            let mut textures = document.world().resolved_textures(extracted.entity);
-            textures.material = textures.material.or(extracted.material);
-            textures.visibility_layers = document
-                .world()
-                .part_attributes(extracted.entity)
-                .unwrap_or_default()
-                .visibility_layers;
+            let mesh_key = hash_value(&("editor-model", extracted.mesh, mesh_index));
+            let geometry = geometry_cache.mesh(mesh_key, || {
+                let vertices = imported
+                    .positions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, position)| ViewportVertex {
+                        uv: imported.texcoords.get(index).copied().unwrap_or([0.0; 2]),
+                        position: *position,
+                        normal: imported
+                            .normals
+                            .get(index)
+                            .copied()
+                            .unwrap_or([0.0, 1.0, 0.0]),
+                    })
+                    .collect();
+                renderer_wgpu::ViewportGeometry::new(vertices, imported.indices.clone())
+            });
             let color = if textures.material.is_some()
                 || textures
                     .maps
@@ -3723,17 +3715,17 @@ fn viewport_scene(
             };
             meshes.push(ViewportMesh {
                 double_sided: attributes.double_sided,
-                textures,
+                textures: textures.clone(),
                 instance_key: hash_value(&(extracted.entity, mesh_index)),
-                mesh_key: hash_value(&(extracted.mesh, mesh_index)),
-                vertices,
-                indices: imported.indices.clone(),
+                mesh_key,
+                geometry,
                 model: extracted.transform,
                 color,
                 selected: document.selected() == Some(extracted.entity),
             });
         }
     }
+    geometry_cache.finish_frame();
     ViewportScene {
         environment: document.world().environment().clone(),
         camera_position: camera.position().to_array(),
@@ -5988,6 +5980,7 @@ mod explorer_tests {
             effect_preview: &mut effects::EffectPreview::default(),
             ui_designer: &mut ui_designer::UiDesigner::default(),
             model_assets: &mut BTreeMap::new(),
+            viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
             project_file_action: &mut None,
         };
         let context = egui::Context::default();
@@ -6103,6 +6096,7 @@ mod explorer_tests {
             effect_preview: &mut effects::EffectPreview::default(),
             ui_designer: &mut ui_designer::UiDesigner::default(),
             model_assets: &mut BTreeMap::new(),
+            viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
             project_file_action: &mut action,
         };
         let context = egui::Context::default();
@@ -6202,6 +6196,7 @@ mod explorer_tests {
             ui_designer: &mut ui_designer::UiDesigner::default(),
             effect_preview: &mut effects::EffectPreview::default(),
             model_assets: &mut BTreeMap::new(),
+            viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
             project_file_action: &mut action,
         };
         for dark in [true, false] {
@@ -6536,6 +6531,7 @@ mod explorer_tests {
                 ui_designer: &mut ui_designer::UiDesigner::default(),
                 effect_preview: &mut effects::EffectPreview::default(),
                 model_assets: &mut BTreeMap::new(),
+                viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
                 project_file_action: &mut action,
             };
             let mut frame = |time, events| {

@@ -360,6 +360,7 @@ mod tests {
             effect_preview: &mut effects::EffectPreview::default(),
             ui_designer: &mut ui_designer::UiDesigner::default(),
             model_assets: &mut BTreeMap::new(),
+            viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
             project_file_action: &mut action,
         };
         for dark in [true, false] {
