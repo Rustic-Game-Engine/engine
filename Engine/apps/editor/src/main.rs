@@ -4722,7 +4722,7 @@ struct SceneRename {
     focus: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum StartupSceneRole {
     Start,
     Loading,
