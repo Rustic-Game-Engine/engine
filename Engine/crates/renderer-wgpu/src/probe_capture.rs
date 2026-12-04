@@ -378,10 +378,11 @@ impl SceneViewportRenderer {
     pub(super) fn update_reflection_captures(
         &mut self,
         scene: &ViewportScene,
+        hour: Option<f32>,
     ) -> Result<(), RendererError> {
         let requests = self.reflections.capture_requests(&self.effect_frame);
         for probe in requests.into_iter().take(4) {
-            let texture = self.capture_probe(&probe, scene)?;
+            let texture = self.capture_probe(&probe, scene, hour)?;
             self.reflections.install_capture(&probe, texture);
         }
         self.reflections
@@ -392,6 +393,7 @@ impl SceneViewportRenderer {
         &mut self,
         probe: &RenderReflectionProbe,
         source: &ViewportScene,
+        hour: Option<f32>,
     ) -> Result<ProbeTexture, RendererError> {
         let resolution = probe.resolution.clamp(16, 2048);
         self.reflections.check_budget(probe.cubemap, resolution)?;
@@ -501,6 +503,7 @@ impl SceneViewportRenderer {
                 &self.context.queue,
                 &self.environment_root,
                 &scene,
+                hour,
             )?;
             // Face submissions are ordered, so one bounded view slot can be reused.
             let view_key = 1;

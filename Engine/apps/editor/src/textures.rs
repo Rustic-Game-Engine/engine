@@ -12,6 +12,23 @@ pub(super) fn is_texture(path: &Path) -> bool {
     })
 }
 
+pub(super) fn validate_sky_panorama(path: &Path) -> Result<(), String> {
+    if !is_texture(path) {
+        return Err("Use PNG, JPEG, TGA or Radiance HDR images".into());
+    }
+    let (width, height) = image::image_dimensions(path).map_err(|e| e.to_string())?;
+    if width != height.saturating_mul(2) {
+        return Err("Sky image must be a 2:1 equirectangular panorama".into());
+    }
+    if width > renderer_wgpu::MAX_RENDER_DIMENSION {
+        return Err(format!(
+            "Sky image must be at most {} pixels wide",
+            renderer_wgpu::MAX_RENDER_DIMENSION
+        ));
+    }
+    Ok(())
+}
+
 /// Import external images into the project so saved scenes and builds remain portable.
 pub(super) fn import_texture(root: &Path, source: &Path) -> Result<String, String> {
     let source = if source.is_absolute() {

@@ -1260,22 +1260,8 @@ impl GameplayHost for RuntimeHost {
                 .world
                 .lock()
                 .map_err(|_| "runtime world lock poisoned")?;
-            let mut value = world
-                .environment()
-                .settings_json()
-                .map_err(|e| e.to_string())?;
             if let Some(patch) = query.get("settings") {
-                let fields = patch
-                    .as_object()
-                    .ok_or("environment settings must be an object")?;
-                for (name, setting) in fields {
-                    let slot = value
-                        .get_mut(name)
-                        .ok_or_else(|| format!("unknown environment setting `{name}`"))?;
-                    *slot = setting.clone();
-                }
-                let environment: engine_world::SceneEnvironment = serde_json::from_value(value)
-                    .map_err(|e| format!("invalid environment settings: {e}"))?;
+                let environment = world.environment().patched_settings(patch)?;
                 world
                     .apply_commands(&[WorldCommand::SetEnvironment(environment)])
                     .map_err(|e| e.to_string())?;
@@ -4643,7 +4629,8 @@ rustic_run(['on_start'=>'on_start']);"#),
             "ambient_intensity":0.5, "sun_color":[1,0.9,0.8], "sun_intensity":2,
             "sun_direction":[1,2,3], "haze_color":[0.2,0.3,0.4],
             "haze_density":0.02, "haze_start":20,
-            "clouds_enabled":true, "cloud_coverage":0.75, "cloud_altitude":250
+            "clouds_enabled":true, "cloud_coverage":0.75, "cloud_altitude":250,
+            "time":{"enabled":true,"start_hour":18,"cycle_seconds":24}
         });
         let expected: engine_world::SceneEnvironment =
             serde_json::from_value(settings.clone()).unwrap();
@@ -4667,6 +4654,9 @@ rustic_run(['on_start'=>'on_start']);"#),
             serde_json::json!({"haze_start":"20"}),
             serde_json::json!({"clouds_enabled":false,"cloud_thickness":0}),
             serde_json::json!({"cloud_coverage":1.1}),
+            serde_json::json!({"time":{"start_hour":25}}),
+            serde_json::json!({"time":{"night_image":"../sky.hdr"}}),
+            serde_json::json!({"time":{"unknown":1}}),
             serde_json::json!({"sun_intensity":1e100}),
             serde_json::json!({"unknown":1}),
             serde_json::json!([]),
@@ -4678,11 +4668,18 @@ rustic_run(['on_start'=>'on_start']);"#),
             );
             assert_eq!(world.lock().unwrap().environment(), &before);
         }
-        let updated = host.gameplay_query(serde_json::json!({"op":"scene_environment","settings":{"sky_image":"assets/night.hdr"}})).unwrap();
+        let updated = host
+            .gameplay_query(serde_json::json!({"op":"scene_environment","settings":{
+                "sky_image":"assets/night.hdr", "time":{"start_hour":6}
+            }}))
+            .unwrap();
         assert_eq!(updated["sky_image"], "assets/night.hdr");
         assert_eq!(updated["sun_intensity"], expected["sun_intensity"]);
         assert_eq!(updated["cloud_coverage"], 0.75);
         assert_eq!(updated["clouds_enabled"], true);
+        assert_eq!(updated["time"]["start_hour"], 6.0);
+        assert_eq!(updated["time"]["cycle_seconds"], 24.0);
+        assert_eq!(updated["time"]["enabled"], true);
         assert_eq!(
             host.gameplay_query(serde_json::json!({"op":"scene_environment"}))
                 .unwrap(),

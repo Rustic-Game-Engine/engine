@@ -24,7 +24,7 @@ Both actions require writable access and are unavailable during play or runtime-
 
 1. Copy a **2:1 equirectangular panorama** into your project, for example `assets/sky/sunset.hdr`. Supported formats are Radiance HDR (`.hdr`), PNG, JPEG and TGA. A 4096 × 2048 image is a typical choice; each dimension must be at most 8192 pixels. Six separate cubemap faces, EXR and model files are not supported.
 2. Open the Inspector and expand **Scene sky & atmosphere**, above the selected entity's properties. You can also use it with nothing selected.
-3. Turn on **Enable custom environment** and click **Choose image…**. Select a file inside the project folder. The scene stores its project-relative path. Keep the file at that path when moving the project.
+3. Turn on **Enable custom environment** and click **Choose image…** under **Sky image (day)**. Select a file inside the project folder. The scene stores its project-relative path. Keep the file at that path when moving the project.
 4. Adjust **Sky rotation** to turn the panorama and **Sky exposure (stops)** to brighten or darken it. HDR images use simple Reinhard tone mapping after exposure, then sRGB display encoding. PNG, JPEG and TGA colors are decoded before filtering and exposure, then encoded for display; at zero exposure their image colors are preserved. With no image selected, **Sky color** supplies a solid background. Select **Use daylight sky without an image** to use daylight with custom lighting and haze.
 5. Save the scene. Undo and redo work for environment changes. The image is included in the immutable snapshot when starting Play, including unsaved environment changes.
 
@@ -54,6 +54,16 @@ return {
 Use `Game.scene.getEnvironment()` to read the live settings. To make the sky clear during a later callback, call `Game.scene.setEnvironment({clouds_enabled = false})`. Runtime changes last for the play session. Save changes from the Inspector if you want them to persist.
 
 The renderer samples a static, world-space cloud volume in the sky pass. Moving the camera changes the view through the volume. Scene geometry renders in front of the layer, and the clouds cast no shadows on objects. If you cannot see them, check **Show sky**, **Enable clouds**, and that both coverage and density are above zero. Aim toward the altitude of the layer or try **Reset environment** and enable clouds again.
+
+## Set up a day/night cycle
+
+1. In **Inspector → Scene sky & atmosphere**, turn on **Enable custom environment**. Assign your noon panorama under **Sky image (day)**.
+2. Expand **Time Settings** and turn on **Enable day/night cycle**. Choose a custom panorama for **Night sky (00:00)**, **Sunrise sky (06:00)** and **Sunset sky (18:00)**. Each slot accepts a 2:1 HDR, PNG, JPEG or TGA panorama. Keep the panoramas in your project's `assets` folder so they're available when switching scenes during Play and in exported builds.
+3. Drag **Start hour** to preview any point in the cycle in the 3D viewport. Set **Full day duration** to the number of gameplay seconds in 24 in-game hours. For a quick check, start at 18 and set a duration of 24 seconds. The sunset sky reaches the night sky after six seconds.
+4. Adjust **Sky turns per day** for the panorama's motion. The default is one full turn per day. Zero holds the panorama orientation and negative values reverse the direction. Use **Sky rotation** to align all panoramas together.
+5. Save and start Play. The sky fades between the four panoramas and wraps at midnight. Pausing native Play freezes the cycle. Starting a new session uses the saved start hour.
+
+Clear any phase image to use its solid fallback color. For the day slot, **Use daylight sky without an image** selects the built-in daylight sky. Otherwise the day slot uses **Sky color**. The cycle also moves the scene sun and dims ambient light to 20% of its daytime value at night. **Sun intensity** sets the peak at noon. The horizontal X/Z components of **Direction towards sun** set the sunrise direction. A vertical direction uses +X for sunrise.
 
 ## Lighting and haze
 
@@ -162,6 +172,18 @@ restart Play to restore the editor's settings.
 | `haze_color` | Three finite, non-negative RGB numbers. |
 | `haze_density` | Finite, non-negative density; zero disables haze. |
 | `haze_start` | Finite, non-negative starting distance in world units. |
+| `time` | Optional partial object when updating. Fields are `enabled` (default false), `start_hour` (0–24, default 12), `cycle_seconds` (1–86,400, default 120), `sky_turns_per_day` (integer from -8 to 8, default 1) and project-relative `night_image`, `sunrise_image` and `sunset_image` paths. Use an empty string to clear a phase image. |
+
+Script adapters that accept settings objects can change the cycle using a partial `time` object. For example, from JavaScript:
+
+```js
+Game.scene.setEnvironment({
+  enabled: true,
+  time: { enabled: true, start_hour: 18, cycle_seconds: 24 }
+});
+```
+
+`getEnvironment().time` returns the configured values. The rendered clock adds elapsed gameplay time to `start_hour`, so a change mid-session uses the time already elapsed. The C field API uses scalar values. Configure the cycle in the editor for C projects.
 
 Colors may exceed 1 for HDR lighting. Values must fit the engine's 32-bit float
 representation. Sky rotation does not rotate the sun. The sky remains a background,

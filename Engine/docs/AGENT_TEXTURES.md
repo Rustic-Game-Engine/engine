@@ -91,6 +91,27 @@ To enable clouds, call `environment_update` with `{"settings":{"clouds_enabled":
 
 HDR preserves linear image values above one; it does not make one image into a complete PBR material. The sky currently does not supply image-based reflections on materials. Transmission/thickness approximate thin-surface lighting rather than refracted scene rendering; emissive maps do not light other objects. Height displaces existing vertices without tessellation or collider/picking changes.
 
+
+For a day/night cycle, use the existing `sky_image` for noon and pass the cycle settings under `time`:
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "time": {
+      "enabled": true,
+      "start_hour": 18,
+      "cycle_seconds": 24,
+      "night_image": "assets/sky/night.hdr",
+      "sunrise_image": "assets/sky/sunrise.hdr",
+      "sunset_image": "assets/sky/sunset.hdr"
+    }
+  }
+}
+```
+
+Every path must exist in the project and use a 2:1 panorama. Omitted time fields retain their values. Use `sky_turns_per_day` to set the rotation speed and direction. Capture the viewport at the selected start hour, then start Play and compare frames as the sky moves from sunset to night.
+
 ## Inspect, save and verify
 
 Texture and environment edits return `saved:false`. Request a fresh `viewport_capture`, inspect `editor_status` logs, and call `scene_save` to persist them. Set the object's `part_attributes.color` to `[1,1,1,1]` for untinted albedo. Start a real playtest with `playtest_control`, capture frames and inspect logs, then stop before further edits. Use `editor_undo` and `editor_redo` to reverse edits or child creation/movement.
