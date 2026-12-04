@@ -6,8 +6,8 @@ use crate::{
 use engine_core::gameplay::{Delivery, GameplayRuntime, OperationState, Owner, Request};
 use engine_scripting::{
     ActionState, EngineValue, ExternalBehavior, GameSettings, GameplayHost, InputFrame,
-    JavaScriptBehavior, LuaBehavior, ScriptId, ScriptLanguage, ScriptReference, WebBehavior,
-    load_manifest,
+    JavaScriptBehavior, LuaBehavior, ScriptId, ScriptLanguage, ScriptReference, ScriptScope,
+    WebBehavior, load_manifest,
 };
 use engine_world::{EntityId, Mesh, SceneWorld, WorldCommand, load_scene};
 pub(crate) use scenes::RuntimeScripts;
@@ -262,6 +262,7 @@ struct SceneRuntime {
     valid_scene: bool,
     name: String,
     global_behaviors: Vec<RuntimeBehavior>,
+    web_ui_paths: Vec<PathBuf>,
 }
 
 impl SceneRuntime {
@@ -351,6 +352,13 @@ impl SceneRuntime {
             Vec::new()
         };
         let entries: BTreeMap<_, _> = entries.into_iter().map(|entry| (entry.id, entry)).collect();
+        let web_ui_paths = scene_startup_scripts
+            .iter()
+            .filter(|reference| reference.enabled)
+            .filter_map(|reference| entries.get(&reference.asset_id))
+            .filter(|entry| entry.language == ScriptLanguage::Web)
+            .map(|entry| entry.relative_path.clone())
+            .collect();
         let mut snapshots = {
             let guard = world
                 .lock()
@@ -422,6 +430,13 @@ impl SceneRuntime {
                     );
                     continue;
                 };
+                if !entry
+                    .language
+                    .supports_scope(ScriptScope::Component, &entry.relative_path)
+                {
+                    warn_ui_script_scope(entry, "an object component", &logs, &dropped_logs);
+                    continue;
+                }
                 let Some(source) = read_script_source(snapshot_root, entry, &logs, &dropped_logs)?
                 else {
                     continue;
@@ -485,6 +500,7 @@ impl SceneRuntime {
             valid_scene,
             name: scene_name,
             global_behaviors,
+            web_ui_paths,
         })
     }
 
@@ -841,6 +857,15 @@ fn load_startup_references(
             );
             continue;
         };
+        let scope = if global {
+            ScriptScope::Global
+        } else {
+            ScriptScope::Scene
+        };
+        if !entry.language.supports_scope(scope, &entry.relative_path) {
+            warn_ui_script_scope(entry, "a global startup script", logs, dropped_logs);
+            continue;
+        }
         let Some(source) = read_script_source(snapshot_root, entry, logs, dropped_logs)? else {
             continue;
         };
@@ -871,6 +896,23 @@ fn load_startup_references(
         behaviors.push(behavior);
     }
     Ok(())
+}
+
+fn warn_ui_script_scope(
+    entry: &engine_scripting::ScriptManifestEntry,
+    attachment: &str,
+    logs: &Arc<Mutex<VecDeque<(String, String)>>>,
+    dropped_logs: &Arc<Mutex<u64>>,
+) {
+    push_log(
+        logs,
+        dropped_logs,
+        "warn",
+        &format!(
+            "UI script {} is attached as {attachment}; attach it to a scene to run it",
+            entry.relative_path.display()
+        ),
+    );
 }
 
 fn read_script_source(
@@ -3983,12 +4025,26 @@ rustic_run(['on_start'=>function(){global $rustic;$rustic->EditAttribute("Fricti
             let mut body = EntitySnapshot::default();
             body.primitive = Some(engine_world::Primitive::Cube { size: 1.0 });
             body.local_transform.translation.y = 1.0;
-            body.scripts.push(ScriptComponent::new(script));
             let id = body.id;
             let mut scene = SceneDocument::new("Physics");
-            scene.entities = vec![floor, body];
+            if language.is_ui() {
+                scene.startup_scripts.push(ScriptReference::new(script));
+                scene.entities = vec![body];
+            } else {
+                body.scripts.push(ScriptComponent::new(script));
+                scene.entities = vec![floor.clone(), body];
+            }
             let mut runtime =
                 RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+            if language.is_ui() {
+                runtime
+                    .active
+                    .world
+                    .lock()
+                    .unwrap()
+                    .apply_commands(&[WorldCommand::Spawn(Box::new(floor))])
+                    .unwrap();
+            }
             for _ in 0..2 {
                 runtime.fixed_update(1.0 / 60.0);
                 runtime.frame_update(1.0 / 60.0);
@@ -4459,6 +4515,7 @@ rustic_run(['on_start'=>'on_start']);"#),
             valid_scene: true,
             name: "Test".into(),
             global_behaviors: Vec::new(),
+            web_ui_paths: Vec::new(),
         };
         world.lock().unwrap().destroy_entity(id).unwrap();
         scripts.fixed_update(0.01);
@@ -5544,18 +5601,12 @@ rustic_run(["on_start"=>"on_start"]);"#),
                 environment: engine_world::SceneEnvironment::default(),
                 id: engine_core::SceneId::new(),
                 name: "UI bridge".into(),
-                startup_scripts: Vec::new(),
-                entities: vec![
-                    EntitySnapshot {
-                        name: Some("Player".into()),
-                        scripts: vec![ScriptComponent::new(player_id)],
-                        ..EntitySnapshot::default()
-                    },
-                    EntitySnapshot {
-                        scripts: vec![ScriptComponent::new(ui_id)],
-                        ..EntitySnapshot::default()
-                    },
-                ],
+                startup_scripts: vec![ScriptReference::new(ui_id)],
+                entities: vec![EntitySnapshot {
+                    name: Some("Player".into()),
+                    scripts: vec![ScriptComponent::new(player_id)],
+                    ..EntitySnapshot::default()
+                }],
                 instances: Vec::new(),
             };
             GameSettings::default().save(temp.path()).unwrap();
@@ -5573,7 +5624,7 @@ rustic_run(["on_start"=>"on_start"]);"#),
     }
 
     #[test]
-    fn linked_web_script_executes_on_its_attached_entity() {
+    fn linked_web_script_requires_an_enabled_scene_attachment() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(temp.path().join("config")).unwrap();
         std::fs::create_dir_all(temp.path().join("ui")).unwrap();
@@ -5582,7 +5633,7 @@ rustic_run(["on_start"=>"on_start"]);"#),
             scripts: vec![ScriptComponent::new(script_id)],
             ..EntitySnapshot::default()
         };
-        let scene = SceneDocument {
+        let mut scene = SceneDocument {
             environment: engine_world::SceneEnvironment::default(),
             id: engine_core::SceneId::new(),
             name: "Linked web script".into(),
@@ -5604,7 +5655,12 @@ rustic_run(["on_start"=>"on_start"]);"#),
             },
         )
         .unwrap();
-        GameSettings::default().save(temp.path()).unwrap();
+        GameSettings {
+            global_scripts: vec![ScriptReference::new(script_id)],
+            ..GameSettings::default()
+        }
+        .save(temp.path())
+        .unwrap();
         std::fs::write(
             temp.path().join("ui/index.html"),
             br#"<!doctype html><html><body><script src="missing.js">throw new Error('do not run fallback');</script><script src="behavior.js"></script><script>globalThis.behavior.OnCreate=function(){rustic.log('info', 'inline ran');};</script></body></html>"#,
@@ -5616,7 +5672,28 @@ rustic_run(["on_start"=>"on_start"]);"#),
         )
         .unwrap();
 
+        let runtime = RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+        assert!(runtime.web_ui_paths().is_empty());
+        let logs = runtime.drain_logs();
+        assert_eq!(logs.len(), 2);
+        assert!(
+            logs.iter().all(|(severity, message)| severity == "warn"
+                && message.contains("attach it to a scene"))
+        );
+
+        GameSettings::default().save(temp.path()).unwrap();
+        scene.entities[0].scripts.clear();
+        scene.startup_scripts.push(ScriptReference {
+            enabled: false,
+            ..ScriptReference::new(script_id)
+        });
+        let runtime = RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+        assert!(runtime.web_ui_paths().is_empty());
+        assert!(runtime.drain_logs().is_empty());
+
+        scene.startup_scripts[0].enabled = true;
         let mut runtime = RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+        assert_eq!(runtime.web_ui_paths(), &[PathBuf::from("ui/index.html")]);
         let logs = runtime.drain_logs();
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].0, "warn");

@@ -62,11 +62,6 @@ pub(super) fn export_website(
             .to_str()
             .ok_or("Export paths must be valid UTF-8")?
             .replace('\\', "/");
-        if path.starts_with("ui/") && path.to_ascii_lowercase().ends_with(".php") {
-            return Err(format!(
-                "{path} requires a PHP server and cannot run in an offline browser/Android game."
-            ));
-        }
         files.push(path);
     }
     if !runtime_available(runtime) {

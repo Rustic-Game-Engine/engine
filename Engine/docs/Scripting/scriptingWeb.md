@@ -1,15 +1,11 @@
 # Scripting Rustic UI assets with HTML and CSS
 
-Web assets are `.html`, `.htm`, or `.css` files under `ui/`. The directory rule is
-enforced: they are not accepted as gameplay assets elsewhere. Rustic structurally
-validates HTML documents and executes inline `<script>` content or standalone
-`ui/*.js` / `ui/*.mjs` behaviors in the same bundled,
-sandboxed JavaScript behavior runtime used by `.js` scripts. It does **not** embed a
-browser renderer and does not replace the editor shell.
-
-Create the file with the Explorer so the editor registers its Asset ID and scope.
-Attach it as a global, scene, or object component through the editor; never insert a
-path or source string into scene metadata.
+Save HTML and CSS under `ui/`. Open the scene that should display the UI and use
+**Programming** → **Scene Startup Script** → **HTML/CSS/JavaScript** to create a
+linked HTML file. For an existing HTML, CSS or UI JavaScript file, right-click
+it in **Explorer** and choose **Set As** → **Scene Startup Script**. Save the scene
+and press **Play**. The game viewport draws basic text and control shapes from
+linked HTML and uses linked CSS for basic background and text colors.
 
 ## HTML behavior
 
@@ -210,8 +206,7 @@ attachments. Moving a registered script into or out of `ui/` updates its categor
 
 The folder selects the category, not when the script runs. In the Project Files
 panel, right-click `ui/hud.js`, choose **Set As**, then **Scene Startup Script**
-for a scene HUD. Save the scene and press Play. Use **Object Component Script**
-for object-owned UI behavior or **Global Startup Script** for session services.
+for a scene HUD. Save the scene and press Play.
 A helper included with `<script src="hud.js"></script>` in an attached HTML
 entry runs within that entry; attach it separately only if you want another instance.
 

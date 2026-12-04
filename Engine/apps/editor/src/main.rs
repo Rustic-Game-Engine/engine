@@ -1076,6 +1076,10 @@ impl EditorApp {
     }
 
     fn create_gameplay_script(&mut self, language: ScriptLanguage, scope: ScriptScope) {
+        if let Err(error) = check_script_scope(language, scope, Path::new("")) {
+            self.log(Severity::Error, "programming", error);
+            return;
+        }
         if self.document.is_read_only() {
             self.log(
                 Severity::Error,
@@ -1105,11 +1109,7 @@ impl EditorApp {
         };
         let id = ScriptId::new();
         let (extension, source) = gameplay_script_template(language);
-        let directory = if matches!(language, ScriptLanguage::Php | ScriptLanguage::Web) {
-            "ui"
-        } else {
-            "scripts"
-        };
+        let directory = if language.is_ui() { "ui" } else { "scripts" };
         let relative = PathBuf::from(format!(
             "{directory}/behavior_{}.{}",
             unix_millis(),
@@ -1173,6 +1173,16 @@ impl EditorApp {
     }
 
     fn attach_script_asset(&mut self, id: ScriptId, scope: ScriptScope) -> Result<(), String> {
+        let path = self.document.project().root().join("config/scripts.ron");
+        let manifest = load_manifest(&std::fs::read(path).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?
+            .manifest;
+        let entry = manifest
+            .scripts
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| format!("unknown script asset {id}"))?;
+        check_script_scope(entry.language, scope, &entry.relative_path)?;
         match scope {
             ScriptScope::Global => {
                 if self
@@ -1203,27 +1213,20 @@ impl EditorApp {
                 let entity = self.document.selected().ok_or_else(|| {
                     "Select an object before attaching a component script".to_owned()
                 })?;
-                let relative = self.document.project().root().join("config/scripts.ron");
-                let manifest =
-                    load_manifest(&std::fs::read(relative).map_err(|error| error.to_string())?)
-                        .map_err(|error| error.to_string())?
-                        .manifest;
-                let path = manifest
-                    .scripts
-                    .iter()
-                    .find(|entry| entry.id == id)
-                    .ok_or_else(|| format!("unknown script asset {id}"))?
-                    .relative_path
-                    .clone();
-                attach_script_to_entity(&mut self.document, entity, &path)
+                attach_script_to_entity(&mut self.document, entity, &entry.relative_path)
             }
         }
     }
 
     fn attach_project_script(&mut self, relative_path: &Path, scope: ScriptScope) {
-        let result = register_script_asset(self.document.project().root(), relative_path)
-            .map_err(|error| error.to_string())
-            .and_then(|id| self.attach_script_asset(id, scope));
+        let result = (|| {
+            let language =
+                ScriptLanguage::from_path(relative_path).ok_or("Unsupported script type")?;
+            check_script_scope(language, scope, relative_path)?;
+            let id = register_script_asset(self.document.project().root(), relative_path)
+                .map_err(|error| error.to_string())?;
+            self.attach_script_asset(id, scope)
+        })();
         match result {
             Ok(()) => self.log(
                 Severity::Info,
@@ -1334,7 +1337,10 @@ impl EditorApp {
                             ScriptLanguage::Java,
                             ScriptLanguage::Php,
                             ScriptLanguage::Web,
-                        ] {
+                        ]
+                        .into_iter()
+                        .filter(|language| language.supports_scope(scope, Path::new("")))
+                        {
                             if ui
                                 .add_enabled(
                                     !self.document.is_read_only(),
@@ -1361,10 +1367,13 @@ impl EditorApp {
                         ("Object Component", ScriptScope::Component),
                     ] {
                         ui.menu_button(label, |ui| {
-                            if entries.is_empty() {
-                                ui.weak("No script assets in this project");
+                            let scripts = entries.iter().filter(|entry| {
+                                entry.language.supports_scope(scope, &entry.relative_path)
+                            });
+                            if scripts.clone().next().is_none() {
+                                ui.weak("No script assets for this scope");
                             }
-                            for entry in &entries {
+                            for entry in scripts {
                                 if ui
                                     .button(entry.relative_path.display().to_string())
                                     .clicked()
@@ -2048,8 +2057,11 @@ impl EditorViewer<'_> {
                         }
                     }
                 }
-            } else if ScriptLanguage::from_path(path).is_some() {
-                if let Some(entity) = self.document.selected() {
+            } else if let Some(language) = ScriptLanguage::from_path(path) {
+                if let Err(error) = check_script_scope(language, ScriptScope::Component, path) {
+                    self.console
+                        .push(simple_console(Severity::Warning, "programming", error));
+                } else if let Some(entity) = self.document.selected() {
                     match attach_script_to_entity(self.document, entity, path) {
                         Ok(()) => self.console.push(simple_console(
                             Severity::Info,
@@ -3334,10 +3346,15 @@ impl EditorViewer<'_> {
         let mut attach = None;
         let mut changed = false;
         ui.menu_button("+ Add Component", |ui| {
-            if available_scripts.is_empty() {
-                ui.weak("Create a script from the Script menu first");
+            let components = available_scripts.iter().filter(|entry| {
+                entry
+                    .language
+                    .supports_scope(ScriptScope::Component, &entry.relative_path)
+            });
+            if components.clone().next().is_none() {
+                ui.weak("Create an object script from the Programming menu first");
             }
-            for entry in &available_scripts {
+            for entry in components {
                 let label = entry.relative_path.display().to_string();
                 let already_attached = scripts.iter().any(|script| script.script_id == entry.id);
                 if ui
@@ -5250,14 +5267,17 @@ fn project_entry_menu(
             action = Some(ProjectFileAction::EditUi(path.to_path_buf()));
             ui.close();
         }
-        if !directory && ScriptLanguage::from_path(path).is_some() {
+        if !directory && let Some(language) = ScriptLanguage::from_path(path) {
             ui.separator();
             ui.label(egui::RichText::new("Set As").strong());
             for (label, scope) in [
                 ("Global Startup Script", ScriptScope::Global),
                 ("Scene Startup Script", ScriptScope::Scene),
                 ("Object Component Script", ScriptScope::Component),
-            ] {
+            ]
+            .into_iter()
+            .filter(|(_, scope)| language.supports_scope(*scope, path))
+            {
                 if ui
                     .add_enabled(
                         can_edit && (scope != ScriptScope::Component || has_selected_object),
@@ -5269,7 +5289,7 @@ fn project_entry_menu(
                     ui.close();
                 }
             }
-            if !has_selected_object {
+            if !has_selected_object && language.supports_scope(ScriptScope::Component, path) {
                 ui.weak("Select an object to attach an object component script");
             }
         }
@@ -5710,6 +5730,18 @@ fn simple_console(severity: Severity, subsystem: &str, message: impl Into<String
     }
 }
 
+fn check_script_scope(
+    language: ScriptLanguage,
+    scope: ScriptScope,
+    path: &Path,
+) -> Result<(), String> {
+    if language.supports_scope(scope, path) {
+        Ok(())
+    } else {
+        Err("UI scripts must be attached to a scene as scene startup scripts".into())
+    }
+}
+
 fn attach_script_to_entity(
     document: &mut AuthoringDocument,
     entity: EntityId,
@@ -5730,6 +5762,7 @@ fn attach_script_to_entity(
         .iter()
         .find(|entry| entry.relative_path == relative)
         .ok_or_else(|| format!("{} is not a registered script asset", relative.display()))?;
+    check_script_scope(entry.language, ScriptScope::Component, &entry.relative_path)?;
     let mut scripts = document
         .world()
         .snapshot(entity)
