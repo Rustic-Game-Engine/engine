@@ -1,13 +1,13 @@
 # Scene sky and atmosphere
 
-Each scene can save its own sky image, ambient light, sun light and haze. The settings affect the 3D editor viewport and the game renderer in Play, Play Solo and Run. They are scene settings, so you do not attach a sky to an entity. Inserted scene instances use the containing scene's environment.
+3D scenes use a built-in daylight sky by default. Each scene can save a custom sky, ambient light, sun light, haze and volumetric clouds. The settings affect the 3D editor viewport and the game renderer in Play, Play Solo and Run. They are scene settings, so you do not attach a sky to an entity. Inserted scene instances use the containing scene's environment.
 
 ## Change scenes
 
 1. Keep your scene files in the project's scenes folder: `scene/` for new projects, or the configured `scenes/` folder in older projects. Both `.scene` and legacy `.rscene` files are supported, including files in subfolders. To try a second scene, save the current scene, then copy `scene/main.scene` to `scene/night.scene` using your file manager.
 2. In the **Project** panel, click the **settings gear** at the top right, open **Change scene**, and select a scene. The list shows paths relative to the scenes folder and highlights the current scene. New files appear after the background project scan, normally within a few seconds.
 3. The editor saves pending changes to the scene you are leaving, even when autosave is off. It then replaces the hierarchy and viewport with the selected scene's objects, cameras, lights, script attachments and environment. Selection and undo history start fresh. Check Console for `Loaded scene`.
-4. Edit **Scene sky & atmosphere** in Inspector and save. Switch back and forth to verify that each scene retains its own sky, ambient light, sun and haze settings. Play, Play Solo and Run use the scene currently selected in the editor.
+4. Edit **Scene sky & atmosphere** in Inspector and save. Switch back and forth to verify that each scene retains its own sky, ambient light, sun, haze and cloud settings. Play, Play Solo and Run use the scene currently selected in the editor.
 
 Stop play and resolve **Review runtime changes** before switching; **Change scene** is disabled until then. Read-only projects can switch scenes for inspection, but cannot save edits. Scene switching keeps the project writer lock. A valid external text edit with a stale checksum opens for editing with a `scene.load` warning, rather than becoming read-only or loading an older backup. Save refreshes the checksum and preserves the prior file as `.bak`. A valid scene with a stale checksum is now marked as needing a save even when you have made no local edits. Autosave repairs it when enabled; starting Play, New Window, or Standalone also saves the pending repair before launching, including when autosave is off. A successful save clears the resolved load diagnostic and keeps the externally edited file as `.bak`. If saving fails, the editor reports the write failure and keeps the repair pending; fix the destination or permissions and try again. Read-only projects do not rewrite the source scene; their play snapshots still receive a fresh checksum. Invalid components/environment settings and unsupported future formats are not repaired this way. If invalid scene data still requires read-only access, Console shows the file path and validation diagnostics. If loading the target or saving local edits fails, the current scene stays open with its edits intact; inspect Console for `Could not change scene` and fix the reported path, scene data or write-permission issue. Scene files outside the configured scenes folder are not listed. Reopening the project loads its saved start scene. Projects without an explicit choice use `main.scene`, then legacy `main.rscene`. If neither exists, the top scene in the sorted **Change scene** list opens, including scenes in subfolders. If the project has no scenes, an editable empty Main scene opens; its first save creates `main.scene`.
 
@@ -24,11 +24,36 @@ Both actions require writable access and are unavailable during play or runtime-
 
 1. Copy a **2:1 equirectangular panorama** into your project, for example `assets/sky/sunset.hdr`. Supported formats are Radiance HDR (`.hdr`), PNG, JPEG and TGA. A 4096 × 2048 image is a typical choice; each dimension must be at most 8192 pixels. Six separate cubemap faces, EXR and model files are not supported.
 2. Open the Inspector and expand **Scene sky & atmosphere**, above the selected entity's properties. You can also use it with nothing selected.
-3. Turn on **Enable scene environment** and click **Choose image…**. Select a file inside the project folder. The scene stores its project-relative path. Keep the file at that path when moving the project.
-4. Adjust **Sky rotation** to turn the panorama and **Sky exposure (stops)** to brighten or darken it. HDR images use simple Reinhard tone mapping after exposure, then sRGB display encoding. PNG, JPEG and TGA colors are decoded before filtering and exposure, then encoded for display; at zero exposure their image colors are preserved. With no image selected, **Sky color** supplies a solid background.
+3. Turn on **Enable custom environment** and click **Choose image…**. Select a file inside the project folder. The scene stores its project-relative path. Keep the file at that path when moving the project.
+4. Adjust **Sky rotation** to turn the panorama and **Sky exposure (stops)** to brighten or darken it. HDR images use simple Reinhard tone mapping after exposure, then sRGB display encoding. PNG, JPEG and TGA colors are decoded before filtering and exposure, then encoded for display; at zero exposure their image colors are preserved. With no image selected, **Sky color** supplies a solid background. Select **Use daylight sky without an image** to use daylight with custom lighting and haze.
 5. Save the scene. Undo and redo work for environment changes. The image is included in the immutable snapshot when starting Play, including unsaved environment changes.
 
-The panorama surrounds the camera at infinity: rotating the camera changes the view of the sky; moving it does not move the sky closer. **Clear image** switches to the solid color. **Reset environment** restores the disabled defaults. Disabling the environment restores the original background, ambient term and object lighting.
+The panorama surrounds the camera at infinity: rotating the camera changes the view of the sky; moving it does not move the sky closer. **Clear image** switches to the selected solid or daylight background. **Reset environment** restores the built-in 3D sky with clouds off. Turning off the custom environment restores the built-in sky and default object lighting. Use **Show sky** to hide the sky and clouds.
+
+## Add volumetric clouds
+
+1. In the 3D editor, open **Inspector → Scene sky & atmosphere → Volumetric clouds**.
+2. Keep **Show sky** on, then turn on **Enable clouds**. Look slightly above the horizon. A cloud layer appears over the daylight sky, the solid color, or your panorama. Clouds work with the built-in sky without enabling the custom environment.
+3. Start with **Coverage** for the amount of sky filled and **Density** for opacity. **Base altitude** sets the bottom of the layer on the world Y axis, **Thickness** sets its depth, and **Cloud size** sets the size of its features. The last three controls use world units.
+4. Save the scene. Undo and redo apply to cloud edits. Start Play with an active camera to see the same settings in game.
+
+For a scripted weather change, attach a Lua script as a **Scene Startup Script** or as an object component, then start Play.
+
+```lua
+return {
+  Start = function()
+    Game.scene.setEnvironment({
+      clouds_enabled = true,
+      cloud_coverage = 0.65,
+      cloud_density = 1.2
+    })
+  end
+}
+```
+
+Use `Game.scene.getEnvironment()` to read the live settings. To make the sky clear during a later callback, call `Game.scene.setEnvironment({clouds_enabled = false})`. Runtime changes last for the play session. Save changes from the Inspector if you want them to persist.
+
+The renderer samples a static, world-space cloud volume in the sky pass. Moving the camera changes the view through the volume. Scene geometry renders in front of the layer, and the clouds cast no shadows on objects. If you cannot see them, check **Show sky**, **Enable clouds**, and that both coverage and density are above zero. Aim toward the altitude of the layer or try **Reset environment** and enable clouds again.
 
 ## Lighting and haze
 
@@ -41,15 +66,15 @@ Inspector color values and imported material factors are linear. Lighting stays 
 
 For a simple daytime setup, choose a panorama, leave ambient intensity at `0.12`, set sun intensity to `1`, set haze density to `0.01` and haze start to `20`. Distant objects should gradually blend into the haze while close objects stay clear. Entity lights continue to contribute alongside the scene ambient and sun.
 
-The image is a visible background; it does not automatically produce image-based lighting or reflections. Set ambient and sun values to match it. Volumetric clouds, physical atmosphere scattering, shadow casting, and a visible sun disc are not implemented. Editor grid, selection outlines and object guides remain unlit. The game needs an active camera to show the scene and its sky. The 2D viewport does not render the sky. Environment controls are disabled during play and in read-only documents.
+The image is a visible background; it does not automatically produce image-based lighting or reflections. Set ambient and sun values to match it. The built-in daylight sky includes a sun disc positioned by the sun direction. The sky and clouds are rendered in the background. Geometry appears in front of them. Editor grid, selection outlines and object guides remain unlit. The game needs an active camera to show the scene and its sky. The 2D viewport does not render the sky. Environment controls are disabled during play and in read-only documents.
 
 ## Diagnose problems
 
 If the 3D viewport stops drawing and the log says `rustic-viewport-grid-pipeline` expects a bind group at index 3, update the editor. The fixed renderer draws the grid even in an empty scene, with or without the scene environment enabled.
 
-If the image cannot be selected, copy it into the project folder first; files outside the project are rejected. If the viewport reports a sky-image error, check that the file still exists, is readable, has a supported format, and is exactly twice as wide as it is tall. Invalid or oversized images stop that frame and show the renderer error; clear the image to return to a solid sky. Changes to an image are picked up on the next rendered frame. Restart Play to include changed image bytes in its snapshot.
+If the image cannot be selected, copy it into the project folder first; files outside the project are rejected. If the viewport reports a sky-image error, check that the file still exists, is readable, has a supported format, and is exactly twice as wide as it is tall. Invalid or oversized images stop that frame and show the renderer error; clear the image to return to the configured solid or daylight sky. Changes to an image are picked up on the next rendered frame. Restart Play to include changed image bytes in its snapshot.
 
-If the sky is visible but objects are dark, increase ambient or sun intensity; the panorama itself does not illuminate objects. If haze is invisible, increase density or reduce the start distance. Existing scenes open with the environment disabled and preserve their previous appearance. Damaged environment settings open read-only with a scene diagnostic.
+If the sky is visible but objects are dark, increase ambient or sun intensity; the panorama itself does not illuminate objects. If haze is invisible, increase density or reduce the start distance. Older scenes with a custom environment keep their authored sky. 3D scenes without a custom environment use daylight. Damaged environment settings open read-only with a scene diagnostic.
 
 ## Change the environment from scripts
 
@@ -108,17 +133,25 @@ updates, including earlier updates from other scripts. Nine adapters return all
 settings from setters too; C setters return void.
 
 `setSkyTexture` changes only `sky_image`; it does not enable a disabled environment
-or change lighting. Use an empty string to clear the panorama and show `sky_color`.
-Use `setEnvironment({enabled=false})` in Lua (or `{enabled:false}` in JavaScript)
-to disable the environment while keeping its settings. These runtime changes do
+or change lighting. Use an empty string to clear the panorama and show the
+configured solid or daylight sky. Set `enabled=false` to return to the built-in
+3D sky and default lighting. Set `sky_hidden=true` to hide the sky and clouds. These runtime changes do
 not save back to the editor scene or appear in Apply Runtime Changes. Stop and
 restart Play to restore the editor's settings.
 
 | Setting | Type and accepted values |
 | --- | --- |
-| `enabled` | Boolean; enables the sky, scene ambient/sun and haze. |
+| `enabled` | Boolean. Enables the custom sky, scene ambient light, sun light and haze. |
+| `sky_hidden` | Boolean, false by default. True hides the sky and clouds. |
+| `sky_procedural` | Boolean, false by default. In a custom environment with an empty `sky_image`, true uses daylight and false uses `sky_color`. |
+| `clouds_enabled` | Boolean, false by default. Enables the volumetric layer independently of `enabled`. |
+| `cloud_coverage` | Number from 0 to 1, defaults to 0.55. Zero gives a clear sky. |
+| `cloud_density` | Number from 0 to 4, defaults to 1. Controls opacity. Zero gives a clear sky. |
+| `cloud_altitude` | Number from -100,000 to 100,000, defaults to 180. Layer base along world Y. |
+| `cloud_thickness` | Number from 1 to 20,000, defaults to 90. Layer depth in world units. |
+| `cloud_scale` | Number from 1 to 20,000, defaults to 240. Size of cloud features in world units. |
 | `sky_image` | Project-relative HDR, PNG, JPEG or TGA path with `/` separators; empty clears it. Absolute paths, backslashes, drive prefixes, empty path segments, `.` and `..` are rejected. |
-| `sky_color` | Three finite, non-negative RGB numbers; used without an image. |
+| `sky_color` | Three finite, non-negative RGB numbers. Used for a solid custom sky. |
 | `rotation_degrees` | Finite panorama rotation in degrees. |
 | `exposure` | Finite sky-image exposure in stops, from -20 to 20. |
 | `ambient_color` | Three finite, non-negative RGB numbers. |
@@ -193,4 +226,4 @@ syntax; file existence, containment within the snapshot, supported format, 2:1
 aspect ratio and image limits are checked by the renderer on the next frame.
 Missing or invalid images show a renderer error. Clear `sky_image` or choose a
 valid snapshot image, and restart Play after adding or changing image files.
-If the sky is visible but objects are dark, increase ambient or sun intensity; the panorama itself does not illuminate objects. If haze is invisible, increase density or reduce the start distance. Scenes saved before environment settings were added open with the environment disabled. The corrected display encoding and highlight compression also apply to those scenes, so their lighting can look different from older builds. Damaged environment settings open read-only with a scene diagnostic.
+If the sky is visible but objects are dark, increase ambient or sun intensity; the panorama itself does not illuminate objects. If haze is invisible, increase density or reduce the start distance. Older 3D scenes without a custom environment use the built-in daylight sky. Damaged environment settings open read-only with a scene diagnostic.

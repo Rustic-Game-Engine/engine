@@ -1,6 +1,6 @@
 # Author HDR/PBR textures with an AI agent
 
-The Rustic agent plugin can inspect and edit all 17 optional surface map slots, create Texture children and configure an HDR sky in the open editor. These are scene-authoring tools with validation, undo/redo and save support. They do not add a gameplay material scripting API or generate/download images.
+The Rustic agent plugin can inspect and edit all 17 optional surface map slots, create Texture children and configure a sky and volumetric clouds in the open editor. These are scene-authoring tools with validation, undo/redo and save support. They do not add a gameplay material scripting API or generate/download images.
 
 ## Setup
 
@@ -85,7 +85,9 @@ A surface map follows object UVs. A 2:1 equirectangular panorama belongs in the 
 }
 ```
 
-Other fields include `sky_color`, `rotation_degrees`, `ambient_color`, `sun_color`, `sun_intensity`, `sun_direction`, `haze_color`, `haze_density` and `haze_start`. Unspecified fields stay unchanged. Set `sky_image` to `""` to restore solid sky color. Environment validation rejects invalid directions, energy, exposure, colors and paths.
+Other fields include `sky_color`, `rotation_degrees`, `ambient_color`, `sun_color`, `sun_intensity`, `sun_direction`, `haze_color`, `haze_density` and `haze_start`. Unspecified fields stay unchanged. Set `sky_image` to `""` to show the configured solid color or daylight sky. Set `sky_procedural` to `true` to use daylight with custom lighting, or set `sky_hidden` to `true` to hide the background and clouds. Environment validation rejects invalid directions, energy, exposure, colors and paths.
+
+To enable clouds, call `environment_update` with `{"settings":{"clouds_enabled":true,"cloud_coverage":0.65,"cloud_density":1.2}}`. Adjust `cloud_altitude`, `cloud_thickness` and `cloud_scale` in world units. Look above the horizon in a fresh 3D viewport capture, then call `scene_save`.
 
 HDR preserves linear image values above one; it does not make one image into a complete PBR material. The sky currently does not supply image-based reflections on materials. Transmission/thickness approximate thin-surface lighting rather than refracted scene rendering; emissive maps do not light other objects. Height displaces existing vertices without tessellation or collider/picking changes.
 

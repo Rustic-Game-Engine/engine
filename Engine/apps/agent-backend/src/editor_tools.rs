@@ -146,9 +146,13 @@ fn texture_tools() -> Vec<Value> {
     let vector = json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3});
     let positive = json!({"type":"number","minimum":0});
     vec![
-        json!({"name":"environment_update","description":"Patch the scene sky/atmosphere through editor undo. Use editor_status.environment for current settings. A project-relative 2:1 HDR panorama belongs in sky_image; empty restores solid sky. Validates and imports the image before editing. Save with scene_save.","inputSchema":{"type":"object","required":["settings"],"additionalProperties":false,"properties":{"settings":{"type":"object","additionalProperties":false,"properties":{
+        json!({"name":"environment_update","description":"Patch scene sky, lighting, haze and volumetric clouds through editor undo. Read editor_status.environment first. Enable clouds with clouds_enabled. Clear sky_image to use the configured solid color or daylight sky. Panorama changes validate and import a project-relative 2:1 image. Save with scene_save.","inputSchema":{"type":"object","required":["settings"],"additionalProperties":false,"properties":{"settings":{"type":"object","additionalProperties":false,"properties":{
             "enabled":{"type":"boolean"},"sky_image":{"type":"string"},"sky_color":color,"rotation_degrees":{"type":"number"},"exposure":{"type":"number","minimum":-20,"maximum":20},
-            "ambient_color":color,"ambient_intensity":positive,"sun_color":color,"sun_intensity":positive,"sun_direction":vector,"haze_color":color,"haze_density":positive,"haze_start":positive
+            "ambient_color":color,"ambient_intensity":positive,"sun_color":color,"sun_intensity":positive,"sun_direction":vector,"haze_color":color,"haze_density":positive,"haze_start":positive,
+            "sky_hidden":{"type":"boolean"},"sky_procedural":{"type":"boolean"},"clouds_enabled":{"type":"boolean"},
+            "cloud_coverage":{"type":"number","minimum":0,"maximum":1},"cloud_density":{"type":"number","minimum":0,"maximum":4},
+            "cloud_altitude":{"type":"number","minimum":-100_000,"maximum":100_000},
+            "cloud_thickness":{"type":"number","minimum":1,"maximum":20_000},"cloud_scale":{"type":"number","minimum":1,"maximum":20_000}
         }}}}}),
         json!({"name":"texture_inspect","description":"Inspect direct texture maps, effective maps after Texture-child overrides, and immediate texture children for an object in the live editor.","inputSchema":{"type":"object","required":["entity_id"],"properties":{"entity_id":{"type":"string"}},"additionalProperties":false}}),
         json!({"name":"texture_update","description":"Atomically edit optional HDR/PBR slots and UV/intensity controls on an existing Texture child through editor undo. For meshes and primitives, use texture_create_child. Paths must be existing project-relative images. Validates all images before attaching; use null to clear slots. Save with scene_save.","inputSchema":edit}),

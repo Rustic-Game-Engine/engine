@@ -55,7 +55,9 @@ Supported files: PNG, JPEG, TGA and Radiance HDR (`.hdr`). LDR color maps (BaseC
 
 ## HDR panoramas and limits
 
-An HDR file is an image format, not a complete material. Use an object map only when it matches that mesh's UV layout. A 2:1 equirectangular panorama belongs in the scene environment. Inspect `editor_status.environment`; use `environment_update` with `settings`, e.g. `{"settings":{"enabled":true,"sky_image":"assets/studio.hdr","exposure":1}}`, then save. An empty `sky_image` restores the solid sky color. Environment edits use undo and require valid project images.
+An HDR file is an image format, not a complete material. Use an object map only when it matches that mesh's UV layout. A 2:1 equirectangular panorama belongs in the scene environment. Inspect `editor_status.environment`; use `environment_update` with `settings`, e.g. `{"settings":{"enabled":true,"sky_image":"assets/studio.hdr","exposure":1}}`, then save. An empty `sky_image` shows the configured solid color or the daylight sky. Use `sky_procedural: true` with an enabled custom environment to keep daylight without a panorama, or `sky_hidden: true` to hide the background and clouds. Environment edits use undo. Panorama changes require a valid project image.
+
+Enable volumetric clouds with `environment_update` and `{"settings":{"clouds_enabled":true,"cloud_coverage":0.65,"cloud_density":1.2}}`. Clouds work over daylight, a solid color or a panorama. Set `cloud_altitude`, `cloud_thickness` and `cloud_scale` in world units to change the base height, layer depth and size of cloud features. Look above the horizon in the 3D viewport to verify the layer and save with `scene_save`.
 
 Source images are bounded to 8192 pixels per axis and bounded decode memory; GPU maps are resized to at most 1024 pixels per axis and use bilinear repeat sampling without mipmaps/streaming. All slots share one UV scale/offset and the first imported/generated UV set. Imported meshes without UVs cannot display useful mapping; the agent-only Lua mesh recipe currently exports positions/triangles only, so use an authored UV-mapped asset for textured models.
 

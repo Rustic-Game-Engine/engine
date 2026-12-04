@@ -17,7 +17,7 @@ pub fn script_label(entries: &[ScriptManifestEntry], id: ScriptId) -> String {
 enum UpdatedLinks {
     Manifest(ScriptManifest),
     Settings(GameSettings),
-    Scene(SceneDocument),
+    Scene(Box<SceneDocument>),
 }
 
 struct LinkFile {
@@ -148,7 +148,10 @@ impl ScriptLinkDeletion {
                 changed |= before != entity.scripts.len();
             }
             if changed {
-                files.push(LinkFile::prepare(path, UpdatedLinks::Scene(scene))?);
+                files.push(LinkFile::prepare(
+                    path,
+                    UpdatedLinks::Scene(Box::new(scene)),
+                )?);
             }
         }
         Ok(Self { deleted_ids, files })

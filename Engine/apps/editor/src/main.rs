@@ -3126,41 +3126,15 @@ impl EditorViewer<'_> {
         let before = env.clone();
         ui.collapsing("Scene sky & atmosphere", |ui| {
             ui.add_enabled_ui(!self.document.is_read_only(), |ui| {
-                ui.checkbox(&mut env.enabled, "Enable scene environment");
-                ui.label("Sky image (2:1 panorama: HDR, PNG, JPEG, TGA)");
-                ui.label(if env.sky_image.is_empty() {
-                    "Solid sky color"
-                } else {
-                    &env.sky_image
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Choose image…").clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .set_directory(self.document.project().root())
-                            .add_filter("Sky panorama", &["hdr", "png", "jpg", "jpeg", "tga"])
-                            .pick_file()
-                    {
-                        let root = self.document.project().root().canonicalize();
-                        let chosen = path.canonicalize();
-                        match root.and_then(|root| chosen.map(|path| (root, path))) {
-                            Ok((root, path)) if path.starts_with(&root) => {
-                                env.sky_image = path
-                                    .strip_prefix(root)
-                                    .unwrap()
-                                    .to_string_lossy()
-                                    .replace('\\', "/");
-                            }
-                            _ => self.console.push(simple_console(
-                                Severity::Error,
-                                "scene.environment",
-                                "Copy the sky image into your project folder first.",
-                            )),
-                        }
-                    }
-                    if ui.button("Clear image").clicked() {
-                        env.sky_image.clear();
-                    }
-                });
+                let mut show_sky = !env.sky_hidden;
+                ui.checkbox(&mut show_sky, "Show sky");
+                env.sky_hidden = !show_sky;
+                ui.checkbox(&mut env.enabled, "Enable custom environment");
+                ui.checkbox(&mut env.sky_procedural, "Use daylight sky without an image")
+                    .on_hover_text(
+                        "Applies when the custom environment is enabled and no image is selected.",
+                    );
+                self.sky_image_picker(ui, &mut env.sky_image);
                 ui.horizontal(|ui| {
                     ui.label("Sky color");
                     ui.color_edit_button_rgb(&mut env.sky_color);
@@ -3202,6 +3176,7 @@ impl EditorViewer<'_> {
                         .range(0.0..=100_000.0)
                         .prefix("Haze starts at "),
                 );
+                Self::cloud_inspector(ui, &mut env);
                 if ui.button("Reset environment").clicked() {
                     env = engine_world::SceneEnvironment::default();
                 }
@@ -3217,6 +3192,75 @@ impl EditorViewer<'_> {
                 )),
             }
         }
+    }
+
+    fn sky_image_picker(&mut self, ui: &mut egui::Ui, sky_image: &mut String) {
+        ui.label("Sky image (2:1 panorama: HDR, PNG, JPEG, TGA)");
+        ui.label(if sky_image.is_empty() {
+            "No image selected"
+        } else {
+            sky_image.as_str()
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Choose image…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_directory(self.document.project().root())
+                    .add_filter("Sky panorama", &["hdr", "png", "jpg", "jpeg", "tga"])
+                    .pick_file()
+            {
+                let root = self.document.project().root().canonicalize();
+                let chosen = path.canonicalize();
+                match root.and_then(|root| chosen.map(|path| (root, path))) {
+                    Ok((root, path)) if path.starts_with(&root) => {
+                        *sky_image = path
+                            .strip_prefix(root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                    }
+                    _ => self.console.push(simple_console(
+                        Severity::Error,
+                        "scene.environment",
+                        "Copy the sky image into your project folder first.",
+                    )),
+                }
+            }
+            if ui.button("Clear image").clicked() {
+                sky_image.clear();
+            }
+        });
+    }
+
+    fn cloud_inspector(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
+        egui::CollapsingHeader::new("Volumetric clouds")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.checkbox(&mut env.clouds_enabled, "Enable clouds");
+                ui.add_enabled_ui(env.clouds_enabled, |ui| {
+                    ui.add(egui::Slider::new(&mut env.cloud_coverage, 0.0..=1.0).text("Coverage"));
+                    ui.add(egui::Slider::new(&mut env.cloud_density, 0.0..=4.0).text("Density"));
+                    egui::Grid::new("cloud-world-units").show(ui, |ui| {
+                        for (label, value, range) in [
+                            (
+                                "Base altitude",
+                                &mut env.cloud_altitude,
+                                -100_000.0..=100_000.0,
+                            ),
+                            ("Thickness", &mut env.cloud_thickness, 1.0..=20_000.0),
+                            ("Cloud size", &mut env.cloud_scale, 1.0..=20_000.0),
+                        ] {
+                            ui.label(label);
+                            ui.add(
+                                egui::DragValue::new(value)
+                                    .speed(1.0)
+                                    .range(range)
+                                    .suffix(" u"),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
     }
 
     fn script_inspector(
@@ -3727,6 +3771,13 @@ fn viewport_scene(
     }
     geometry_cache.finish_frame();
     ViewportScene {
+        default_sky: !matches!(
+            document.project().descriptor().template,
+            engine_project::ProjectTemplate::Empty2d
+                | engine_project::ProjectTemplate::Platformer
+                | engine_project::ProjectTemplate::TopDown
+                | engine_project::ProjectTemplate::UiApplication
+        ),
         environment: document.world().environment().clone(),
         camera_position: camera.position().to_array(),
         view_projection: camera.view_projection(aspect).to_cols_array(),

@@ -501,6 +501,8 @@ pub struct ViewportGuide {
 /// Complete editor viewport frame input without backend implementation types.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewportScene {
+    /// Draw the built-in daylight sky when custom environment settings are disabled.
+    pub default_sky: bool,
     pub environment: engine_world::SceneEnvironment,
     pub camera_position: [f32; 3],
     pub view_projection: [f32; 16],
@@ -1381,7 +1383,7 @@ impl SceneViewportRenderer {
             ViewportPass::Lines,
             "rustic-viewport-grid-pipeline",
         );
-        let sky = sky::SkyRenderer::new(&context.device)?;
+        let sky = sky::SkyRenderer::new(&context.device, &context.queue)?;
         let post = post::PostRenderer::new(&context.device)?;
         let depth_capture = depth::DepthCapture::new(&context.device, &surfaces.layout)?;
         let through_outlines = outline::ThroughWallOutlines::new(&context.device, &bind_layout);
@@ -1687,12 +1689,17 @@ impl SceneViewportRenderer {
             glam::Vec3::from_array(camera_position),
         );
         let scene = &visible_scene;
-        self.sky.prepare(
-            &self.context.device,
-            &self.context.queue,
-            &self.environment_root,
-            scene,
-        )?;
+        let environment = &scene.environment;
+        let draw_sky = !environment.sky_hidden
+            && (scene.default_sky || environment.enabled || environment.clouds_enabled);
+        if draw_sky {
+            self.sky.prepare(
+                &self.context.device,
+                &self.context.queue,
+                &self.environment_root,
+                scene,
+            )?;
+        }
         let mut transparent_frame = self.effect_frame.clone();
         transparent_frame
             .particles
@@ -1911,7 +1918,7 @@ impl SceneViewportRenderer {
                 multiview_mask: None,
             });
 
-            if scene.environment.enabled {
+            if draw_sky {
                 self.sky.draw(&mut pass);
             }
             pass.set_bind_group(1, self.surfaces.default_group(), &[]);
@@ -3633,6 +3640,7 @@ mod tests {
     fn double_sided_renders_and_lights_back_faces_when_toggled() {
         let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
         let mut scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment {
                 enabled: true,
                 sky_color: [0.0; 3],
@@ -3699,6 +3707,7 @@ mod tests {
         use engine_world::{EntityId, LightKind, RenderLight};
         let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
         let mut scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.0; 3],
             view_projection: identity_matrix(),
@@ -3783,6 +3792,7 @@ mod tests {
         use engine_world::{EntityId, LightKind, RenderLight};
         let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
         let mut scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.0; 3],
             view_projection: identity_matrix(),
@@ -4039,6 +4049,7 @@ mod tests {
             ..engine_world::SceneEnvironment::default()
         };
         let mut scene = ViewportScene {
+            default_sky: false,
             environment: env,
             camera_position: [0., 0., -1.],
             view_projection: identity_matrix(),
@@ -4159,6 +4170,7 @@ mod tests {
             selected: false,
         };
         let scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.0; 3],
             view_projection: identity_matrix(),
@@ -4208,6 +4220,7 @@ mod tests {
     fn viewport_renders_grid_and_colored_selection_guides() {
         let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
         let scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.0; 3],
             view_projection: identity_matrix(),
@@ -4274,6 +4287,7 @@ mod tests {
         visible.geometry = geometry;
         visible.mesh_key = mesh_key;
         let mut scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.; 3],
             view_projection: identity_matrix(),
@@ -4377,6 +4391,7 @@ mod tests {
                 },
             ] {
                 let scene = ViewportScene {
+                    default_sky: false,
                     environment,
                     camera_position: eye.to_array(),
                     view_projection: view_projection.to_cols_array(),
@@ -4481,6 +4496,7 @@ mod tests {
                     100.0,
                 );
                 let scene = ViewportScene {
+                    default_sky: false,
                     environment: engine_world::SceneEnvironment::default(),
                     camera_position: [0.0; 3],
                     view_projection: (projection * view).to_cols_array(),
@@ -4551,6 +4567,7 @@ mod tests {
                 100.0,
             );
             let mut scene = ViewportScene {
+                default_sky: false,
                 environment: engine_world::SceneEnvironment {
                     enabled: true,
                     sky_color: [0.; 3],
@@ -4644,6 +4661,7 @@ mod tests {
                     meshes.reverse();
                 }
                 let scene = ViewportScene {
+                    default_sky: false,
                     environment: engine_world::SceneEnvironment::default(),
                     camera_position: [0.0, 0.0, 3.0],
                     view_projection: (projection * view).to_cols_array(),
@@ -4704,6 +4722,7 @@ mod tests {
         let projection =
             glam::camera::rh::proj::directx::perspective(60.0_f32.to_radians(), 1.0, 0.1, 100.0);
         let scene = |scale| ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.0; 3],
             view_projection: (projection * view).to_cols_array(),
@@ -5096,6 +5115,7 @@ fn base_game_scene(
     cache: &mut ViewportGeometryCache,
 ) -> ViewportScene {
     let mut scene = ViewportScene {
+        default_sky: false,
         environment: engine_world::SceneEnvironment::default(),
         camera_position: [0.0; 3],
         view_projection: identity_matrix(),
@@ -5108,6 +5128,22 @@ fn base_game_scene(
     let Some(camera) = extracted.cameras.last() else {
         return scene;
     };
+    // The stock 2D scenes use an orthographic camera and only 2D primitives.
+    // An orthographic camera can also render a 3D scene.
+    let is_2d = matches!(
+        camera.projection,
+        engine_world::CameraProjection::Orthographic { .. }
+    ) && !extracted.primitives.is_empty()
+        && extracted.meshes.is_empty()
+        && extracted.primitives.iter().all(|part| {
+            matches!(
+                part.primitive,
+                engine_world::Primitive::Rectangle2d { .. }
+                    | engine_world::Primitive::Circle2d { .. }
+                    | engine_world::Primitive::Polygon2d { .. }
+            )
+        });
+    scene.default_sky = !is_2d;
     scene.environment = world.environment().clone();
     scene.camera_position = glam::Mat4::from_cols_array(&camera.transform)
         .w_axis

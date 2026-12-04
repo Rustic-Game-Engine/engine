@@ -105,8 +105,14 @@ impl EditorApp {
                     "mesh_asset":s.mesh.map(|m| m.asset),"material_asset":s.material.map(|m| m.asset),"primitive":s.primitive,
                     "textures":s.textures,"resolved_textures":self.document.world().resolved_textures(s.id)
                 })).collect::<Vec<_>>();
+                let environment = self
+                    .document
+                    .world()
+                    .environment()
+                    .settings_json()
+                    .map_err(|e| e.to_string())?;
                 Ok(
-                    json!({"scene":self.document.scene_path(),"environment":self.document.world().environment(),"modified":self.document.is_modified(),"objects":objects,
+                    json!({"scene":self.document.scene_path(),"environment":environment,"modified":self.document.is_modified(),"objects":objects,
                     "global_scripts":self.game_settings.global_scripts,"scene_scripts":self.document.scene_startup_scripts(),
                     "playtest":self.play.as_ref().map(|p| format!("{:?}", p.state())),"runtime_review_pending":self.pending_runtime_changes.is_some(),
                     "logs":self.console.entries().iter().rev().take(30).map(|e| json!({"severity":format!("{:?}",e.severity),"message":e.message})).collect::<Vec<_>>() }),
@@ -696,6 +702,7 @@ impl EditorApp {
             })
             .collect();
         let scene = ViewportScene {
+            default_sky: false,
             meshes,
             view_projection: camera.view_projection(1.0).to_cols_array(),
             camera_position: camera.position().to_array(),
@@ -1277,7 +1284,7 @@ fn edit_environment(document: &mut AuthoringDocument, args: &Value) -> Result<Va
         .as_object()
         .ok_or("settings must be an object")?;
     let before = document.world().environment().clone();
-    let mut merged = serde_json::to_value(&before).map_err(|e| e.to_string())?;
+    let mut merged = before.settings_json().map_err(|e| e.to_string())?;
     for (key, value) in settings {
         if merged.get(key).is_none() {
             return Err(format!("unknown environment field: {key}"));
@@ -1297,10 +1304,9 @@ fn edit_environment(document: &mut AuthoringDocument, args: &Value) -> Result<Va
         }
         after.sky_image = super::textures::import_texture(root, &source)?;
     }
-    document
-        .set_environment(after.clone())
-        .map_err(|e| e.to_string())?;
-    Ok(json!({"environment":after,"saved":false}))
+    let environment = after.settings_json().map_err(|e| e.to_string())?;
+    document.set_environment(after).map_err(|e| e.to_string())?;
+    Ok(json!({"environment":environment,"saved":false}))
 }
 
 #[cfg(test)]
@@ -1443,12 +1449,18 @@ mod texture_flow_tests {
                 .iter()
                 .any(|o| o["entity_id"] == surface_id && o["textures"].is_object())
         );
-        app.agent_tool(
-            "environment_update",
-            &json!({"settings":{"enabled":true,"sky_image":"assets/sky.hdr","exposure":1}}),
-            &context,
-        )
-        .unwrap();
+        let sky = app
+            .agent_tool(
+                "environment_update",
+                &json!({"settings":{
+                    "enabled":true,"sky_image":"assets/sky.hdr","exposure":1,
+                    "clouds_enabled":true,"cloud_coverage":0.75
+                }}),
+                &context,
+            )
+            .unwrap();
+        assert_eq!(sky["environment"]["clouds_enabled"], true);
+        assert_eq!(sky["environment"]["cloud_coverage"], 0.75);
         assert_eq!(
             app.document.world().environment().sky_image,
             "assets/sky.hdr"

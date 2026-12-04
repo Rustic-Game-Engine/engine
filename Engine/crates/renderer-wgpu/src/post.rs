@@ -946,6 +946,7 @@ mod tests {
         let mask = engine_world::AssetId::new();
         renderer.effect_asset_paths.insert(mask, "mask.png".into());
         let mut scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.; 3],
             view_projection: Mat4::IDENTITY.to_cols_array(),
