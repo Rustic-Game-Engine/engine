@@ -104,6 +104,7 @@ impl SkyRenderer {
         root: &Path,
         scene: &ViewportScene,
         hour: Option<f32>,
+        elapsed_seconds: f64,
     ) -> Result<(), RendererError> {
         let env = &scene.environment;
         let paths = if env.enabled {
@@ -182,7 +183,15 @@ impl SkyRenderer {
             env.cloud_altitude,
             env.cloud_thickness,
         ]);
-        values.extend([env.cloud_scale, 0.0, 0.0, 0.0]);
+        let drift = env
+            .wind
+            .filter(|_| env.clouds_enabled)
+            .map_or(glam::Vec2::ZERO, |wind| {
+                let lattice = wind.displacement_at(elapsed_seconds) / f64::from(env.cloud_scale);
+                let wrap = 4.0 * f64::from(CLOUD_NOISE_SIZE);
+                glam::DVec2::from_array(lattice.to_array().map(|v| v.rem_euclid(wrap))).as_vec2()
+            });
+        values.extend([env.cloud_scale, drift.x, drift.y, 0.0]);
         debug_assert_eq!(values.len() * size_of::<f32>(), SKY_UNIFORM_SIZE);
         queue.write_buffer(&self.uniform, 0, &f32_bytes(&values));
         Ok(())
@@ -673,6 +682,28 @@ mod tests {
             .unwrap();
         world.propagate_transforms();
         assert!(!crate::game_scene(&world, 1.0).default_sky);
+    }
+
+    #[test]
+    fn wind_advects_clouds_over_play_time() {
+        let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
+        let mut scene = scene(engine_world::SceneEnvironment {
+            clouds_enabled: true,
+            wind: Some(engine_world::SceneWind::default()),
+            ..engine_world::SceneEnvironment::default()
+        });
+        scene.default_sky = true;
+        let mut pixels = |scene: &ViewportScene, time| {
+            renderer
+                .render_at_time(64, 64, scene, time)
+                .unwrap()
+                .unwrap()
+                .rgba8
+        };
+        let start = pixels(&scene, 0.0);
+        assert_ne!(start, pixels(&scene, 35.0));
+        scene.environment.wind = None;
+        assert_eq!(pixels(&scene, 35.0), start);
     }
 
     #[test]

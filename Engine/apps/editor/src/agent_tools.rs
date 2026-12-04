@@ -216,6 +216,7 @@ impl EditorApp {
                                         | "can_collide"
                                         | "double_sided"
                                         | "friction"
+                                        | "wind_drag"
                                         | "visibility_layers"
                                 ) {
                                     return Err(format!("unknown part attribute: {k}"));

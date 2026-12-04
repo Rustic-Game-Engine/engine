@@ -176,8 +176,9 @@ impl EffectAsset {
                 .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
                 || !attributes.friction.is_finite()
                 || !(0.0..=10.0).contains(&attributes.friction)
+                || !(0.0..=10.0).contains(&attributes.wind_drag)
             {
-                return Err("effect child attributes require finite color and friction within their supported ranges".into());
+                return Err("effect child attributes require color, friction, and wind drag within their supported ranges".into());
             }
         }
         let timeline = super::EffectGroup::from_asset(None, self);

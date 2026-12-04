@@ -8,6 +8,7 @@ const SKIN: f32 = 0.025;
 
 #[derive(Default)]
 pub(crate) struct PhysicsWorld {
+    elapsed_seconds: f64,
     velocities: BTreeMap<EntityId, Vec3>,
     contacts: BTreeMap<(EntityId, EntityId), Vec3>,
     pub events: Vec<ContactEvent>,
@@ -30,11 +31,19 @@ struct Body {
     velocity: Vec3,
     axes: [Vec3; 3],
     friction: f32,
+    wind_drag: f32,
     dynamic: bool,
     solid: bool,
 }
 
 impl PhysicsWorld {
+    pub fn wind_velocity(&self, world: &SceneWorld) -> Vec3 {
+        world
+            .environment()
+            .wind
+            .map_or(Vec3::ZERO, |wind| wind.velocity_at(self.elapsed_seconds))
+    }
+
     pub fn colliders(
         world: &mut SceneWorld,
     ) -> Result<Vec<engine_core::gameplay::physics::Collider>, String> {
@@ -214,6 +223,7 @@ impl PhysicsWorld {
                 half,
                 axes,
                 friction: attributes.friction,
+                wind_drag: attributes.wind_drag,
                 velocity: if attributes.anchored {
                     Vec3::ZERO
                 } else {
@@ -230,11 +240,20 @@ impl PhysicsWorld {
         )]
         let dt = delta.min(0.1) as f32 / 4.0;
         let mut contacts = BTreeMap::new();
-        for _ in 0..4 {
+        let wind = world.environment().wind.filter(|wind| wind.enabled);
+        for substep in 0..4 {
+            let wind_velocity = wind.map(|wind| {
+                wind.velocity_at(self.elapsed_seconds + (f64::from(substep) + 0.5) * f64::from(dt))
+            });
             for body in &mut bodies {
                 body.start = body.center;
                 if body.dynamic {
                     body.velocity.y = (body.velocity.y + GRAVITY * dt).max(-100.0);
+                    if let Some(air_velocity) = wind_velocity
+                        && body.wind_drag > 0.0
+                    {
+                        apply_air_drag(body, air_velocity, dt);
+                    }
                     body.center += body.velocity * dt;
                 }
             }
@@ -271,6 +290,7 @@ impl PhysicsWorld {
                 }
             }
         }
+        self.elapsed_seconds += delta;
         self.events.clear();
         let notified: BTreeMap<_, _> = contacts
             .iter()
@@ -355,6 +375,28 @@ impl PhysicsWorld {
         }
         world.propagate_transforms();
         Ok(())
+    }
+}
+
+fn apply_air_drag(body: &mut Body, air: Vec3, dt: f32) {
+    let relative = air - body.velocity;
+    let speed = relative.length();
+    if !speed.is_finite() || speed <= f32::EPSILON {
+        return;
+    }
+    let direction = relative / speed;
+    let width = (2.0 * body.half).max(Vec3::splat(0.01));
+    let areas = Vec3::new(width.y * width.z, width.x * width.z, width.x * width.y);
+    let projected = areas.dot(Vec3::from_array(
+        body.axes.map(|axis| axis.dot(direction).abs()),
+    ));
+    // The translational solver has no authored mass. Use the bounding volume
+    // with a uniform light material density of 100 kg/m³.
+    let mass = 100.0 * width.x * width.y * width.z;
+    // Integrate quadratic drag analytically over the substep so it cannot overshoot air speed.
+    let drag = 0.5 * 1.225 * body.wind_drag * (projected / mass) * speed * dt;
+    if drag.is_finite() {
+        body.velocity += relative * (drag / (1.0 + drag));
     }
 }
 
@@ -553,6 +595,47 @@ mod tests {
         for _ in 0..count {
             physics.step(world, 1.0 / 60.0).unwrap();
         }
+    }
+
+    #[test]
+    fn wind_moves_only_unanchored_primitives_with_drag() {
+        let mut world = SceneWorld::new();
+        let moving = cube(&mut world, Vec3::Y * 20.0, false);
+        let untouched = cube(&mut world, Vec3::new(0.0, 20.0, 10.0), false);
+        let anchored = cube(&mut world, Vec3::new(0.0, 20.0, 20.0), true);
+        for entity in [moving, anchored] {
+            let mut value = world.part_attributes(entity).unwrap();
+            value.wind_drag = 1.0;
+            world
+                .apply_commands(&[WorldCommand::SetPartAttributes { entity, value }])
+                .unwrap();
+        }
+        world
+            .apply_commands(&[WorldCommand::SetEnvironment(
+                engine_world::SceneEnvironment {
+                    wind: Some(engine_world::SceneWind {
+                        enabled: true,
+                        strength: [20.0; 2],
+                        direction: [90.0; 2],
+                    }),
+                    ..engine_world::SceneEnvironment::default()
+                },
+            )])
+            .unwrap();
+        let mut physics = PhysicsWorld::default();
+        tick(&mut physics, &mut world, 60);
+        assert!(world.local_transform(moving).unwrap().translation.x > 0.5);
+        assert!(
+            world
+                .local_transform(untouched)
+                .unwrap()
+                .translation
+                .x
+                .abs()
+                < f32::EPSILON
+        );
+        assert!(world.local_transform(anchored).unwrap().translation.x.abs() < f32::EPSILON);
+        assert!(physics.velocities[&moving].x < 20.0);
     }
 
     fn floor(world: &mut SceneWorld, rotation: f32, friction: f32) -> EntityId {

@@ -1766,6 +1766,7 @@ enum EnvironmentEntry {
     Sky,
     Fog,
     Clouds,
+    Wind,
 }
 
 impl EnvironmentEntry {
@@ -1775,6 +1776,7 @@ impl EnvironmentEntry {
             Self::Sky => "Sky",
             Self::Fog => "Fog",
             Self::Clouds => "Clouds",
+            Self::Wind => "Wind",
         }
     }
 
@@ -1784,6 +1786,15 @@ impl EnvironmentEntry {
             Self::Sky => Icon::Sunrise,
             Self::Fog => Icon::CloudFog,
             Self::Clouds => Icon::Cloud,
+            Self::Wind => Icon::Wind,
+        }
+    }
+
+    fn is_present(self, env: &engine_world::SceneEnvironment) -> bool {
+        match self {
+            Self::Clouds => env.has_clouds(),
+            Self::Wind => env.wind.is_some(),
+            _ => true,
         }
     }
 }
@@ -2461,23 +2472,7 @@ impl EditorViewer<'_> {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("+ Add", |ui| {
                     self.add_effect_menu(ui, selected_folder);
-                    if !self.document.world().environment().has_clouds()
-                        && ui
-                            .add_enabled(
-                                !self.document.is_read_only() && !self.playing,
-                                Icon::Cloud.button("Clouds"),
-                            )
-                            .clicked()
-                    {
-                        let mut env = self.document.world().environment().clone();
-                        env.clouds_added = true;
-                        env.clouds_enabled = true;
-                        if self.apply_environment(env) {
-                            self.select_environment(EnvironmentEntry::Clouds);
-                            expand_environment = true;
-                        }
-                        ui.close();
-                    }
+                    expand_environment = self.add_environment_menu(ui);
                     if ui
                         .add_enabled(!self.document.is_read_only(), egui::Button::new("Folder"))
                         .clicked()
@@ -2653,8 +2648,35 @@ impl EditorViewer<'_> {
             });
     }
 
+    fn add_environment_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let env = self.document.world().environment();
+        let can_edit = !self.document.is_read_only() && !self.playing;
+        for entry in [EnvironmentEntry::Clouds, EnvironmentEntry::Wind] {
+            if entry.is_present(env)
+                || !ui
+                    .add_enabled(can_edit, entry.icon().button(entry.name()))
+                    .clicked()
+            {
+                continue;
+            }
+            let mut env = env.clone();
+            if entry == EnvironmentEntry::Wind {
+                env.wind = Some(engine_world::SceneWind::default());
+            } else {
+                env.clouds_added = true;
+                env.clouds_enabled = true;
+            }
+            ui.close();
+            if self.apply_environment(env) {
+                self.select_environment(entry);
+                return true;
+            }
+            return false;
+        }
+        false
+    }
+
     fn scene_environment_tree(&mut self, ui: &mut egui::Ui, expand: bool) -> egui::Response {
-        let has_clouds = self.document.world().environment().has_clouds();
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             ui.make_persistent_id("scene-environment"),
@@ -2668,10 +2690,15 @@ impl EditorViewer<'_> {
                 self.environment_row(ui, EnvironmentEntry::Environment);
             })
             .body(|ui| {
-                self.environment_row(ui, EnvironmentEntry::Sky);
-                self.environment_row(ui, EnvironmentEntry::Fog);
-                if has_clouds {
-                    self.environment_row(ui, EnvironmentEntry::Clouds);
+                for entry in [
+                    EnvironmentEntry::Sky,
+                    EnvironmentEntry::Fog,
+                    EnvironmentEntry::Clouds,
+                    EnvironmentEntry::Wind,
+                ] {
+                    if entry.is_present(self.document.world().environment()) {
+                        self.environment_row(ui, entry);
+                    }
                 }
             });
         if let Some(body) = body {
@@ -3050,9 +3077,7 @@ impl EditorViewer<'_> {
     fn inspector_contents(&mut self, ui: &mut egui::Ui) {
         let Some(entity) = self.document.selected() else {
             if let Some(mut entry) = *self.environment_selection {
-                if entry == EnvironmentEntry::Clouds
-                    && !self.document.world().environment().has_clouds()
-                {
+                if !entry.is_present(self.document.world().environment()) {
                     entry = EnvironmentEntry::Environment;
                     *self.environment_selection = Some(entry);
                 }
@@ -3215,6 +3240,19 @@ impl EditorViewer<'_> {
                         .prefix("Friction: "),
                 )
                 .changed();
+            if snapshot.primitive.is_some() {
+                attributes_changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut attributes.wind_drag)
+                            .range(0.0..=10.0)
+                            .speed(0.01)
+                            .prefix("Wind drag: "),
+                    )
+                    .on_hover_text(
+                        "Set above zero to let scene wind move this unanchored primitive in Play.",
+                    )
+                    .changed();
+            }
             ui.label(format!(
                 "Parent: {}",
                 snapshot
@@ -3266,10 +3304,51 @@ impl EditorViewer<'_> {
             EnvironmentEntry::Sky => self.sky_inspector(ui, &mut env),
             EnvironmentEntry::Fog => Self::fog_inspector(ui, &mut env),
             EnvironmentEntry::Clouds => Self::cloud_inspector(ui, &mut env),
+            EnvironmentEntry::Wind => {
+                if let Some(wind) = &mut env.wind {
+                    Self::wind_inspector(ui, wind);
+                }
+            }
         });
         if &env != self.document.world().environment() {
             self.apply_environment(env);
         }
+    }
+
+    fn wind_inspector(ui: &mut egui::Ui, wind: &mut engine_world::SceneWind) {
+        ui.checkbox(&mut wind.enabled, "Enable wind");
+        ui.add_enabled_ui(wind.enabled, |ui| {
+            egui::Grid::new("wind-ranges").show(ui, |ui| {
+                let [minimum, maximum] = &mut wind.strength;
+                ui.label("Strength");
+                ui.add(
+                    egui::DragValue::new(minimum)
+                        .range(0.0..=*maximum)
+                        .speed(0.1)
+                        .suffix(" m/s"),
+                );
+                ui.add(
+                    egui::DragValue::new(maximum)
+                        .range(*minimum..=100.0)
+                        .speed(0.1)
+                        .suffix(" m/s"),
+                );
+                ui.end_row();
+                ui.label("Direction");
+                for bearing in &mut wind.direction {
+                    ui.add(
+                        egui::DragValue::new(bearing)
+                            .range(0.0..=360.0)
+                            .speed(0.5)
+                            .suffix("°"),
+                    );
+                }
+                ui.end_row();
+            });
+            ui.weak(
+                "Use equal endpoints for steady wind. Direction runs clockwise from −Z toward +X.",
+            );
+        });
     }
 
     fn apply_environment(&mut self, env: engine_world::SceneEnvironment) -> bool {
@@ -6350,6 +6429,12 @@ mod explorer_tests {
         );
         assert!(viewer.document.redo().unwrap());
         assert!(viewer.document.world().environment().has_clouds());
+        choose(&mut viewer, &["+ Add", "Wind"]);
+        assert_eq!(*viewer.environment_selection, Some(EnvironmentEntry::Wind));
+        let properties = frame(&mut viewer, vec![], false);
+        text_position(&properties, "Strength");
+        text_position(&properties, "Direction");
+        assert!(viewer.document.world().environment().wind.is_some());
 
         let light = viewer
             .document
