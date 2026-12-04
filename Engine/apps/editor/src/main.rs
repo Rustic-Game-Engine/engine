@@ -4889,39 +4889,47 @@ fn scene_entry_row(
     if response.secondary_clicked() {
         result.clicked = Some(entity);
     }
-    response.context_menu(|ui| {
-        for (label, action) in [
-            ("Copy", SceneTreeAction::Copy(entity)),
-            ("Cut", SceneTreeAction::Cut(entity)),
-            ("Delete", SceneTreeAction::Delete(entity)),
-        ] {
-            if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
-                result.action = Some(action);
-                ui.close();
-            }
-        }
-        let has_clipboard = ui.ctx().data_mut(|data| {
-            data.get_temp::<SceneClipboard>(egui::Id::new("scene-clipboard"))
-                .is_some()
-        });
-        if ui
-            .add_enabled(can_edit && has_clipboard, egui::Button::new("Paste"))
-            .clicked()
-        {
-            result.action = Some(SceneTreeAction::Paste(Some(entity)));
+    response.context_menu(|ui| scene_entry_menu(ui, entity, can_edit, space, result));
+}
+
+fn scene_entry_menu(
+    ui: &mut egui::Ui,
+    entity: EntityId,
+    can_edit: bool,
+    space: GizmoSpace,
+    result: &mut SceneTreeResponse,
+) {
+    for (label, action) in [
+        ("Copy", SceneTreeAction::Copy(entity)),
+        ("Cut", SceneTreeAction::Cut(entity)),
+        ("Delete", SceneTreeAction::Delete(entity)),
+    ] {
+        if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
+            result.action = Some(action);
             ui.close();
         }
-        ui.separator();
-        for (label, value) in [
-            ("Use World Space", GizmoSpace::World),
-            ("Use Local Space", GizmoSpace::Local),
-        ] {
-            if ui.selectable_label(space == value, label).clicked() {
-                result.action = Some(SceneTreeAction::Space(entity, value));
-                ui.close();
-            }
-        }
+    }
+    let has_clipboard = ui.ctx().data_mut(|data| {
+        data.get_temp::<SceneClipboard>(egui::Id::new("scene-clipboard"))
+            .is_some()
     });
+    if ui
+        .add_enabled(can_edit && has_clipboard, egui::Button::new("Paste"))
+        .clicked()
+    {
+        result.action = Some(SceneTreeAction::Paste(Some(entity)));
+        ui.close();
+    }
+    ui.separator();
+    for (label, value) in [
+        ("Use World Space", GizmoSpace::World),
+        ("Use Local Space", GizmoSpace::Local),
+    ] {
+        if ui.selectable_label(space == value, label).clicked() {
+            result.action = Some(SceneTreeAction::Space(entity, value));
+            ui.close();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
