@@ -123,6 +123,16 @@ public:
     bool any_key_pressed()const{return state->at("any_key_pressed").boolean();} void print(const std::string& message){log("info",message);}void warn(const std::string& message){log("warn",message);}void log(const std::string& l,const std::string&m){commands->push_back(rustic_detail::object({{"op","log"},{"level",l},{"message",m}}));} void set_enabled(bool e){commands->push_back(rustic_detail::object({{"op","set_enabled"},{"enabled",e}}));}
 };
 class InstanceApi {friend int rustic_run(const struct RusticBehavior&);std::vector<RusticValue>*commands=nullptr;void push(const char*op,const std::string&s,const std::optional<std::string>&p){commands->push_back(rustic_detail::object({{"op",op},{"source",s},{"parent",p?RusticValue(*p):RusticValue()}}));}public:void add(const std::string&s,std::optional<std::string>p={}){push("add_instance",s,p);}void clone(const std::string&s,std::optional<std::string>p={}){push("clone_instance",s,p);}};
+class WindowApi {
+    void control(const char* op, const RusticValue& window) const;
+public:
+    bool isSupported() const;
+    std::int64_t current() const;
+    void configure(RusticValue::Object options, const RusticValue& window=nullptr) const;
+    void minimize(const RusticValue& window=nullptr) const {control("window_minimize",window);}
+    void restore(const RusticValue& window=nullptr) const {control("window_restore",window);}
+    void close(const RusticValue& window=nullptr) const {control("window_close",window);}
+};
 class SceneApi {public:
     std::string load(const std::string& scene) const;
     void unload(const std::string& scene) const;
@@ -130,6 +140,8 @@ class SceneApi {public:
     bool isLoaded(const std::string& scene) const;
     RusticValue getLoaded() const;
     RusticValue getActive() const;
+    void setWindowOptions(const std::string& scene, RusticValue::Object options) const;
+    std::int64_t openInWindow(const std::string& scene, RusticValue::Object options={}) const;
     RusticValue getEnvironment(const std::string& field) const;
     RusticValue getEnvironment() const;
     RusticValue setEnvironment(RusticValue::Object settings) const;
@@ -143,7 +155,7 @@ public:
     bool loadAsset(const std::string& path) const;
     bool finish(double delay=0) const;
 };
-class GameApi {friend int rustic_run(const struct RusticBehavior&);std::vector<RusticValue>*commands=nullptr;public:SceneApi scene; LoadingApi loading;
+class GameApi {friend int rustic_run(const struct RusticBehavior&);std::vector<RusticValue>*commands=nullptr;public:SceneApi scene; WindowApi window; LoadingApi loading;
     RusticCaptureHandle startRecording(const RusticValue& path=nullptr,const std::string& source="game") const;
     void stopRecording(const RusticCaptureHandle* handle=nullptr) const;
     RusticCaptureHandle startHotMic() const;
@@ -161,6 +173,25 @@ inline RusticCaptureHandle ObjectPath::startRecording(const RusticValue& path,co
 inline void ObjectPath::stopRecording(const RusticCaptureHandle* handle) const{Game.stopRecording(handle);}
 inline RusticCaptureHandle ObjectPath::startHotMic() const{return Game.startHotMic();}
 inline void ObjectPath::stopHotMic(const RusticCaptureHandle* handle) const{Game.stopHotMic(handle);}
+inline bool WindowApi::isSupported() const {
+    return rustic.query(rustic_detail::object({{"op","window_supported"}})).boolean();
+}
+inline std::int64_t WindowApi::current() const {
+    return std::get<std::int64_t>(rustic.query(rustic_detail::object({{"op","window_current"}})).data);
+}
+inline void WindowApi::configure(RusticValue::Object options,const RusticValue& window) const {
+    rustic.query(rustic_detail::object({{"op","window_configure"},{"options",std::move(options)},{"window",window}}));
+}
+inline void WindowApi::control(const char* op,const RusticValue& window) const {
+    rustic.query(rustic_detail::object({{"op",op},{"window",window}}));
+}
+inline void SceneApi::setWindowOptions(const std::string& scene,RusticValue::Object options) const {
+    rustic.query(rustic_detail::object({{"op","window_scene_options"},{"scene",scene},{"options",std::move(options)}}));
+}
+inline std::int64_t SceneApi::openInWindow(const std::string& scene,RusticValue::Object options) const {
+    auto response=rustic.query(rustic_detail::object({{"op","window_open"},{"scene",scene},{"options",std::move(options)}}));
+    return std::get<std::int64_t>(response.data);
+}
 inline std::optional<double> LoadingApi::timeLeft() const {
     auto seconds = rustic.query(rustic_detail::object({{"op","loading_time_left"}}));
     if (seconds.is_null()) return std::nullopt;
@@ -477,6 +508,9 @@ struct CanonicalScenePath {
   auto getLoaded() const {return ::Game.scene.getLoaded();}
   auto getActive() const {return ::Game.scene.getActive();}
 
+  void setWindowOptions(const std::string& scene,RusticValue::Object options) const {::Game.scene.setWindowOptions(scene,std::move(options));}
+  std::int64_t openInWindow(const std::string& scene,RusticValue::Object options={}) const {return ::Game.scene.openInWindow(scene,std::move(options));}
+
   std::string source;
   void clone(std::optional<std::string> parent={})const{::instance.clone(source,parent);}
   void add(std::optional<std::string> parent={})const{::instance.add(source,parent);}
@@ -679,6 +713,6 @@ struct CanonicalGlobalApi {
   template<class... A> decltype(auto) log(A&&... args)const{return ::rustic.log(std::forward<A>(args)...);}
   template<class... A> decltype(auto) set_enabled(A&&... args)const{return ::rustic.set_enabled(std::forward<A>(args)...);}
 };
-struct CanonicalGame {CanonicalScenePath scene{"game.scene"};CanonicalGlobalApi rustic;};inline CanonicalGame game;
+struct CanonicalGame {CanonicalScenePath scene{"game.scene"};CanonicalGlobalApi rustic;WindowApi window;};inline CanonicalGame game;
 inline int rustic_run(const RusticBehavior& b){std::string line;while(std::getline(std::cin,line)){try{auto state=rustic_detail::Parser(line).parse();std::vector<RusticValue> commands;rustic.state=&state;rustic.commands=&commands;instance.commands=&commands;Game.commands=&commands;Game.scene.state=&state.at("scene_paths");auto cb=state.at("callback").string();double d=state.at("delta").is_null()?0:state.at("delta").number();if(cb=="update")Gameplay::dispatch();if(cb=="on_create"&&b.on_create)b.on_create();else if(cb=="on_start"&&b.on_start)b.on_start();else if(cb=="on_enable"&&b.on_enable)b.on_enable();else if(cb=="on_disable"&&b.on_disable)b.on_disable();else if(cb=="fixed_update"&&b.fixed_update)b.fixed_update(d);else if(cb=="update"&&b.update)b.update(d);else if(cb=="on_destroy"&&b.on_destroy)b.on_destroy();else if(cb=="on_stop"&&b.on_stop)b.on_stop();std::cout<<rustic_detail::dump(rustic_detail::object({{"format_version",1},{"commands",commands}}))<<std::endl;}catch(const std::exception&e){std::cerr<<"Rustic C++ SDK: "<<e.what()<<std::endl;return 1;}}return 0;}
 "#;

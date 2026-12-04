@@ -412,7 +412,7 @@ globalThis.RusticCapture={
   const path=(source,filePath=null)=>{
     const cache=Object.create(null);
     return new Proxy(cache,{get:(cache,key)=>{
-      if(source==='game.scene' && ['load','unload','switchTo','isLoaded','getLoaded','getActive'].includes(key))return (...args)=>Game.scene[key](...args);
+      if(source==='game.scene' && ['load','unload','switchTo','isLoaded','getLoaded','getActive','setWindowOptions','openInWindow'].includes(key))return (...args)=>Game.scene[key](...args);
       if(key==='__source')return source;
       if(key==='__file_path')return filePath;
       if(typeof key!=='string')return undefined;
@@ -432,5 +432,5 @@ globalThis.RusticCapture={
   api.getEnvironment=()=>Game.scene.getEnvironment();
   api.setEnvironment=settings=>Game.scene.setEnvironment(settings);
   api.setCurrentCamera=object=>Game.setCurrentCamera(object && object.__source || object);
-  globalThis.game={scene:path('game.scene'),rustic:api};
+  globalThis.game={scene:path('game.scene'),window:Game.window,rustic:api};
 })();

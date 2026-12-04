@@ -2,6 +2,7 @@
 
 use crate::frame_ring::BgraFrame;
 use crate::local_ipc::{AuthenticatedConnection, LocalEndpoint, LocalIpcListener};
+use crate::native_windows::{GameWindowId, PRIMARY_WINDOW, WindowExchange};
 use crate::protocol::{
     AuthenticationToken, ConsoleEvent, ConsoleRecord, ProcessDescriptor, ProcessRole,
     ProtocolError, ProtocolMessage,
@@ -13,6 +14,7 @@ use crate::simulation::{
 use crate::snapshot::{PlaySnapshot, SnapshotError};
 use engine_core::logging::{AsyncLogger, LogConfig, LogMetadata, LogRecord, LogStream, Severity};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,6 +108,46 @@ pub fn run_runtime_server_with_scene_ui_renderer(
         &[PathBuf],
     ) -> Result<BgraFrame, String>,
 ) -> Result<(), RuntimeServerError> {
+    let mut render = render;
+    run_with_windows(
+        &config,
+        move |world, tick, extent, _, paths| render(world, tick, extent, paths),
+        None,
+    )
+}
+
+/// Runs the same control server with native window state and per-window rendering.
+///
+/// # Errors
+/// Returns the same session errors as [`run_runtime_server_with_viewport_renderer`].
+pub fn run_native_runtime_server(
+    config: &RuntimeServerConfig,
+    render: impl FnMut(
+        &engine_world::SceneWorld,
+        u64,
+        [u32; 2],
+        f64,
+        &[PathBuf],
+    ) -> Result<BgraFrame, String>,
+    windows: Arc<Mutex<WindowExchange>>,
+) -> Result<(), RuntimeServerError> {
+    run_with_windows(config, render, Some(windows))
+}
+
+type RenderFrame<'a> = dyn FnMut(&engine_world::SceneWorld, u64, [u32; 2], f64, &[PathBuf]) -> Result<BgraFrame, String>
+    + 'a;
+
+fn run_with_windows(
+    config: &RuntimeServerConfig,
+    mut render: impl FnMut(
+        &engine_world::SceneWorld,
+        u64,
+        [u32; 2],
+        f64,
+        &[PathBuf],
+    ) -> Result<BgraFrame, String>,
+    windows: Option<Arc<Mutex<WindowExchange>>>,
+) -> Result<(), RuntimeServerError> {
     let process = ProcessDescriptor {
         role: ProcessRole::Runtime,
         process_id: std::process::id(),
@@ -117,8 +159,14 @@ pub fn run_runtime_server_with_scene_ui_renderer(
         LocalIpcListener::bind(&config.endpoint, config.authentication_token.clone())?;
     let mut connection = listener.accept_authenticated(process.clone())?;
     let logger = start_logger(&config.logs_directory, LogStream::Runtime);
-    let result =
-        run_authenticated_session(&config, render, &mut connection, &process, logger.as_ref());
+    let result = run_authenticated_session(
+        config,
+        &mut render,
+        windows,
+        &mut connection,
+        &process,
+        logger.as_ref(),
+    );
     if let Err(error) = &result {
         let _ = connection.send(
             0,
@@ -140,19 +188,16 @@ pub fn run_runtime_server_with_scene_ui_renderer(
 )]
 fn run_authenticated_session(
     config: &RuntimeServerConfig,
-    mut render: impl FnMut(
-        &engine_world::SceneWorld,
-        u64,
-        [u32; 2],
-        &[PathBuf],
-    ) -> Result<BgraFrame, String>,
+    render: &mut RenderFrame<'_>,
+    windows: Option<Arc<Mutex<WindowExchange>>>,
     connection: &mut AuthenticatedConnection,
     process: &ProcessDescriptor,
     logger: Option<&AsyncLogger>,
 ) -> Result<(), RuntimeServerError> {
     let snapshot = PlaySnapshot::open(&config.snapshot_root)?;
     let scripts = Arc::new(Mutex::new(
-        RuntimeScripts::load_snapshot(&snapshot).map_err(RuntimeServerError::Scripts)?,
+        RuntimeScripts::load_snapshot(&snapshot, windows.is_some())
+            .map_err(RuntimeServerError::Scripts)?,
     ));
     if snapshot.manifest().mode != config.mode {
         return Err(RuntimeServerError::SnapshotModeMismatch {
@@ -166,15 +211,12 @@ fn run_authenticated_session(
     )?));
     let mut viewport_extent = [640, 360];
     // Finish renderer initialization before advancing simulation time.
-    let first_frame = {
-        let scripts = scripts
-            .lock()
-            .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
-        scripts
-            .render_world(|world| render(world, 0, viewport_extent, scripts.web_ui_paths()))
-            .map_err(RuntimeServerError::Scripts)?
-            .map_err(RuntimeServerError::Render)?
-    };
+    let mut desktop = windows.map(|exchange| DesktopFrames {
+        exchange,
+        extents: BTreeMap::new(),
+        primary_aspect: (config.mode == PlayMode::NewWindow).then_some(16.0 / 9.0),
+    });
+    let first_frame = render_session_frame(&scripts, render, desktop.as_mut(), 0, viewport_extent)?;
     let stopping = Arc::new(AtomicBool::new(false));
     let simulation_worker = start_simulation_worker(
         Arc::clone(&simulation),
@@ -332,8 +374,29 @@ fn run_authenticated_session(
                     continue;
                 }
             };
+            let closing = if let Some(desktop) = &mut desktop {
+                let (close, errors) = desktop.update(&scripts)?;
+                for error in errors {
+                    emit_console(
+                        connection,
+                        logger,
+                        process,
+                        Severity::Warning,
+                        "runtime.window",
+                        error,
+                    )?;
+                }
+                close
+            } else {
+                false
+            };
             emit_script_logs(connection, logger, process, &scripts)?;
-            let ack = if request == ControlRequest::Stop && config.ignore_stop {
+            let control = if closing {
+                ControlRequest::Stop
+            } else {
+                request
+            };
+            let mut ack = if request == ControlRequest::Stop && config.ignore_stop {
                 let simulation = simulation
                     .lock()
                     .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
@@ -346,16 +409,17 @@ fn run_authenticated_session(
                 simulation
                     .lock()
                     .map_err(|_| RuntimeServerError::SimulationPoisoned)?
-                    .control(request)?
+                    .control(control)?
             };
-            if request == ControlRequest::FrameAdvance {
+            ack.request = request;
+            if control == ControlRequest::FrameAdvance {
                 let mut scripts = scripts
                     .lock()
                     .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
                 scripts.begin_window_input_frame();
                 scripts.fixed_update(config.fixed_delta.as_secs_f64());
             }
-            if request == ControlRequest::Stop {
+            if control == ControlRequest::Stop {
                 let mut scripts = scripts
                     .lock()
                     .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
@@ -368,23 +432,16 @@ fn run_authenticated_session(
                     &ProtocolMessage::RuntimeChanges(changes),
                 )?;
             } else {
-                let frame = {
-                    let scripts = scripts
-                        .lock()
-                        .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
-                    scripts
-                        .render_world(|world| {
-                            render(
-                                world,
-                                ack.fixed_tick,
-                                viewport_extent,
-                                scripts.web_ui_paths(),
-                            )
-                        })
-                        .map_err(RuntimeServerError::Scripts)?
-                        .map_err(RuntimeServerError::Render)?
-                };
-                connection.send(received.request_id, &ProtocolMessage::Frame(frame))?;
+                connection.send(
+                    received.request_id,
+                    &ProtocolMessage::Frame(render_session_frame(
+                        &scripts,
+                        render,
+                        desktop.as_mut(),
+                        ack.fixed_tick,
+                        viewport_extent,
+                    )?),
+                )?;
             }
             if request != ControlRequest::QueryState {
                 emit_console(
@@ -412,6 +469,112 @@ fn run_authenticated_session(
         return Err(RuntimeServerError::SimulationWorkerPanicked);
     }
     result
+}
+
+struct DesktopFrames {
+    exchange: Arc<Mutex<WindowExchange>>,
+    extents: BTreeMap<GameWindowId, [u32; 2]>,
+    primary_aspect: Option<f64>,
+}
+
+impl DesktopFrames {
+    fn update(
+        &mut self,
+        scripts: &Mutex<RuntimeScripts>,
+    ) -> Result<(bool, Vec<String>), RuntimeServerError> {
+        let mut scripts = scripts
+            .lock()
+            .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
+        let mut exchange = self
+            .exchange
+            .lock()
+            .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
+        for (id, feedback) in std::mem::take(&mut exchange.feedback) {
+            if !feedback.extent.contains(&0) {
+                self.extents.insert(id, feedback.extent);
+            }
+            scripts.window_feedback(id, feedback);
+        }
+        let (close, views) = scripts.window_views(self.primary_aspect);
+        self.extents.retain(|id, _| views.contains_key(id));
+        exchange.frames.retain(|id, _| views.contains_key(id));
+        Ok((close, std::mem::take(&mut exchange.errors)))
+    }
+
+    fn render(
+        &self,
+        scripts: &RuntimeScripts,
+        render: &mut RenderFrame<'_>,
+        tick: u64,
+        fallback: [u32; 2],
+    ) -> Result<BgraFrame, RuntimeServerError> {
+        let (_, views) = scripts.window_views(self.primary_aspect);
+        let mut frames = BTreeMap::new();
+        let mut primary = None;
+        for (&id, view) in &views {
+            let available = self.extents.get(&id).copied().unwrap_or(fallback);
+            let extent = view.aspect_override().map_or_else(
+                || crate::window_view_extent(available),
+                |aspect| crate::viewport::aspect_view_extent(available, aspect),
+            );
+            let aspect = view.aspect(extent);
+            let result = if id == PRIMARY_WINDOW {
+                Some(scripts.render_world(|world| {
+                    render(world, tick, extent, aspect, scripts.web_ui_paths())
+                }))
+                .transpose()
+            } else if self.extents.contains_key(&id) {
+                scripts.render_secondary(&view.scene, |world, paths| {
+                    render(world, tick, extent, aspect, paths)
+                })
+            } else {
+                continue;
+            };
+            let Some(frame) = result.map_err(RuntimeServerError::Scripts)? else {
+                continue;
+            };
+            let frame = frame.map_err(RuntimeServerError::Render)?;
+            if id == PRIMARY_WINDOW {
+                primary = Some(frame.clone());
+            }
+            frames.insert(id, frame);
+        }
+        let mut exchange = self
+            .exchange
+            .lock()
+            .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
+        exchange.frames.retain(|id, _| views.contains_key(id));
+        exchange.views = views;
+        exchange.frames.extend(frames);
+        primary.ok_or_else(|| RuntimeServerError::Render("native primary view is missing".into()))
+    }
+}
+
+fn render_session_frame(
+    scripts: &Mutex<RuntimeScripts>,
+    render: &mut RenderFrame<'_>,
+    desktop: Option<&mut DesktopFrames>,
+    tick: u64,
+    viewport_extent: [u32; 2],
+) -> Result<BgraFrame, RuntimeServerError> {
+    let scripts = scripts
+        .lock()
+        .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
+    if let Some(desktop) = desktop {
+        return desktop.render(&scripts, render, tick, viewport_extent);
+    }
+    scripts
+        .render_world(|world| {
+            render(
+                world,
+                tick,
+                viewport_extent,
+                16.0 / 9.0,
+                scripts.web_ui_paths(),
+            )
+        })
+        .map_err(RuntimeServerError::Scripts)?
+        .map_err(RuntimeServerError::Render)
 }
 
 fn runtime_frame(mode: PlayMode, fixed_tick: u64) -> BgraFrame {

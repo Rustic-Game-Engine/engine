@@ -31,7 +31,7 @@ impl GameSession {
     pub fn load(root: &Path) -> Result<Self, String> {
         let snapshot = PlaySnapshot::open(root).map_err(|e| e.to_string())?;
         Ok(Self {
-            scripts: RuntimeScripts::load_snapshot(&snapshot)?,
+            scripts: RuntimeScripts::load_snapshot(&snapshot, false)?,
             accumulator: 0.0,
             elapsed_seconds: 0.0,
             stream_audio: None,

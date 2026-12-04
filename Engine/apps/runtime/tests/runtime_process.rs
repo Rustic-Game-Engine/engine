@@ -351,3 +351,171 @@ fn unresponsive_runtime_is_force_killed_and_reaped_after_grace() {
     assert!(matches!(exit, SupervisorExit::Forced(_)));
     snapshot.remove().unwrap();
 }
+
+#[test]
+#[ignore = "opens two native windows; requires a desktop and graphics adapter"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "exercise visible window sizing and graceful shutdown in one runtime session"
+)]
+fn native_scene_window_runs_alongside_main_and_can_close_the_game() {
+    use engine_scripting::{
+        ScriptApiVersion, ScriptId, ScriptLanguage, ScriptManifest, ScriptManifestEntry,
+        ScriptReference,
+    };
+    use engine_world::SceneDocument;
+    use std::time::Instant;
+
+    let directory = tempfile::tempdir().unwrap();
+    let loading_script = ScriptId::new();
+    let main_script = ScriptId::new();
+    let panel_script = ScriptId::new();
+    let mut loading = SceneDocument::new("Loading");
+    loading
+        .startup_scripts
+        .push(ScriptReference::new(loading_script));
+    let mut main = SceneDocument::new("Window API");
+    main.startup_scripts.push(ScriptReference::new(main_script));
+    let mut panel = SceneDocument::new("Secondary panel");
+    panel
+        .startup_scripts
+        .push(ScriptReference::new(panel_script));
+    let manifest_path = directory.path().join("scripts.ron");
+    engine_scripting::save_manifest_atomic(
+        &manifest_path,
+        &ScriptManifest {
+            format_version: engine_scripting::CURRENT_SCRIPT_MANIFEST_VERSION,
+            scripts: [
+                (loading_script, "loading"),
+                (main_script, "main"),
+                (panel_script, "panel"),
+            ]
+            .into_iter()
+            .map(|(id, name)| ScriptManifestEntry {
+                id,
+                language: ScriptLanguage::Lua54,
+                relative_path: format!("scripts/{name}.lua").into(),
+                api_version: ScriptApiVersion::CURRENT,
+                public_properties: Vec::new(),
+            })
+            .collect(),
+        },
+    )
+    .unwrap();
+    let loading_path = Path::new("scene/loading.scene");
+    let snapshot = SnapshotBuilder::new(directory.path().join("play"))
+        .stage_with_loading_scene(
+            PlayMode::Standalone,
+            SnapshotInput::new("scene/main.scene", main.to_bytes().unwrap()),
+            &[
+                SnapshotInput::new(loading_path, loading.to_bytes().unwrap()),
+                SnapshotInput::new(
+                    "scripts/loading.lua",
+                    br#"
+return { Start = function()
+    assert(game.window.isSupported())
+    assert(game.window.current() == 0)
+    assert(not pcall(function() game.scene.openInWindow("Window API") end))
+    game.window.configure({ aspectRatio={1,1} })
+    game.scene.setWindowOptions("scene/main.scene", {
+        aspectRatio={4,3}, minSize={640,480}, maxSize={640,480}
+    })
+    assert(Game.loading.finish(0.1))
+end }
+"#
+                    .to_vec(),
+                ),
+                SnapshotInput::new("scene/panel.scene", panel.to_bytes().unwrap()),
+                SnapshotInput::new("config/scripts.ron", fs::read(manifest_path).unwrap()),
+                SnapshotInput::new(
+                    "scripts/main.lua",
+                    br#"
+return { Start = function()
+    assert(game.window.isSupported())
+    assert(Game.loading.timeLeft() == nil)
+    game.scene.openInWindow("scene/panel.scene", { mode="borderlessWindowed", aspectRatio={1,1} })
+end }
+"#
+                    .to_vec(),
+                ),
+                SnapshotInput::new(
+                    "scripts/panel.lua",
+                    br#"
+local elapsed = 0
+return {
+  Start = function()
+    assert(game.window.current() > 0)
+    assert(game.scene.getActive() == "Window API")
+    print("secondary startup")
+  end,
+  Update = function(dt)
+    elapsed = elapsed + dt
+    if elapsed > 3 then
+        print("secondary requested game shutdown")
+        game.window.close(0)
+    end
+  end
+}
+"#
+                    .to_vec(),
+                ),
+            ],
+            Some(loading_path),
+        )
+        .unwrap();
+    let launch = RuntimeLaunch::new(
+        env!("CARGO_BIN_EXE_rustic-runtime"),
+        snapshot.root(),
+        directory.path().join("logs"),
+        PlayMode::Standalone,
+        directory.path(),
+    );
+    let mut runtime = spawn_runtime(&launch);
+    let loading_frame = runtime.take_latest_frame().unwrap().unwrap();
+    assert_eq!((loading_frame.width, loading_frame.height), (360, 360));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_sized_frame = false;
+    let mut messages = Vec::new();
+    loop {
+        let ack = runtime
+            .control(ControlRequest::QueryState, Duration::from_secs(5))
+            .unwrap();
+        if let Some(frame) = runtime.take_latest_frame().unwrap() {
+            saw_sized_frame |=
+                frame.width >= 640 && (frame.width * 3).abs_diff(frame.height * 4) <= 4;
+        }
+        messages.extend(
+            runtime
+                .drain_console_events()
+                .map(|event| event.record.message),
+        );
+        if ack.state == RuntimeState::Stopped {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "runtime did not stop: {messages:?}"
+        );
+        thread::sleep(Duration::from_millis(16));
+    }
+    assert!(saw_sized_frame);
+    assert!(
+        messages
+            .iter()
+            .any(|message| message == "secondary startup")
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message == "secondary requested game shutdown")
+    );
+    assert!(runtime.take_runtime_changes().is_some());
+    loop {
+        if let Some(exit) = runtime.try_wait().unwrap() {
+            assert!(exit.status().success());
+            break;
+        }
+        assert!(Instant::now() < deadline, "runtime process did not exit");
+        thread::sleep(Duration::from_millis(16));
+    }
+}

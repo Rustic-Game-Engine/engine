@@ -414,6 +414,13 @@ class Rustic {
         boolean isLoaded(String scene){return Boolean.TRUE.equals(query(args("scene_is_loaded","scene",scene)));}
         List<String> getLoaded(){return ((List<?>)query(args("scene_loaded"))).stream().map(v->(String)v).toList();}
         String getActive(){return (String)query(args("scene_active"));}
+        void setWindowOptions(String scene, Map<String,Object> options){
+            query(args("window_scene_options","scene",scene,"options",options));
+        }
+        long openInWindow(String scene){return openInWindow(scene,null);}
+        long openInWindow(String scene, Map<String,Object> options){
+            return ((Number)query(args("window_open","scene",scene,"options",options))).longValue();
+        }
         Object getEnvironment(String field){return query(args("scene_environment_field","field",field));}
         Object getEnvironment(){return query(args("scene_environment"));}
         Object setEnvironment(Map<String,Object> settings){return query(args("scene_environment","settings",settings));}
@@ -421,6 +428,20 @@ class Rustic {
         String Find(String p){return (String)field("scene_paths",p);}
         List<String> List(){return List("Game.scene");}
         List<String> List(String p){var out=new ArrayList<String>();for(var e:((Map<?,?>)state.get("scene_paths")).entrySet())if(((String)e.getKey()).startsWith((p.isEmpty()?"Game.scene":p)+"."))out.add((String)e.getValue());return out;}
+    }
+    static class WindowApi {
+        boolean isSupported(){return Boolean.TRUE.equals(query(args("window_supported")));}
+        long current(){return ((Number)query(args("window_current"))).longValue();}
+        void configure(Map<String,Object> options){configure(options,null);}
+        void configure(Map<String,Object> options, Long window){
+            query(args("window_configure","options",options,"window",window));
+        }
+        void minimize(){minimize(null);}
+        void minimize(Long window){query(args("window_minimize","window",window));}
+        void restore(){restore(null);}
+        void restore(Long window){query(args("window_restore","window",window));}
+        void close(){close(null);}
+        void close(Long window){query(args("window_close","window",window));}
     }
     static class LoadingApi {
         Double timeLeft() {
@@ -443,7 +464,9 @@ class Rustic {
         CaptureHandle startHotMic(){return new CaptureHandle((String)query(args("capture_mic_start")),false);}
         void stopHotMic(){stopHotMic(null);}
         void stopHotMic(CaptureHandle handle){query(args("capture_mic_stop","id",handle==null?null:handle.id));}
-        final SceneApi scene=new SceneApi();void setCurrentCamera(String s){command("set_current_camera","source",s);} }
+        final SceneApi scene=new SceneApi();
+        final WindowApi window=new WindowApi();
+        void setCurrentCamera(String s){command("set_current_camera","source",s);} }
     private static String quote(String s){StringBuilder b=new StringBuilder("\"");for(char c:s.toCharArray()){if(c<32||c=='"'||c=='\\')b.append(String.format("\\u%04x",(int)c));else b.append(c);}return b.append('"').toString();}
     private static String encode(Object v){
         if(v instanceof Record){var fields=new LinkedHashMap<String,Object>();try{for(var c:v.getClass().getRecordComponents())fields.put(c.getName(),c.getAccessor().invoke(v));}catch(ReflectiveOperationException e){throw new IllegalArgumentException(e);}return encode(fields);}
@@ -476,6 +499,9 @@ class Rustic {
         boolean isLoaded(String scene){return Game.scene.isLoaded(scene);}
         List<String> getLoaded(){return Game.scene.getLoaded();}
         String getActive(){return Game.scene.getActive();}
+        void setWindowOptions(String scene, Map<String,Object> options){Game.scene.setWindowOptions(scene,options);}
+        long openInWindow(String scene){return Game.scene.openInWindow(scene);}
+        long openInWindow(String scene, Map<String,Object> options){return Game.scene.openInWindow(scene,options);}
         final String source;
         CanonicalScenePath(String source){this.source=source;}
         CanonicalScenePath scene(String name){return new CanonicalScenePath(source+"."+name);}
@@ -747,5 +773,6 @@ class Rustic {
     static class CanonicalGame {
         final CanonicalScenePath scene=new CanonicalScenePath("game.scene");
         final CanonicalGlobalApi rustic=new CanonicalGlobalApi();
+        final WindowApi window=Game.window;
     }
 }

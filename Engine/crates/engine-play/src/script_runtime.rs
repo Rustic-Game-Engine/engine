@@ -320,11 +320,8 @@ impl SceneRuntime {
         sort_script_references(&mut scene_startup_scripts);
         let world = Arc::clone(&loaded.world);
         let gameplay = Arc::clone(&loaded.gameplay);
-        let SceneIo {
-            logs,
-            dropped_logs,
-            input_keys,
-        } = io.clone();
+        let SceneIo { logs, dropped_logs } = io.clone();
+        let input_keys = Arc::clone(&loaded.input_keys);
         let model_library =
             engine_assets::load_model_library(snapshot_root).map_err(|e| e.to_string())?;
         {
@@ -1142,6 +1139,7 @@ impl GameplayHost for RuntimeHost {
             {
                 self.world = Arc::clone(&scene.world);
                 self.gameplay = Arc::clone(&scene.gameplay);
+                self.input_keys = Arc::clone(&scene.input_keys);
                 self.scene_name.clone_from(&scene.name);
                 if let Ok(world) = self.world.lock() {
                     self.entity = world.entity_ids().next().unwrap_or_else(EntityId::new);
@@ -1149,6 +1147,7 @@ impl GameplayHost for RuntimeHost {
             } else {
                 self.world = Arc::clone(&registry.empty_world);
                 self.gameplay = Arc::clone(&registry.empty_gameplay);
+                self.input_keys = Arc::default();
                 self.scene_name.clear();
             }
         }
@@ -1252,6 +1251,17 @@ impl GameplayHost for RuntimeHost {
                 .lock()
                 .map_err(|_| "scene lock poisoned")?
                 .query(&self.snapshot_root, &query);
+        }
+        if op.starts_with("window_") {
+            return self
+                .scenes
+                .lock()
+                .map_err(|_| "scene lock poisoned")?
+                .window_query(
+                    &self.snapshot_root,
+                    (!self.global).then_some(self.scene_name.as_str()),
+                    &query,
+                );
         }
         if op == "scene_object" {
             let source = query

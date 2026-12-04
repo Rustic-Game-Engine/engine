@@ -26,6 +26,21 @@ interface RusticGlobalApi extends RusticApi {
   setEnvironment(settings: Partial<RusticSceneEnvironment>): RusticSceneEnvironment;
   setCurrentCamera(object: string | RusticSceneObject): void;
 }
+interface RusticWindowOptions {
+  mode?: "windowed" | "borderlessWindowed" | "fullscreen";
+  aspectRatio?: [number, number] | false;
+  minSize?: [number, number] | false;
+  maxSize?: [number, number] | false;
+  spanDisplays?: boolean;
+}
+interface RusticWindowApi {
+  isSupported(): boolean;
+  current(): number;
+  configure(options: RusticWindowOptions, window?: number): void;
+  minimize(window?: number): void;
+  restore(window?: number): void;
+  close(window?: number): void;
+}
 interface RusticSceneApi extends RusticSceneObject {
   load(path: string): string;
   unload(scene: string): void;
@@ -33,5 +48,7 @@ interface RusticSceneApi extends RusticSceneObject {
   isLoaded(scene: string): boolean;
   getLoaded(): string[];
   getActive(): string | null;
+  setWindowOptions(scene: string, options: RusticWindowOptions): void;
+  openInWindow(scene: string, options?: RusticWindowOptions): number;
 }
-declare const game: Readonly<{ scene: RusticSceneApi; rustic: RusticGlobalApi }>;
+declare const game: Readonly<{ scene: RusticSceneApi; window: RusticWindowApi; rustic: RusticGlobalApi }>;

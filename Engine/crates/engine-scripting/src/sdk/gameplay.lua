@@ -14,6 +14,21 @@ function Game.scene.switchTo(scene) return rustic.query({op='scene_switch' ,scen
 function Game.scene.isLoaded(scene) return rustic.query({op='scene_is_loaded' ,scene=scene}) end
 function Game.scene.getLoaded() return rustic.query({op='scene_loaded'}) end
 function Game.scene.getActive() local scene=rustic.query({op='scene_active'});if type(scene)=='string' then return scene end end
+function Game.scene.setWindowOptions(scene, options)
+    return rustic.query({op='window_scene_options',scene=scene,options=options})
+end
+function Game.scene.openInWindow(scene, options)
+    return rustic.query({op='window_open',scene=scene,options=options})
+end
+Game.window = {}
+function Game.window.isSupported() return rustic.query({op='window_supported'}) end
+function Game.window.current() return rustic.query({op='window_current'}) end
+function Game.window.configure(options, window)
+    return rustic.query({op='window_configure',options=options,window=window})
+end
+function Game.window.minimize(window) return rustic.query({op='window_minimize',window=window}) end
+function Game.window.restore(window) return rustic.query({op='window_restore',window=window}) end
+function Game.window.close(window) return rustic.query({op='window_close',window=window}) end
 -- Thin Lua binding: Rust owns all progress, curves, paths, and composition.
 function Game.scene.getEnvironment(field) return rustic.query(field and {op='scene_environment_field',field=field} or {op='scene_environment'}) end
 function Game.scene.setEnvironment(settings)
@@ -605,7 +620,7 @@ end
 function __rustic_path_method(proxy,name)
     local source=rawget(proxy,'__source')
     if source=='game.scene' then
-        for _,method in ipairs({'load','unload','switchTo','isLoaded','getLoaded','getActive'}) do
+        for _,method in ipairs({'load','unload','switchTo','isLoaded','getLoaded','getActive','setWindowOptions','openInWindow'}) do
             if name==method then return function(first,...) if first==proxy then return Game.scene[method](...) else return Game.scene[method](first,...) end end end
         end
     end
@@ -633,7 +648,7 @@ function __rustic_path_method(proxy,name)
     rawset(proxy,name,method)
     return method
 end
-game={scene=__rustic_object_path('game.scene'),rustic={files=__rustic_object_path('game.rustic.files')}}
+game={scene=__rustic_object_path('game.scene'),window=Game.window,rustic={files=__rustic_object_path('game.rustic.files')}}
 globalMethods.get_output_devices=globalMethods.getOutputDevices
 globalMethods.get_input_devices=globalMethods.getInputDevices
 globalMethods.set_output_device=globalMethods.setOutputDevice
