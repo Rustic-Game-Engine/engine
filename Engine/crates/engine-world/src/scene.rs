@@ -91,6 +91,9 @@ impl EntitySnapshot {
         {
             return Err(WorldError::InvalidFriction(self.id));
         }
+        if !(0.0..=10.0).contains(&self.part_attributes.wind_drag) {
+            return Err(WorldError::InvalidWindDrag(self.id));
+        }
         if !self.local_transform.is_finite() {
             return Err(WorldError::InvalidTransform(self.id));
         }

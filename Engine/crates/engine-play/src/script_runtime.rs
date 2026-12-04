@@ -1243,13 +1243,19 @@ impl GameplayHost for RuntimeHost {
                 .world
                 .lock()
                 .map_err(|_| "runtime world lock poisoned")?;
+            let field = query["field"]
+                .as_str()
+                .ok_or("environment field must be a string")?;
+            if field == "wind_velocity" {
+                let context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
+                return Ok(serde_json::json!(
+                    context.physics.wind_velocity(&world).to_array()
+                ));
+            }
             let value = world
                 .environment()
                 .settings_json()
                 .map_err(|e| e.to_string())?;
-            let field = query["field"]
-                .as_str()
-                .ok_or("environment field must be a string")?;
             return value
                 .get(field)
                 .cloned()
@@ -2132,6 +2138,7 @@ impl GameplayHost for RuntimeHost {
             "anchored" => EngineValue::Boolean(snapshot.part_attributes.anchored),
             "doublesided" => EngineValue::Boolean(snapshot.part_attributes.double_sided),
             "friction" => EngineValue::Number(f64::from(snapshot.part_attributes.friction)),
+            "winddrag" => EngineValue::Number(f64::from(snapshot.part_attributes.wind_drag)),
             "parent" => EngineValue::Entity(snapshot.parent),
             _ => return Ok(None),
         };
@@ -2176,7 +2183,7 @@ impl GameplayHost for RuntimeHost {
             }
             (
                 property @ ("color" | "cantouch" | "cancollide" | "anchored" | "doublesided"
-                | "friction"),
+                | "friction" | "winddrag"),
                 value,
             ) => {
                 let mut attributes = world
@@ -2191,7 +2198,7 @@ impl GameplayHost for RuntimeHost {
                     ("cancollide", EngineValue::Boolean(value)) => attributes.can_collide = value,
                     ("anchored", EngineValue::Boolean(value)) => attributes.anchored = value,
                     ("doublesided", EngineValue::Boolean(value)) => attributes.double_sided = value,
-                    ("friction", EngineValue::Number(value))
+                    ("friction" | "winddrag", EngineValue::Number(value))
                         if value.is_finite() && (0.0..=10.0).contains(&value) =>
                     {
                         #[allow(
@@ -2199,16 +2206,26 @@ impl GameplayHost for RuntimeHost {
                             reason = "coefficient is bounded to 0..10"
                         )]
                         {
-                            attributes.friction = value as f32;
+                            if property == "friction" {
+                                attributes.friction = value as f32;
+                            } else {
+                                attributes.wind_drag = value as f32;
+                            }
                         }
                     }
-                    ("friction", EngineValue::Integer(value)) if (0..=10).contains(&value) => {
+                    ("friction" | "winddrag", EngineValue::Integer(value))
+                        if (0..=10).contains(&value) =>
+                    {
                         #[allow(
                             clippy::cast_precision_loss,
                             reason = "coefficient is bounded to 0..10"
                         )]
                         {
-                            attributes.friction = value as f32;
+                            if property == "friction" {
+                                attributes.friction = value as f32;
+                            } else {
+                                attributes.wind_drag = value as f32;
+                            }
                         }
                     }
                     _ => return Err(format!("attribute `{name}` type mismatch")),
@@ -4620,6 +4637,67 @@ rustic_run(['on_start'=>'on_start']);"#),
     }
 
     #[test]
+    fn scripts_can_set_and_sample_wind_and_enable_body_drag() {
+        let fixtures: &[(ScriptLanguage, &str, &[u8])] = &[
+            (
+                ScriptLanguage::Lua54,
+                "wind.lua",
+                br#"return {Start=function()
+                Game.scene.setEnvironment({wind={strength={8,8},direction={0,0}}})
+                assert(Game.scene.getEnvironment("wind_velocity")[3] == -8)
+                rustic.EditAttribute("WindDrag", 1)
+            end}"#,
+            ),
+            (
+                ScriptLanguage::JavaScript,
+                "wind.js",
+                br#"globalThis.behavior={Start(){
+                Game.scene.setEnvironment({wind:{strength:[8,8],direction:[0,0]}});
+                if(Game.scene.getEnvironment("wind_velocity")[2]!==-8) throw Error("wrong wind");
+                rustic.EditAttribute("WindDrag", 1);
+            }};"#,
+            ),
+            (
+                ScriptLanguage::C,
+                "wind.c",
+                br#"#include "rustic.h"
+void start(void){
+    Game.scene.setWind(true,8,8,0,0);
+    RusticValue wind=Game.scene.getEnvironment("wind_velocity");
+    if(wind.type!=RUSTIC_VECTOR||wind.length!=3||wind.vector[2]!=-8)r_fail("wrong wind");
+    rustic.edit_attribute("WindDrag",(RusticValue){.type=RUSTIC_NUMBER,.number=1});
+}
+int main(void){return rustic_run((RusticBehavior){.on_start=start});}"#,
+            ),
+        ];
+        for (language, name, source) in fixtures {
+            if !engine_scripting::probe_language_toolchain(*language).available {
+                continue;
+            }
+            let entity = EntitySnapshot {
+                primitive: Some(engine_world::Primitive::Cube { size: 1.0 }),
+                ..EntitySnapshot::default()
+            };
+            let id = entity.id;
+            let mut scene = SceneWorld::new();
+            scene
+                .apply_commands(&[WorldCommand::Spawn(Box::new(entity))])
+                .unwrap();
+            let world = Arc::new(Mutex::new(scene));
+            let mut host = environment_host(&world);
+            host.entity = id;
+            host.entity_bound = true;
+            RuntimeBehavior::load(*language, ScriptId::new(), source, name, Box::new(host))
+                .unwrap()
+                .on_start()
+                .unwrap();
+            let scene = world.lock().unwrap();
+            assert!(scene.environment().wind.is_some());
+            assert!((scene.part_attributes(id).unwrap().wind_drag - 1.0).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
     fn environment_patches_validate_atomically_and_preserve_other_settings() {
         let world = Arc::new(Mutex::new(SceneWorld::new()));
         let mut host = environment_host(&world);
@@ -4630,7 +4708,8 @@ rustic_run(['on_start'=>'on_start']);"#),
             "sun_direction":[1,2,3], "haze_color":[0.2,0.3,0.4],
             "haze_density":0.02, "haze_start":20,
             "clouds_enabled":true, "cloud_coverage":0.75, "cloud_altitude":250,
-            "time":{"enabled":true,"start_hour":18,"cycle_seconds":24}
+            "time":{"enabled":true,"start_hour":18,"cycle_seconds":24},
+            "wind":{"enabled":true,"strength":[7,7],"direction":[0,0]}
         });
         let expected: engine_world::SceneEnvironment =
             serde_json::from_value(settings.clone()).unwrap();
@@ -4657,6 +4736,8 @@ rustic_run(['on_start'=>'on_start']);"#),
             serde_json::json!({"time":{"start_hour":25}}),
             serde_json::json!({"time":{"night_image":"../sky.hdr"}}),
             serde_json::json!({"time":{"unknown":1}}),
+            serde_json::json!({"wind":{"direction":[370,0]}}),
+            serde_json::json!({"wind":{"strength":[-1,4]}}),
             serde_json::json!({"sun_intensity":1e100}),
             serde_json::json!({"unknown":1}),
             serde_json::json!([]),

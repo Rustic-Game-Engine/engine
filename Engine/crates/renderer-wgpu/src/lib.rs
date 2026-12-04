@@ -1685,7 +1685,7 @@ impl SceneViewportRenderer {
             gpu.commit_submission();
         }
         self.prepare_shadows(scene)?;
-        self.update_reflection_captures(scene, hour)?;
+        self.update_reflection_captures(scene, hour, elapsed_seconds)?;
         let active_meshes: std::collections::HashSet<_> = scene
             .meshes
             .iter()
@@ -1724,6 +1724,7 @@ impl SceneViewportRenderer {
                 &self.environment_root,
                 scene,
                 hour,
+                elapsed_seconds,
             )?;
         }
         let mut transparent_frame = self.effect_frame.clone();
