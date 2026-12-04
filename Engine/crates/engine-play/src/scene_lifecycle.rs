@@ -119,7 +119,7 @@ impl SceneRegistry {
                 if self
                     .windows
                     .as_ref()
-                    .is_some_and(|windows| windows.id_for_scene(&target) != PRIMARY_WINDOW)
+                    .is_some_and(|windows| windows.secondary_id(&target).is_some())
                 {
                     return Err("close the scene's secondary window before switching to it".into());
                 }
@@ -140,11 +140,10 @@ impl SceneRegistry {
                 Ok(serde_json::Value::Null)
             }
             "scene_unload" => {
-                if let Some(windows) = &mut self.windows {
-                    let id = windows.id_for_scene(scene);
-                    if id != PRIMARY_WINDOW {
-                        windows.close(id);
-                    }
+                if let Some(windows) = &mut self.windows
+                    && let Some(id) = windows.secondary_id(scene)
+                {
+                    windows.close(id);
                 }
                 self.loaded
                     .remove(scene)
@@ -202,7 +201,7 @@ impl SceneRegistry {
     pub fn window_query(
         &mut self,
         root: &Path,
-        owner_scene: &str,
+        owner_scene: Option<&str>,
         query: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let op = query["op"].as_str().ok_or("window operation is missing")?;
@@ -241,9 +240,7 @@ impl SceneRegistry {
                 }
                 return Ok(serde_json::Value::Null);
             }
-            if self.active.as_deref() == Some(&scene)
-                || windows.id_for_scene(&scene) != PRIMARY_WINDOW
-            {
+            if self.active.as_deref() == Some(&scene) || windows.secondary_id(&scene).is_some() {
                 return Err("the scene is already displayed in a window".into());
             }
             // Reserve the ID before loading. Roll it back if the saved scene cannot be loaded.
@@ -266,7 +263,12 @@ impl SceneRegistry {
         let id = match query.get("window").filter(|value| !value.is_null()) {
             Some(value) => serde_json::from_value::<GameWindowId>(value.clone())
                 .map_err(|_| "window must be a nonnegative integer ID")?,
-            None => windows.id_for_scene(owner_scene),
+            None => match owner_scene {
+                Some(scene) if self.active.as_deref() != Some(scene) => windows
+                    .secondary_id(scene)
+                    .ok_or("the calling scene has no open window; pass a window ID")?,
+                _ => PRIMARY_WINDOW,
+            },
         };
         let windows = self
             .windows
@@ -564,12 +566,12 @@ impl RuntimeScripts {
                             &format!("scene `{name}` window startup failed: {error}"),
                         );
                         if let Ok(mut registry) = self.scenes.lock()
-                            && let Some(windows) = &registry.windows
+                            && let Some(id) = registry
+                                .windows
+                                .as_ref()
+                                .and_then(|windows| windows.secondary_id(&name))
                         {
-                            let id = windows.id_for_scene(&name);
-                            if id != PRIMARY_WINDOW {
-                                registry.close_window(id);
-                            }
+                            registry.close_window(id);
                         }
                     }
                 }
@@ -877,6 +879,7 @@ return {
   Update = function(dt)
     print("panel updated")
     game.window.close()
+    assert(not pcall(game.window.close))
   end
 }
 "#,
@@ -921,13 +924,14 @@ return {
                 .any(|(_, message)| message == "panel updated")
         );
         let mut registry = runtime.scenes.lock().unwrap();
+        assert!(!registry.windows.as_ref().unwrap().close_game);
         assert_eq!(registry.active.as_deref(), Some("Main"));
         assert!(!registry.loaded.contains_key("Panel"));
         assert!(
             registry
                 .window_query(
                     temp.path(),
-                    "Main",
+                    Some("Main"),
                     &json!({"op":"window_restore","window":1})
                 )
                 .is_err()
@@ -936,7 +940,7 @@ return {
             registry
                 .window_query(
                     temp.path(),
-                    "Main",
+                    Some("Main"),
                     &json!({"op":"window_open","scene":"Panel"})
                 )
                 .unwrap(),
@@ -956,19 +960,19 @@ return {
         let configure = json!({"op":"window_configure", "options":{"minSize":[400,300]}});
         assert_eq!(
             registry
-                .window_query(temp.path(), "Main", &json!({"op":"window_supported"}))
+                .window_query(temp.path(), Some("Main"), &json!({"op":"window_supported"}))
                 .unwrap(),
             false
         );
         assert!(
             registry
-                .window_query(temp.path(), "Main", &configure)
+                .window_query(temp.path(), Some("Main"), &configure)
                 .is_err()
         );
         registry.windows = Some(WindowState::default());
         registry.active = Some("Main".into());
         registry
-            .window_query(temp.path(), "Main", &configure)
+            .window_query(temp.path(), Some("Main"), &configure)
             .unwrap();
         for options in [
             json!({"maxSize":[300, 300]}),
@@ -981,7 +985,7 @@ return {
                 registry
                     .window_query(
                         temp.path(),
-                        "Main",
+                        Some("Main"),
                         &json!({"op":"window_configure","options":options})
                     )
                     .is_err()
@@ -998,7 +1002,7 @@ return {
         registry
             .window_query(
                 temp.path(),
-                "Main",
+                Some("Main"),
                 &json!({"op":"window_configure","options":{"minSize":false}}),
             )
             .unwrap();

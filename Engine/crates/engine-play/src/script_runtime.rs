@@ -1201,7 +1201,11 @@ impl GameplayHost for RuntimeHost {
                 .scenes
                 .lock()
                 .map_err(|_| "scene lock poisoned")?
-                .window_query(&self.snapshot_root, &self.scene_name, &query);
+                .window_query(
+                    &self.snapshot_root,
+                    (!self.global).then_some(self.scene_name.as_str()),
+                    &query,
+                );
         }
         if op == "scene_object" {
             let source = query

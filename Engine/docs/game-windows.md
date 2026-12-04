@@ -46,7 +46,7 @@ Each displayed scene runs its own scene and object scripts and receives input fr
 | `game.window.restore(window?)` | Requests that the OS unminimize the target window. |
 | `game.window.close(window?)` | Closes a secondary window or ends the game normally when targeting the main window. |
 
-Except for `isSupported`, these APIs require native game play. Omit the window ID to target the calling scene's window. Pass `0` from a secondary scene to control the main window. Keep returned IDs to control a secondary window from another scene. An ID expires when its window closes. A game can open up to eight secondary windows at a time.
+Except for `isSupported`, these APIs require native game play. Omit the window ID to target the calling scene's window. Global scripts default to the main window. A script in an undisplayed scene must pass an explicit ID. Pass `0` from a secondary scene to control the main window. Keep returned IDs to control a secondary window from another scene. An ID expires when its window closes. A game can open up to eight secondary windows at a time.
 
 Closing a secondary window unloads its scene if that scene was loaded automatically for the window. An explicitly loaded scene stays in memory and pauses while undisplayed. `game.scene.unload(scene)` releases the scene and also closes any secondary window displaying it.
 

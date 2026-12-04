@@ -34,6 +34,7 @@ fn bounded_extent([width, height]: [u64; 2]) -> [u32; 2] {
 }
 
 /// Fits a configurable game image inside its window, retaining the transport limit.
+#[cfg(feature = "native")]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(crate) fn aspect_view_extent(extent: [u32; 2], aspect: f64) -> [u32; 2] {
     if aspect.to_bits() == (16.0_f64 / 9.0).to_bits() {

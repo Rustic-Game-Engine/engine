@@ -153,11 +153,10 @@ impl WindowState {
         self.secondary.remove(&id)
     }
 
-    pub fn id_for_scene(&self, scene: &str) -> GameWindowId {
+    pub fn secondary_id(&self, scene: &str) -> Option<GameWindowId> {
         self.secondary
             .iter()
             .find_map(|(id, current)| (current == scene).then_some(*id))
-            .unwrap_or(PRIMARY_WINDOW)
     }
 
     #[cfg(feature = "native")]
