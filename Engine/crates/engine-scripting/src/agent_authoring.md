@@ -102,6 +102,12 @@ Write the gameplay source to the project, then call `script_attach` with its rel
 - `scene`: level orchestration and scene-specific rules; persisted in that scene's startup script references, created/destroyed with the scene. Takes `enabled` and `execution_order`; use `scene_save` to persist.
 - `object`: behavior tied to an object, e.g. player movement or a door; requires `entity_id`, and supports `enabled` and typed `properties`. Stored as an ordered script component list; use `scene_save` to persist. The runtime calls this `component` scope.
 
+PHP, HTML/CSS, and scripts under `ui/` require `scope:"scene"`. For example,
+call `script_attach` with `{"path":"ui/hud.html","scope":"scene"}` and use
+`scene_save`. Use `detach:true` with the original scope to remove a legacy
+global or object UI attachment. Attach each HTML and CSS file used by the
+scene's viewport overlay.
+
 Use `detach:true` to remove just the selected attachment. Read the Script API docs for lifecycle callbacks, typed public properties, supported languages and input names. Do not place generators in any gameplay scope. Script attachment and global settings changes do not currently participate in scene object undo; inspect the lists and detach/reattach to correct them. Object script components changed via object tools use ordinary scene undo.
 
 ## Play, observe, interact, iterate
@@ -196,7 +202,7 @@ hosting requires an HTTPS reverse proxy with /play WebSocket forwarding and
 matching Host/Origin. Each player gets temporary isolated game files; saves do
 not persist. PNG frames follow the browser aspect ratio with a 640-pixel maximum edge at up to 30 fps. Bandwidth varies by scene.
 Static WebAssembly mode needs no game server but only supports Lua 5.4,
-JavaScript and HTML/CSS; external languages and standalone PHP pages must not be
+JavaScript and HTML/CSS; external script adapters must not be
 silently omitted. Existing saved build settings retain static mode. Do not create
 a separate web/ project or attach export helpers as gameplay scripts. See the
 project builds guide for host requirements and troubleshooting. There is no

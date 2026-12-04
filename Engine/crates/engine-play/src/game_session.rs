@@ -5,7 +5,7 @@ use crate::script_runtime::RuntimeScripts;
 use crate::window_input::WindowInputEvent;
 use engine_world::SceneWorld;
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -106,6 +106,11 @@ impl GameSession {
     pub fn render_world<T>(&self, render: impl FnOnce(&SceneWorld) -> T) -> Result<T, String> {
         self.scripts.render_world(render)
     }
+    /// Enabled HTML/CSS assets linked to the active scene.
+    pub fn web_ui_paths(&self) -> &[PathBuf] {
+        self.scripts.web_ui_paths()
+    }
+
     #[cfg(target_os = "emscripten")]
     pub fn take_audio(&self) -> Vec<f32> {
         crate::audio_output::take_browser_audio()
@@ -127,6 +132,7 @@ mod tests {
     use crate::{PlayMode, SnapshotBuilder, SnapshotInput};
     use engine_scripting::{
         ScriptApiVersion, ScriptId, ScriptLanguage, ScriptManifest, ScriptManifestEntry,
+        ScriptReference,
     };
     use engine_world::{EntitySnapshot, SceneDocument, ScriptComponent};
 
@@ -306,12 +312,14 @@ rustic_run(['on_start'=>function(){global $rustic;$rustic->set_translation(1,2,3
             }
             let temp = tempfile::tempdir().unwrap();
             let script = ScriptId::new();
-            let entity = EntitySnapshot {
-                scripts: vec![ScriptComponent::new(script)],
-                ..EntitySnapshot::default()
-            };
+            let mut entity = EntitySnapshot::default();
             let id = entity.id;
             let mut scene = SceneDocument::new("Hosted language test");
+            if language.is_ui() {
+                scene.startup_scripts.push(ScriptReference::new(script));
+            } else {
+                entity.scripts.push(ScriptComponent::new(script));
+            }
             scene.entities.push(entity);
             let manifest = ScriptManifest {
                 format_version: 2,

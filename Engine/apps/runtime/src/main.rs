@@ -3,7 +3,7 @@ use engine_core::{
 };
 use engine_play::{
     AuthenticationToken, LocalEndpoint, PlayMode, RuntimeServerConfig, record_runtime_crash,
-    run_runtime_server_with_viewport_renderer,
+    run_runtime_server_with_scene_ui_renderer,
 };
 use glam::Mat4;
 
@@ -485,69 +485,73 @@ fn render_runtime(
     let fixed_seconds = config.fixed_delta.as_secs_f64();
     let mut resources = None;
     let mut scene_builder = renderer_wgpu::GameSceneBuilder::default();
-    run_runtime_server_with_viewport_renderer(config, move |world, tick, requested_extent| {
-        let [width, height] = if let Some(extent) = &native_extent {
-            *extent.lock().map_err(|_| "viewport extent lock poisoned")?
-        } else {
-            requested_extent
-        };
-        // The first render happens after IPC authentication. Keep asset/UI/GPU
-        // initialization here so its delays and failures use the readiness path.
-        if resources.is_none() {
-            let models = engine_assets::load_model_library(&snapshot_root)
+    run_runtime_server_with_scene_ui_renderer(
+        config,
+        move |world, tick, requested_extent, web_ui_paths| {
+            let [width, height] = if let Some(extent) = &native_extent {
+                *extent.lock().map_err(|_| "viewport extent lock poisoned")?
+            } else {
+                requested_extent
+            };
+            // The first render happens after IPC authentication. Keep asset/UI/GPU
+            // initialization here so its delays and failures use the readiness path.
+            if resources.is_none() {
+                let models = engine_assets::load_model_library(&snapshot_root)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .map(|(id, (_, model))| (id, model))
+                    .collect();
+                let game_ui = game_ui::GameUi::default();
+                let mut renderer = renderer_wgpu::SceneViewportRenderer::new(BackendRequest::Auto)
+                    .map_err(|e| e.to_string())?;
+                renderer.set_environment_root(snapshot_root.clone());
+                resources = Some((models, game_ui, renderer));
+            }
+            let (models, game_ui, renderer) = resources
+                .as_mut()
+                .ok_or("runtime renderer was not initialized")?;
+            world.submit_gpu_particle_feedback(renderer.gpu_particle_context(), &[]);
+            game_ui.update(&snapshot_root, web_ui_paths)?;
+            let aspect = f64::from(width) / f64::from(height);
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "bounded render dimensions yield a representable projection aspect"
+            )]
+            let scene = scene_builder.build(world, aspect as f32, models);
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "gameplay ticks stay within f64 precision for any realistic session"
+            )]
+            let elapsed_seconds = tick as f64 * fixed_seconds;
+            renderer
+                .set_effect_frame(world.effect_frame())
+                .map_err(|error| error.to_string())?;
+            let frame = renderer
+                .render_at_time(width, height, &scene, elapsed_seconds)
                 .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(|(id, (_, model))| (id, model))
-                .collect();
-            let game_ui = game_ui::GameUi::load(&snapshot_root)?;
-            let mut renderer = renderer_wgpu::SceneViewportRenderer::new(BackendRequest::Auto)
-                .map_err(|e| e.to_string())?;
-            renderer.set_environment_root(snapshot_root.clone());
-            resources = Some((models, game_ui, renderer));
-        }
-        let (models, game_ui, renderer) = resources
-            .as_mut()
-            .ok_or("runtime renderer was not initialized")?;
-        world.submit_gpu_particle_feedback(renderer.gpu_particle_context(), &[]);
-        let aspect = f64::from(width) / f64::from(height);
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "bounded render dimensions yield a representable projection aspect"
-        )]
-        let scene = scene_builder.build(world, aspect as f32, models);
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "gameplay ticks stay within f64 precision for any realistic session"
-        )]
-        let elapsed_seconds = tick as f64 * fixed_seconds;
-        renderer
-            .set_effect_frame(world.effect_frame())
-            .map_err(|error| error.to_string())?;
-        let frame = renderer
-            .render_at_time(width, height, &scene, elapsed_seconds)
-            .map_err(|e| e.to_string())?
-            .ok_or("empty game frame")?;
-        world.submit_gpu_particle_feedback(
-            renderer.gpu_particle_context(),
-            &renderer.take_gpu_particle_acknowledgements(),
-        );
-        let mut pixels = frame.rgba8;
-        game_ui.composite_rgba(width, height, &mut pixels)?;
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        let frame = engine_play::BgraFrame {
-            sequence: tick,
-            width,
-            height,
-            stride_bytes: width * 4,
-            pixels,
-        };
-        if let Some(latest) = &latest {
-            *latest.lock().map_err(|_| "frame lock poisoned")? = Some(frame.clone());
-        }
-        Ok(frame)
-    })
+                .ok_or("empty game frame")?;
+            world.submit_gpu_particle_feedback(
+                renderer.gpu_particle_context(),
+                &renderer.take_gpu_particle_acknowledgements(),
+            );
+            let mut pixels = frame.rgba8;
+            game_ui.composite_rgba(width, height, &mut pixels)?;
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            let frame = engine_play::BgraFrame {
+                sequence: tick,
+                width,
+                height,
+                stride_bytes: width * 4,
+                pixels,
+            };
+            if let Some(latest) = &latest {
+                *latest.lock().map_err(|_| "frame lock poisoned")? = Some(frame.clone());
+            }
+            Ok(frame)
+        },
+    )
     .map_err(|e| e.to_string())
 }
 

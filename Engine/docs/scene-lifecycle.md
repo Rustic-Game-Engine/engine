@@ -155,7 +155,8 @@ function on_start(): void {
 
 See the [language guides](/docs/guides/api-languages) for complete SDK setup.
 `Game.scene` also exposes these methods in each language. CSS alone has no
-callbacks; HTML runs the JavaScript API. PHP and HTML remain UI script types.
+callbacks; HTML runs the JavaScript API. Attach PHP, HTML/CSS, and scripts under
+`ui/` to the scene whose lifecycle they should follow.
 
 ## Automatic loading when switching
 
