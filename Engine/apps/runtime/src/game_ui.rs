@@ -207,7 +207,7 @@ mod tests {
         ui.update(root, &["ui/index.html".into(), "ui/hud.css".into()])
             .unwrap();
         assert!(ui.tree.is_some());
-        let mut pixel = [0; 4];
+        let mut pixel = [0, 0, 0, 255];
         ui.composite_rgba(1, 1, &mut pixel).unwrap();
         assert_eq!(pixel, [255, 0, 0, 255]);
         ui.update(root, &[]).unwrap();
