@@ -304,6 +304,7 @@ impl RuntimeScripts {
             valid_scene: false,
             name: String::new(),
             global_behaviors: Vec::new(),
+            web_ui_paths: Vec::new(),
         }
     }
 
@@ -440,6 +441,9 @@ impl RuntimeScripts {
     }
     pub fn render_world<T>(&self, render: impl FnOnce(&SceneWorld) -> T) -> Result<T, String> {
         self.active.render_world(render)
+    }
+    pub fn web_ui_paths(&self) -> &[PathBuf] {
+        &self.active.web_ui_paths
     }
     pub fn live_entity(&self, id: EntityId) -> Result<Option<LiveEntityProperties>, String> {
         self.active.live_entity(id)

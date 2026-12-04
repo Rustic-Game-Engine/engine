@@ -358,7 +358,7 @@ loopback. To bind a server interface pass `--website-address 0.0.0.0:8080`.
 Static hosting alone cannot run this mode. No player-side language installation
 is needed.
 
-Keyboard, mouse buttons and wheel, touch, native game UI (including PHP pages),
+Keyboard, mouse buttons and wheel, touch, scene-linked game UI,
 and game audio use the native simulation. Click, tap, or press a key on the
 canvas to enable sound. The host streams PNG-compressed frames at up to 30 fps
 with a 640-pixel maximum edge, along with stereo 48 kHz audio. Bandwidth varies with scene complexity; network latency
@@ -394,7 +394,7 @@ Both website modes forward mouse buttons and wheel scrolling to `Input.mouseButt
 
 Use a recent browser with WebAssembly exception handling and WebGL 2. The generated player reports missing/corrupted files, unsupported graphics and runtime initialization failures. Game files are verified before scripts execute. Browser file writes use the runtime's in-memory filesystem and disappear on reload. Native microphone capture and native audio-device selection are unavailable; ordinary game audio uses Web Audio.
 
-**Static script compatibility:** static web and Android exports currently support Lua 5.4, JavaScript and HTML/CSS behaviors. Scripts that need external desktop processes (including Luau, Python, C/C++, C#, Java and PHP) cause an explicit build error. Standalone PHP pages also cause an error. They are not silently omitted or converted. Use supported behaviors for these targets, or choose the hosted website mode for all scripting languages.
+**Static script compatibility:** static web and Android exports currently support Lua 5.4, JavaScript and HTML/CSS behaviors. Scripts that need external desktop processes (including Luau, Python, C/C++, C#, Java and PHP) cause an explicit build error. They are not silently omitted or converted. Use supported behaviors for these targets, or choose the hosted website mode for all scripting languages.
 
 Installed engine distributions bundle `browser-runtime/` beside the editor. Game authors do not need Emscripten to export when those resources are installed. Source developers must build that runtime once with the setup below.
 

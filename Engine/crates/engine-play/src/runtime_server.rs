@@ -82,10 +82,29 @@ pub fn run_runtime_server_with_renderer(
 ///
 /// # Panics
 /// Panics when the explicit `crash_after_ready` failure-injection flag is set.
-#[allow(clippy::needless_pass_by_value)]
 pub fn run_runtime_server_with_viewport_renderer(
     config: RuntimeServerConfig,
-    render: impl FnMut(&engine_world::SceneWorld, u64, [u32; 2]) -> Result<BgraFrame, String>,
+    mut render: impl FnMut(&engine_world::SceneWorld, u64, [u32; 2]) -> Result<BgraFrame, String>,
+) -> Result<(), RuntimeServerError> {
+    run_runtime_server_with_scene_ui_renderer(config, move |world, tick, extent, _| {
+        render(world, tick, extent)
+    })
+}
+
+/// Runs the viewport renderer with the active scene's enabled HTML/CSS paths.
+/// # Errors
+/// Returns snapshot, authentication, protocol, simulation, or synchronization errors.
+/// # Panics
+/// Panics when the explicit `crash_after_ready` failure-injection flag is set.
+#[allow(clippy::needless_pass_by_value)]
+pub fn run_runtime_server_with_scene_ui_renderer(
+    config: RuntimeServerConfig,
+    render: impl FnMut(
+        &engine_world::SceneWorld,
+        u64,
+        [u32; 2],
+        &[PathBuf],
+    ) -> Result<BgraFrame, String>,
 ) -> Result<(), RuntimeServerError> {
     let process = ProcessDescriptor {
         role: ProcessRole::Runtime,
@@ -121,7 +140,12 @@ pub fn run_runtime_server_with_viewport_renderer(
 )]
 fn run_authenticated_session(
     config: &RuntimeServerConfig,
-    mut render: impl FnMut(&engine_world::SceneWorld, u64, [u32; 2]) -> Result<BgraFrame, String>,
+    mut render: impl FnMut(
+        &engine_world::SceneWorld,
+        u64,
+        [u32; 2],
+        &[PathBuf],
+    ) -> Result<BgraFrame, String>,
     connection: &mut AuthenticatedConnection,
     process: &ProcessDescriptor,
     logger: Option<&AsyncLogger>,
@@ -145,12 +169,15 @@ fn run_authenticated_session(
     )?));
     let mut viewport_extent = [640, 360];
     // Finish renderer initialization before advancing simulation time.
-    let first_frame = scripts
-        .lock()
-        .map_err(|_| RuntimeServerError::SimulationPoisoned)?
-        .render_world(|world| render(world, 0, viewport_extent))
-        .map_err(RuntimeServerError::Scripts)?
-        .map_err(RuntimeServerError::Render)?;
+    let first_frame = {
+        let scripts = scripts
+            .lock()
+            .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
+        scripts
+            .render_world(|world| render(world, 0, viewport_extent, scripts.web_ui_paths()))
+            .map_err(RuntimeServerError::Scripts)?
+            .map_err(RuntimeServerError::Render)?
+    };
     let stopping = Arc::new(AtomicBool::new(false));
     let simulation_worker = start_simulation_worker(
         Arc::clone(&simulation),
@@ -344,17 +371,23 @@ fn run_authenticated_session(
                     &ProtocolMessage::RuntimeChanges(changes),
                 )?;
             } else {
-                connection.send(
-                    received.request_id,
-                    &ProtocolMessage::Frame(
-                        scripts
-                            .lock()
-                            .map_err(|_| RuntimeServerError::SimulationPoisoned)?
-                            .render_world(|world| render(world, ack.fixed_tick, viewport_extent))
-                            .map_err(RuntimeServerError::Scripts)?
-                            .map_err(RuntimeServerError::Render)?,
-                    ),
-                )?;
+                let frame = {
+                    let scripts = scripts
+                        .lock()
+                        .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
+                    scripts
+                        .render_world(|world| {
+                            render(
+                                world,
+                                ack.fixed_tick,
+                                viewport_extent,
+                                scripts.web_ui_paths(),
+                            )
+                        })
+                        .map_err(RuntimeServerError::Scripts)?
+                        .map_err(RuntimeServerError::Render)?
+                };
+                connection.send(received.request_id, &ProtocolMessage::Frame(frame))?;
             }
             if request != ControlRequest::QueryState {
                 emit_console(

@@ -57,7 +57,7 @@ pub fn tools() -> Vec<Value> {
         ),
         (
             "script_attach",
-            "Attach or detach a registered source script at global, scene or object scope. Scope belongs to each attachment, not the source. Global persists across scenes; scene follows scene lifetime; object is a component on entity_id. Set enabled/order for startup references or properties for an object attachment.",
+            "Attach or detach a registered source script at global, scene or object scope. PHP, HTML/CSS, and scripts in ui/ require scene scope. Global persists across scenes; scene follows scene lifetime; object is a component on entity_id. Set enabled/order for startup references or properties for an object attachment.",
             json!({"type":"object","required":["path","scope"],"properties":{"path":{"type":"string"},"scope":{"type":"string","enum":["global","scene","object"]},"entity_id":{"type":"string"},"enabled":{"type":"boolean"},"execution_order":{"type":"integer"},"properties":{"type":"object"},"detach":{"type":"boolean"}}}),
         ),
         (
