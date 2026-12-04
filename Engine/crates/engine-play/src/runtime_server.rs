@@ -84,15 +84,34 @@ pub fn run_runtime_server_with_renderer(
 ///
 /// # Panics
 /// Panics when the explicit `crash_after_ready` failure-injection flag is set.
-#[allow(clippy::needless_pass_by_value)]
 pub fn run_runtime_server_with_viewport_renderer(
     config: RuntimeServerConfig,
-    render: impl FnMut(&engine_world::SceneWorld, u64, [u32; 2]) -> Result<BgraFrame, String>,
+    mut render: impl FnMut(&engine_world::SceneWorld, u64, [u32; 2]) -> Result<BgraFrame, String>,
+) -> Result<(), RuntimeServerError> {
+    run_runtime_server_with_scene_ui_renderer(config, move |world, tick, extent, _| {
+        render(world, tick, extent)
+    })
+}
+
+/// Runs the viewport renderer with the active scene's enabled HTML/CSS paths.
+/// # Errors
+/// Returns snapshot, authentication, protocol, simulation, or synchronization errors.
+/// # Panics
+/// Panics when the explicit `crash_after_ready` failure-injection flag is set.
+#[allow(clippy::needless_pass_by_value)]
+pub fn run_runtime_server_with_scene_ui_renderer(
+    config: RuntimeServerConfig,
+    render: impl FnMut(
+        &engine_world::SceneWorld,
+        u64,
+        [u32; 2],
+        &[PathBuf],
+    ) -> Result<BgraFrame, String>,
 ) -> Result<(), RuntimeServerError> {
     let mut render = render;
     run_with_windows(
         &config,
-        move |world, tick, extent, _| render(world, tick, extent),
+        move |world, tick, extent, _, paths| render(world, tick, extent, paths),
         None,
     )
 }
@@ -103,18 +122,30 @@ pub fn run_runtime_server_with_viewport_renderer(
 /// Returns the same session errors as [`run_runtime_server_with_viewport_renderer`].
 pub fn run_native_runtime_server(
     config: &RuntimeServerConfig,
-    render: impl FnMut(&engine_world::SceneWorld, u64, [u32; 2], f64) -> Result<BgraFrame, String>,
+    render: impl FnMut(
+        &engine_world::SceneWorld,
+        u64,
+        [u32; 2],
+        f64,
+        &[PathBuf],
+    ) -> Result<BgraFrame, String>,
     windows: Arc<Mutex<WindowExchange>>,
 ) -> Result<(), RuntimeServerError> {
     run_with_windows(config, render, Some(windows))
 }
 
-type RenderFrame<'a> =
-    dyn FnMut(&engine_world::SceneWorld, u64, [u32; 2], f64) -> Result<BgraFrame, String> + 'a;
+type RenderFrame<'a> = dyn FnMut(&engine_world::SceneWorld, u64, [u32; 2], f64, &[PathBuf]) -> Result<BgraFrame, String>
+    + 'a;
 
 fn run_with_windows(
     config: &RuntimeServerConfig,
-    mut render: impl FnMut(&engine_world::SceneWorld, u64, [u32; 2], f64) -> Result<BgraFrame, String>,
+    mut render: impl FnMut(
+        &engine_world::SceneWorld,
+        u64,
+        [u32; 2],
+        f64,
+        &[PathBuf],
+    ) -> Result<BgraFrame, String>,
     windows: Option<Arc<Mutex<WindowExchange>>>,
 ) -> Result<(), RuntimeServerError> {
     let process = ProcessDescriptor {
@@ -490,9 +521,14 @@ impl DesktopFrames {
             );
             let aspect = view.aspect(extent);
             let result = if id == PRIMARY_WINDOW {
-                Some(scripts.render_world(|world| render(world, tick, extent, aspect))).transpose()
+                Some(scripts.render_world(|world| {
+                    render(world, tick, extent, aspect, scripts.web_ui_paths())
+                }))
+                .transpose()
             } else if self.extents.contains_key(&id) {
-                scripts.render_secondary(&view.scene, |world| render(world, tick, extent, aspect))
+                scripts.render_secondary(&view.scene, |world, paths| {
+                    render(world, tick, extent, aspect, paths)
+                })
             } else {
                 continue;
             };
@@ -530,7 +566,15 @@ fn render_session_frame(
         return desktop.render(&scripts, render, tick, viewport_extent);
     }
     scripts
-        .render_world(|world| render(world, tick, viewport_extent, 16.0 / 9.0))
+        .render_world(|world| {
+            render(
+                world,
+                tick,
+                viewport_extent,
+                16.0 / 9.0,
+                scripts.web_ui_paths(),
+            )
+        })
         .map_err(RuntimeServerError::Scripts)?
         .map_err(RuntimeServerError::Render)
 }

@@ -15,7 +15,7 @@ Expected result: an imported model appears as a scene object. A recognised exten
 
 ## Files and scripts
 
-The project separates assets, scenes, scripts, `ui/` Web assets, and configuration. **Programming → Object Component Script** creates and registers a script for the selected object; global and scene startup scopes also exist. Existing registered scripts can be attached through **Programming → Attach Existing Script** or Inspector. Right-click a script and choose **Open** to launch the external editor. Right-click (or two-finger click on a trackpad) offers **Set As → Global Startup Script**, **Scene Startup Script**, or **Object Component Script**. Select the target scene object first to enable Object Component Script. See [the scripting guides](/docs/scripting/lua) for each language's setup, including Luau registration and optional external runtimes.
+The project separates assets, scenes, scripts, `ui/` Web assets, and configuration. **Programming → Object Component Script** creates and registers a script for the selected object; global and scene startup scopes also exist. Existing registered scripts can be attached through **Programming → Attach Existing Script** or Inspector. Right-click a script and choose **Open** to launch the external editor. Right-click (or two-finger click on a trackpad) offers **Set As → Global Startup Script**, **Scene Startup Script**, or **Object Component Script**. Select the target scene object first to enable Object Component Script. PHP, HTML/CSS, and scripts under `ui/` offer **Scene Startup Script** exclusively. Open the scene that uses the UI before attaching the file. See [the scripting guides](/docs/scripting/lua) for each language's setup, including Luau registration and optional external runtimes.
 
 ## Rename, move, copy, cut and delete
 
@@ -48,7 +48,9 @@ Related: [Inspector](/docs/guides/editor/inspector), [Playtesting](/docs/guides/
 
 ## Scene objects
 
-Right-click an object (or two-finger click on a trackpad) for **Copy**, **Cut**, **Paste**, **Delete**, **Use World Space** and **Use Local Space**. Copy captures the object and its descendants; Paste gives them fresh entity IDs and preserves their internal parent links. Paste on an object makes the pasted root its child; right-click empty tree space for **Paste at Scene Root**. Cut moves the original tree only after a successful Paste. Delete removes the object and its descendants. Rename, Paste, Cut/Paste and Delete support **Edit → Undo/Redo** and are disabled during Play or read-only access.
+Expand the globe-icon **Workspace** group in **Scene Explorer** to see your scene objects, including lights and particle emitters. Select the sun-icon **Environment** row to edit the scene-wide lighting and time settings. **Sky** and **Fog** are under **Environment** by default. Use **+ Add → Clouds** to add clouds or **+ Add → Wind** to add scene wind.
+
+Right-click an object (or two-finger click on a trackpad) for **Copy**, **Cut**, **Paste**, **Delete**, **Use World Space** and **Use Local Space**. Copy captures the object and its descendants; Paste gives them fresh entity IDs and preserves their internal parent links. Paste on an object makes the pasted root its child; right-click empty tree space for **Paste into Workspace**. Cut moves the original tree only after a successful Paste. Delete removes the object and its descendants. Rename, Paste, Cut/Paste and Delete support **Edit → Undo/Redo** and are disabled during Play or read-only access.
 
 World/Local space changes the active gizmo's axes without modifying the stored transform. Copied scripts and other components keep their existing asset references; embedded entity IDs in arbitrary component data are not rewritten. There is no Delete-key shortcut. Creating a folder does not create a filesystem directory, and moving a scene object does not move its source asset.
 

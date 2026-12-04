@@ -3,7 +3,7 @@ use engine_core::{
 };
 use engine_play::{
     AuthenticationToken, LocalEndpoint, PlayMode, RuntimeServerConfig, record_runtime_crash,
-    run_native_runtime_server, run_runtime_server_with_viewport_renderer,
+    run_native_runtime_server, run_runtime_server_with_scene_ui_renderer,
 };
 use glam::Mat4;
 
@@ -243,66 +243,86 @@ fn render_runtime(
     let fixed_seconds = config.fixed_delta.as_secs_f64();
     let mut scene_builder = renderer_wgpu::GameSceneBuilder::default();
     let mut resources = None;
+    let mut game_uis = std::collections::BTreeMap::<Vec<PathBuf>, game_ui::GameUi>::new();
     #[allow(
         clippy::cast_possible_truncation,
         reason = "game aspects fit within the renderer's f32 range"
     )]
-    let mut render =
-        move |world: &engine_world::SceneWorld, tick, [width, height]: [u32; 2], aspect: f64| {
-            // The first render happens after IPC authentication. Keep asset/UI/GPU
-            // initialization here so its delays and failures use the readiness path.
-            if resources.is_none() {
-                let models = engine_assets::load_model_library(&snapshot_root)
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .map(|(id, (_, model))| (id, model))
-                    .collect();
-                let game_ui = game_ui::GameUi::load(&snapshot_root)?;
-                let mut renderer = renderer_wgpu::SceneViewportRenderer::new(BackendRequest::Auto)
-                    .map_err(|e| e.to_string())?;
-                renderer.set_environment_root(snapshot_root.clone());
-                resources = Some((models, game_ui, renderer));
-            }
-            let (models, game_ui, renderer) = resources
-                .as_mut()
-                .ok_or("runtime renderer was not initialized")?;
-            world.submit_gpu_particle_feedback(renderer.gpu_particle_context(), &[]);
-            let scene = scene_builder.build(world, aspect as f32, models);
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "gameplay ticks fit within f64 precision"
-            )]
-            let elapsed_seconds = tick as f64 * fixed_seconds;
-            renderer
-                .set_effect_frame(world.effect_frame())
-                .map_err(|error| error.to_string())?;
-            let frame = renderer
-                .render_at_time(width, height, &scene, elapsed_seconds)
+    let mut render = move |world: &engine_world::SceneWorld,
+                           tick,
+                           [width, height]: [u32; 2],
+                           aspect: f64,
+                           web_ui_paths: &[PathBuf]| {
+        // The first render happens after IPC authentication. Keep asset/UI/GPU
+        // initialization here so its delays and failures use the readiness path.
+        if resources.is_none() {
+            let models = engine_assets::load_model_library(&snapshot_root)
                 .map_err(|e| e.to_string())?
-                .ok_or("empty game frame")?;
-            world.submit_gpu_particle_feedback(
-                renderer.gpu_particle_context(),
-                &renderer.take_gpu_particle_acknowledgements(),
-            );
-            let mut pixels = frame.rgba8;
-            game_ui.composite_rgba(width, height, &mut pixels)?;
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
+                .into_iter()
+                .map(|(id, (_, model))| (id, model))
+                .collect();
+            let mut renderer = renderer_wgpu::SceneViewportRenderer::new(BackendRequest::Auto)
+                .map_err(|e| e.to_string())?;
+            renderer.set_environment_root(snapshot_root.clone());
+            resources = Some((models, renderer));
+        }
+        let (models, renderer) = resources
+            .as_mut()
+            .ok_or("runtime renderer was not initialized")?;
+        world.submit_gpu_particle_feedback(renderer.gpu_particle_context(), &[]);
+        let scene = scene_builder.build(world, aspect as f32, models);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "gameplay ticks fit within f64 precision"
+        )]
+        let elapsed_seconds = tick as f64 * fixed_seconds;
+        renderer
+            .set_effect_frame(world.effect_frame())
+            .map_err(|error| error.to_string())?;
+        let frame = renderer
+            .render_at_time(width, height, &scene, elapsed_seconds)
+            .map_err(|e| e.to_string())?
+            .ok_or("empty game frame")?;
+        world.submit_gpu_particle_feedback(
+            renderer.gpu_particle_context(),
+            &renderer.take_gpu_particle_acknowledgements(),
+        );
+        let mut pixels = frame.rgba8;
+        if !web_ui_paths.is_empty() {
+            // Reuse linked UI between frames even when several scenes render in turn.
+            if game_uis.len() >= 16 && !game_uis.contains_key(web_ui_paths) {
+                game_uis.clear();
             }
-            Ok(engine_play::BgraFrame {
-                sequence: tick,
-                width,
-                height,
-                stride_bytes: width * 4,
-                pixels,
-            })
-        };
+            let game_ui = game_uis.entry(web_ui_paths.to_vec()).or_default();
+            game_ui.update(&snapshot_root, web_ui_paths)?;
+            game_ui.composite_rgba(width, height, &mut pixels)?;
+        }
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        Ok(engine_play::BgraFrame {
+            sequence: tick,
+            width,
+            height,
+            stride_bytes: width * 4,
+            pixels,
+        })
+    };
     match windows {
         Some(windows) => run_native_runtime_server(&config, render, windows),
-        None => run_runtime_server_with_viewport_renderer(config, move |world, tick, extent| {
-            let [width, height] = extent;
-            render(world, tick, extent, f64::from(width) / f64::from(height))
-        }),
+        None => run_runtime_server_with_scene_ui_renderer(
+            config,
+            move |world, tick, extent, web_ui_paths| {
+                let [width, height] = extent;
+                render(
+                    world,
+                    tick,
+                    extent,
+                    f64::from(width) / f64::from(height),
+                    web_ui_paths,
+                )
+            },
+        ),
     }
     .map_err(|error| error.to_string())
 }

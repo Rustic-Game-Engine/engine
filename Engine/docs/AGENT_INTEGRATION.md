@@ -316,6 +316,12 @@ script ID and attaches it; no hand-authored registry IDs are needed.
 | Scene | `{"path":"scripts/forest.lua","scope":"scene"}` | Scene startup/lifecycle; saved in the active scene with `scene_save`. |
 | Object | `{"path":"scripts/player.lua","scope":"object","entity_id":"<object UUID>"}` | Behavior on that object, called component scope by the runtime; saved with `scene_save`. |
 
+PHP, HTML/CSS, and scripts under `ui/` require `scope:"scene"`. For example,
+call `script_attach` with `{"path":"ui/hud.html","scope":"scene"}` and use
+`scene_save`. Use `detach:true` with the original scope to remove a legacy
+global or object UI attachment. Attach each HTML and CSS file used by the
+scene's viewport overlay.
+
 Global/scene references accept `enabled` and `execution_order`. Object attachments
 accept `enabled` and typed `properties`, using the existing script component
 format. Add `detach:true` to remove that specific link. One source can have

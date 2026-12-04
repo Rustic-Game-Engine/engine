@@ -31,6 +31,7 @@ Rectangle2D or Circle2D above it. Gravity still acts along world Y.
 | `CanCollide = false` | The object passes through other objects; it still falls if unanchored. |
 | `CanTouch` | Enables collision subscriptions when both bodies allow touch, plus object clicks and taps. Does not change solid response. |
 | `Friction` | Finite coefficient from 0 to 10; default 0.5. Zero is frictionless. Set it in the Inspector or through `EditAttribute`. The contact coefficient is the geometric mean of both values. |
+| `WindDrag` | Aerodynamic coefficient from 0 to 10. Set **Wind drag** above zero on an unanchored primitive to let enabled scene wind move it. Set it through `EditAttribute("WindDrag", 1)` in scripts. |
 | `Size` | Local transform scale, multiplied by primitive dimensions for collision bounds. |
 
 These flags are read every fixed tick, after all `FixedUpdate` script callbacks.

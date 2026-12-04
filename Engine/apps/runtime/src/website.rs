@@ -298,7 +298,7 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
     let mut renderer =
         SceneViewportRenderer::new(BackendRequest::Auto).map_err(|e| e.to_string())?;
     renderer.set_environment_root(&root);
-    let ui = super::game_ui::GameUi::load(&root)?;
+    let mut ui = super::game_ui::GameUi::default();
     let mut previous = Instant::now();
     let mut scene_builder = renderer_wgpu::GameSceneBuilder::default();
     loop {
@@ -333,6 +333,7 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
             .render_at_time(width, height, &scene, game.elapsed_seconds())
             .map_err(|e| e.to_string())?
             .ok_or("Game renderer did not produce a frame")?;
+        ui.update(&root, game.web_ui_paths())?;
         ui.composite_rgba(width, height, &mut frame.rgba8)?;
         let audio = game.take_stream_audio();
         let mut pixels = Vec::new();

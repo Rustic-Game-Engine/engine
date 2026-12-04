@@ -43,7 +43,7 @@ pub use protocol::{
 pub use runtime_server::{
     RuntimeServerConfig, RuntimeServerError, record_runtime_crash, run_native_runtime_server,
     run_runtime_server, run_runtime_server_with_renderer,
-    run_runtime_server_with_viewport_renderer,
+    run_runtime_server_with_scene_ui_renderer, run_runtime_server_with_viewport_renderer,
 };
 pub use simulation::{
     ControlAck, ControlRequest, PlayMode, RuntimeSimulation, RuntimeState, SimulationError,

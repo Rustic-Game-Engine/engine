@@ -7,8 +7,8 @@ use engine_core::EntityId;
 use engine_editor::{AuthoringDocument, EditorCamera};
 use engine_play::{ControlRequest, PlayMode};
 use engine_project::VirtualDirectory;
-use engine_scripting::GameSettings;
-use engine_world::LocalTransform;
+use engine_scripting::{GameSettings, ScriptLanguage, ScriptScope, load_manifest};
+use engine_world::{LocalTransform, ScriptComponent};
 use glam::{Mat4, Vec3};
 use renderer_wgpu::{
     BackendRequest, SceneViewportRenderer, ViewportMesh, ViewportScene, ViewportVertex,
@@ -216,6 +216,7 @@ impl EditorApp {
                                         | "can_collide"
                                         | "double_sided"
                                         | "friction"
+                                        | "wind_drag"
                                         | "visibility_layers"
                                 ) {
                                     return Err(format!("unknown part attribute: {k}"));
@@ -276,11 +277,36 @@ impl EditorApp {
                                 after,
                             });
                         }
-                        "scripts" => edits.push(engine_world::SceneEdit::Scripts {
-                            entity: id,
-                            before: before.scripts.clone(),
-                            after: decode(value)?,
-                        }),
+                        "scripts" => {
+                            let after: Vec<ScriptComponent> = decode(value)?;
+                            let manifest =
+                                self.document.project().root().join("config/scripts.ron");
+                            if manifest.is_file() {
+                                let bytes = std::fs::read(manifest).map_err(|e| e.to_string())?;
+                                let entries = load_manifest(&bytes)
+                                    .map_err(|e| e.to_string())?
+                                    .manifest
+                                    .scripts;
+                                for script in &after {
+                                    if !before.scripts.contains(script)
+                                        && let Some(entry) = entries
+                                            .iter()
+                                            .find(|entry| entry.id == script.script_id)
+                                    {
+                                        super::check_script_scope(
+                                            entry.language,
+                                            ScriptScope::Component,
+                                            &entry.relative_path,
+                                        )?;
+                                    }
+                                }
+                            }
+                            edits.push(engine_world::SceneEdit::Scripts {
+                                entity: id,
+                                before: before.scripts.clone(),
+                                after,
+                            });
+                        }
                         _ => return Err(format!("unsupported object property: {key}")),
                     }
                 }
@@ -534,8 +560,16 @@ impl EditorApp {
         agent_path(&root, Path::new("config/scripts.ron"), true)?;
         agent_path(&root, Path::new(engine_scripting::GAME_SETTINGS_FILE), true)?;
         let scope = required(args, "scope")?;
-        if !matches!(scope, "global" | "scene" | "object") {
-            return Err("scope must be global, scene or object".into());
+        let script_scope = match scope {
+            "global" => ScriptScope::Global,
+            "scene" => ScriptScope::Scene,
+            "object" => ScriptScope::Component,
+            _ => return Err("scope must be global, scene or object".into()),
+        };
+        let detach = args["detach"].as_bool().unwrap_or(false);
+        if !detach {
+            let language = ScriptLanguage::from_path(path).ok_or("Unsupported script type")?;
+            super::check_script_scope(language, script_scope, path)?;
         }
         let object = if scope == "object" {
             Some(
@@ -563,7 +597,6 @@ impl EditorApp {
             .transpose()?
             .unwrap_or_default();
         let id = engine_scripting::register_script_asset(&root, path).map_err(|e| e.to_string())?;
-        let detach = args["detach"].as_bool().unwrap_or(false);
         let reference = engine_scripting::ScriptReference {
             asset_id: id,
             enabled,
@@ -868,6 +901,48 @@ mod tests {
 mod authoring_flow_tests {
     use super::*;
     use engine_project::Project;
+    #[test]
+    fn agent_ui_script_attachments_require_a_scene() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("game");
+        let project = Project::create(&root, "UI", engine_project::ProjectTemplate::Blank).unwrap();
+        let context = egui::Context::default();
+        let mut app = EditorApp::new(project, &context).unwrap();
+        let object = app
+            .agent_tool(
+                "object_create",
+                &json!({"name":"Player","kind":"empty"}),
+                &context,
+            )
+            .unwrap();
+        let entity_id = &object["entity_id"];
+
+        std::fs::create_dir_all(root.join("ui")).unwrap();
+        for path in ["ui/hud.html", "ui/hud.php", "ui/hud.js"] {
+            std::fs::write(root.join(path), "").unwrap();
+            for scope in ["global", "object"] {
+                let error = app
+                    .agent_script(&json!({"path":path,"scope":scope,"entity_id":entity_id}))
+                    .unwrap_err();
+                assert!(error.contains("UI scripts must be attached to a scene"));
+            }
+            let attachment = app
+                .agent_script(&json!({"path":path,"scope":"scene"}))
+                .unwrap();
+            let script = ScriptComponent::new(decode(&attachment["script_id"]).unwrap());
+            let error = app
+                .agent_tool(
+                    "object_update",
+                    &json!({"entity_id":entity_id,"properties":{"scripts":[script]}}),
+                    &context,
+                )
+                .unwrap_err();
+            assert!(error.contains("UI scripts must be attached to a scene"));
+        }
+        assert_eq!(app.document.scene_startup_scripts().len(), 3);
+        assert!(app.game_settings.global_scripts.is_empty());
+    }
+
     #[test]
     #[allow(
         clippy::too_many_lines,

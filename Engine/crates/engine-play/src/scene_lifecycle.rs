@@ -455,6 +455,7 @@ impl RuntimeScripts {
             valid_scene: false,
             name: String::new(),
             global_behaviors: Vec::new(),
+            web_ui_paths: Vec::new(),
         }
     }
 
@@ -655,6 +656,9 @@ impl RuntimeScripts {
     pub fn render_world<T>(&self, render: impl FnOnce(&SceneWorld) -> T) -> Result<T, String> {
         self.active.render_world(render)
     }
+    pub fn web_ui_paths(&self) -> &[PathBuf] {
+        &self.active.web_ui_paths
+    }
     pub fn live_entity(&self, id: EntityId) -> Result<Option<LiveEntityProperties>, String> {
         self.active.live_entity(id)
     }
@@ -754,11 +758,11 @@ impl RuntimeScripts {
     pub fn render_secondary<T>(
         &self,
         scene: &str,
-        render: impl FnOnce(&SceneWorld) -> T,
+        render: impl FnOnce(&SceneWorld, &[PathBuf]) -> T,
     ) -> Result<Option<T>, String> {
         self.inactive
             .get(scene)
-            .map(|runtime| runtime.render_world(render))
+            .map(|runtime| runtime.render_world(|world| render(world, &runtime.web_ui_paths)))
             .transpose()
     }
 
@@ -831,11 +835,12 @@ mod tests {
         };
         use serde_json::json;
         let temp = tempfile::tempdir().unwrap();
-        for directory in ["scene", "config", "scripts"] {
+        for directory in ["scene", "config", "scripts", "ui"] {
             std::fs::create_dir(temp.path().join(directory)).unwrap();
         }
         let main_script = ScriptId::new();
         let panel_script = ScriptId::new();
+        let panel_ui = ScriptId::new();
         let manifest = ScriptManifest {
             format_version: engine_scripting::CURRENT_SCRIPT_MANIFEST_VERSION,
             scripts: [(main_script, "main"), (panel_script, "panel")]
@@ -847,6 +852,13 @@ mod tests {
                     api_version: ScriptApiVersion::CURRENT,
                     public_properties: Vec::new(),
                 })
+                .chain(std::iter::once(ScriptManifestEntry {
+                    id: panel_ui,
+                    language: ScriptLanguage::Web,
+                    relative_path: "ui/panel.html".into(),
+                    api_version: ScriptApiVersion::CURRENT,
+                    public_properties: Vec::new(),
+                }))
                 .collect(),
         };
         std::fs::write(
@@ -885,7 +897,13 @@ return {
 "#,
         )
         .unwrap();
+        std::fs::write(
+            temp.path().join("ui/panel.html"),
+            "<!doctype html><html><body><p>Panel UI</p></body></html>",
+        )
+        .unwrap();
         let mut panel = SceneDocument::new("Panel");
+        panel.startup_scripts.push(ScriptReference::new(panel_ui));
         panel
             .startup_scripts
             .push(ScriptReference::new(panel_script));
@@ -914,6 +932,16 @@ return {
                 registry
                     .query(temp.path(), &json!({"op":"scene_switch","scene":"Panel"}))
                     .is_err()
+            );
+        }
+        #[cfg(feature = "native")]
+        {
+            assert!(runtime.web_ui_paths().is_empty());
+            assert_eq!(
+                runtime
+                    .render_secondary("Panel", |_, paths| paths.to_vec())
+                    .unwrap(),
+                Some(vec![PathBuf::from("ui/panel.html")]),
             );
         }
         runtime.frame_update(0.016);

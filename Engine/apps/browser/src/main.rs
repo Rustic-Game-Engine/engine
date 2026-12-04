@@ -28,7 +28,7 @@ fn initialize() -> Result<(), String> {
     session.render_world(|world| {
         world.submit_gpu_particle_feedback(renderer.gpu_particle_context(), &[]);
     })?;
-    let ui = game_ui::GameUi::load(root)?;
+    let ui = game_ui::GameUi::default();
     GAME.with(|slot| {
         *slot.borrow_mut() = Some(BrowserGame {
             session,
@@ -108,6 +108,8 @@ pub extern "C" fn rustic_tick(width: u32, height: u32, seconds: f64) {
             world.submit_gpu_particle_feedback(context, &acknowledgements);
         })?;
         let (width, height) = (frame.width, frame.height);
+        game.ui
+            .update(Path::new("/game"), game.session.web_ui_paths())?;
         game.ui.composite_rgba(width, height, &mut frame.rgba8)?;
         std::fs::write("/frame.rgba", frame.rgba8).map_err(|e| e.to_string())?;
         std::fs::write(

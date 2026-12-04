@@ -6,7 +6,8 @@ use std::path::PathBuf;
 /// Where an engine-owned script instance participates in the lifecycle.
 ///
 /// Scope is attachment data, not a property of the source asset: the same script
-/// asset can safely be used by a scene and by one or more objects.
+/// gameplay asset can be used by a scene and by one or more objects. UI scripts
+/// support only scene attachments.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptScope {
@@ -130,6 +131,14 @@ pub enum ScriptLanguage {
 }
 
 impl ScriptLanguage {
+    pub const fn is_ui(self) -> bool {
+        matches!(self, Self::Php | Self::Web)
+    }
+
+    pub fn supports_scope(self, scope: ScriptScope, path: &std::path::Path) -> bool {
+        matches!(scope, ScriptScope::Scene) || !(self.is_ui() || path.starts_with("ui"))
+    }
+
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Lua54 => "Lua 5.4",
@@ -176,7 +185,7 @@ impl ScriptLanguage {
         if !self.accepts_path(path) {
             return false;
         }
-        if matches!(self, Self::Php | Self::Web) {
+        if self.is_ui() {
             return path
                 .components()
                 .next()

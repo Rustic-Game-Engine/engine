@@ -36,6 +36,9 @@ pub struct SceneEnvironment {
     pub sky_procedural: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub clouds_enabled: bool,
+    /// Retains the Clouds entry in the editor while the cloud layer is disabled.
+    #[serde(skip_serializing_if = "is_false")]
+    pub clouds_added: bool,
     #[serde(skip_serializing_if = "is_default_coverage")]
     pub cloud_coverage: f32,
     #[serde(skip_serializing_if = "is_default_density")]
@@ -48,6 +51,8 @@ pub struct SceneEnvironment {
     pub cloud_scale: f32,
     #[serde(skip_serializing_if = "SceneTimeSettings::is_default")]
     pub time: SceneTimeSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind: Option<SceneWind>,
 }
 
 const CLOUD_COVERAGE: f32 = 0.55;
@@ -78,6 +83,81 @@ fn is_default_thickness(value: &f32) -> bool {
 
 fn is_default_scale(value: &f32) -> bool {
     value.to_bits() == CLOUD_SCALE.to_bits()
+}
+
+/// Horizontal wind in world units per second. Bearings describe the direction of travel.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneWind {
+    pub enabled: bool,
+    pub strength: [f32; 2],
+    pub direction: [f32; 2],
+}
+
+const WIND_PERIOD: f64 = 24.0;
+
+impl Default for SceneWind {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            strength: [6.0; 2],
+            direction: [0.0; 2],
+        }
+    }
+}
+
+impl SceneWind {
+    fn is_valid(self) -> bool {
+        self.strength
+            .into_iter()
+            .all(|v| (0.0..=100.0).contains(&v))
+            && self.strength[0] <= self.strength[1]
+            && self
+                .direction
+                .into_iter()
+                .all(|v| (0.0..=360.0).contains(&v))
+    }
+
+    /// Sample wind in world space. Zero degrees travels toward -Z, and 90 degrees toward +X.
+    pub fn velocity_at(self, seconds: f64) -> glam::Vec3 {
+        let horizontal = self.horizontal_velocity(seconds);
+        glam::DVec3::new(horizontal.x, 0.0, horizontal.y).as_vec3()
+    }
+
+    fn horizontal_velocity(self, seconds: f64) -> glam::DVec2 {
+        if !self.enabled || !seconds.is_finite() {
+            return glam::DVec2::ZERO;
+        }
+        let phase = seconds.rem_euclid(WIND_PERIOD) * std::f64::consts::TAU / WIND_PERIOD;
+        let [start, end] = self.strength.map(f64::from);
+        let gust = 0.5 + 0.35 * phase.sin() + 0.15 * (3.0 * phase + 1.1).sin();
+        let speed = start + (end - start) * gust;
+        let [start, end] = self.direction.map(f64::from);
+        let span = if end < start {
+            end + 360.0 - start
+        } else {
+            end - start
+        };
+        let sway = 0.5 + 0.5 * (2.0 * phase + 0.7).sin();
+        let (sin, cos) = (start + span * sway).to_radians().sin_cos();
+        glam::DVec2::new(sin, -cos) * speed
+    }
+
+    /// Horizontal displacement of a parcel of air over elapsed simulation time.
+    pub fn displacement_at(self, seconds: f64) -> glam::DVec2 {
+        if !self.enabled || !seconds.is_finite() || seconds <= 0.0 {
+            return glam::DVec2::ZERO;
+        }
+        let integrate = |duration| {
+            let stride = duration / 32.0;
+            (0..32)
+                .map(|step| self.horizontal_velocity((f64::from(step) + 0.5) * stride))
+                .sum::<glam::DVec2>()
+                * stride
+        };
+        let cycles = (seconds / WIND_PERIOD).floor();
+        integrate(WIND_PERIOD) * cycles + integrate(seconds.rem_euclid(WIND_PERIOD))
+    }
 }
 
 /// A looping 24-hour sky clock. Panorama paths are relative to the project root.
@@ -161,12 +241,14 @@ impl Default for SceneEnvironment {
             sky_hidden: false,
             sky_procedural: false,
             clouds_enabled: false,
+            clouds_added: false,
             cloud_coverage: CLOUD_COVERAGE,
             cloud_density: CLOUD_DENSITY,
             cloud_altitude: CLOUD_ALTITUDE,
             cloud_thickness: CLOUD_THICKNESS,
             cloud_scale: CLOUD_SCALE,
             time: SceneTimeSettings::default(),
+            wind: None,
         }
     }
 }
@@ -176,6 +258,17 @@ impl SceneEnvironment {
         self == &Self::default()
     }
 
+    /// Whether the scene has a Clouds entry, including cloud settings saved by older editors.
+    pub fn has_clouds(&self) -> bool {
+        self.clouds_added
+            || self.clouds_enabled
+            || !is_default_coverage(&self.cloud_coverage)
+            || !is_default_density(&self.cloud_density)
+            || !is_default_altitude(&self.cloud_altitude)
+            || !is_default_thickness(&self.cloud_thickness)
+            || !is_default_scale(&self.cloud_scale)
+    }
+
     /// The editor and runtime APIs expose every setting, even when the scene file omits defaults.
     ///
     /// # Errors
@@ -183,6 +276,9 @@ impl SceneEnvironment {
     /// Returns an error if the settings cannot be serialized to a JSON value.
     pub fn settings_json(&self) -> serde_json::Result<serde_json::Value> {
         let mut settings = serde_json::to_value(self)?;
+        if let Some(settings) = settings.as_object_mut() {
+            settings.remove("clouds_added");
+        }
         settings["sky_hidden"] = self.sky_hidden.into();
         settings["sky_procedural"] = self.sky_procedural.into();
         settings["clouds_enabled"] = self.clouds_enabled.into();
@@ -192,6 +288,7 @@ impl SceneEnvironment {
         settings["cloud_thickness"] = self.cloud_thickness.into();
         settings["cloud_scale"] = self.cloud_scale.into();
         settings["time"] = serde_json::to_value(&self.time)?;
+        settings["wind"] = serde_json::to_value(self.wind)?;
         Ok(settings)
     }
 
@@ -206,14 +303,20 @@ impl SceneEnvironment {
             .ok_or("environment settings must be an object")?;
         let mut value = self.settings_json().map_err(|e| e.to_string())?;
         for (name, setting) in fields {
-            if name == "time" {
-                let time = setting
+            if name == "wind" && setting.is_null() {
+                value["wind"] = serde_json::Value::Null;
+            } else if matches!(name.as_str(), "time" | "wind") {
+                let patch = setting
                     .as_object()
-                    .ok_or("time settings must be an object")?;
-                for (name, setting) in time {
-                    let slot = value["time"]
-                        .get_mut(name)
-                        .ok_or_else(|| format!("unknown time setting `{name}`"))?;
+                    .ok_or_else(|| format!("{name} settings must be an object"))?;
+                if name == "wind" && value[name].is_null() {
+                    value[name] = serde_json::to_value(SceneWind::default())
+                        .map_err(|error| error.to_string())?;
+                }
+                for (field, setting) in patch {
+                    let slot = value[name]
+                        .get_mut(field)
+                        .ok_or_else(|| format!("unknown {name} setting `{field}`"))?;
                     *slot = setting.clone();
                 }
             } else {
@@ -223,8 +326,10 @@ impl SceneEnvironment {
                 *slot = setting.clone();
             }
         }
-        let environment: Self = serde_json::from_value(value)
+        let mut environment: Self = serde_json::from_value(value)
             .map_err(|e| format!("invalid environment settings: {e}"))?;
+        environment.clouds_added =
+            self.clouds_added || (self.has_clouds() && !environment.has_clouds());
         if !environment.is_valid() {
             return Err("invalid environment settings".into());
         }
@@ -266,6 +371,7 @@ impl SceneEnvironment {
             && glam::Vec3::from_array(self.sun_direction).length_squared() > 0.000_001
             && valid_sky_path(&self.sky_image)
             && self.time.is_valid()
+            && self.wind.is_none_or(SceneWind::is_valid)
     }
 
     /// Sky images currently used by the scene, in night, sunrise, day, sunset order.
@@ -287,6 +393,68 @@ impl SceneEnvironment {
 mod tests {
     use super::*;
     use crate::{SceneDocument, SceneEdit, SceneWorld, UndoStack, WorldCommand, load_scene};
+
+    #[test]
+    fn wind_ranges_wrap_north_and_partial_patches_preserve_endpoints() {
+        let env = SceneEnvironment::default()
+            .patched_settings(
+                &serde_json::json!({"wind": {"strength": [4, 12], "direction": [350, 10]}}),
+            )
+            .unwrap();
+        let wind = env.wind.unwrap();
+        for second in 0..120 {
+            let velocity = wind.velocity_at(f64::from(second) / 2.0);
+            assert!((3.99..=12.01).contains(&velocity.length()));
+            assert!(velocity.z < 0.0);
+            assert!(velocity.x.abs() <= velocity.length() * 0.174);
+        }
+        let fixed = env
+            .patched_settings(&serde_json::json!({"wind": {"direction": [90, 90]}}))
+            .unwrap()
+            .wind
+            .unwrap();
+        assert_eq!(
+            fixed.strength.map(f32::to_bits),
+            [4.0_f32, 12.0].map(f32::to_bits)
+        );
+        assert!(fixed.displacement_at(24.0).x > 180.0);
+        assert!(
+            env.patched_settings(&serde_json::json!({"wind": {"strength": [20, 10]}}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn optional_cloud_entry_survives_saving_and_api_updates() {
+        assert!(!SceneEnvironment::default().has_clouds());
+        let legacy = SceneEnvironment {
+            clouds_enabled: true,
+            ..SceneEnvironment::default()
+        };
+        assert!(legacy.has_clouds());
+        let disabled = legacy
+            .patched_settings(&serde_json::json!({"clouds_enabled": false}))
+            .unwrap();
+        assert!(!disabled.clouds_enabled);
+        assert!(disabled.has_clouds());
+
+        let stored = ron::to_string(&disabled).unwrap();
+        let loaded: SceneEnvironment = ron::from_str(&stored).unwrap();
+        assert_eq!(loaded, disabled);
+        assert!(
+            loaded
+                .settings_json()
+                .unwrap()
+                .get("clouds_added")
+                .is_none()
+        );
+        assert!(
+            loaded
+                .patched_settings(&serde_json::json!({"ambient_intensity": 0.5}))
+                .unwrap()
+                .has_clouds()
+        );
+    }
 
     #[test]
     fn environment_survives_save_load_world_capture_and_undo() {
