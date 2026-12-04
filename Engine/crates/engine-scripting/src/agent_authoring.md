@@ -194,13 +194,19 @@ external language toolchains. Players need only a browser. Run start-website.cmd
 (Windows) or sh start-website.sh (Unix), then open http://127.0.0.1:8080. Remote
 hosting requires an HTTPS reverse proxy with /play WebSocket forwarding and
 matching Host/Origin. Each player gets temporary isolated game files; saves do
-not persist. PNG frames are streamed at 640 × 360/up to 30 fps; bandwidth varies by scene.
+not persist. PNG frames follow the browser aspect ratio with a 640-pixel maximum edge at up to 30 fps. Bandwidth varies by scene.
 Static WebAssembly mode needs no game server but only supports Lua 5.4,
 JavaScript and HTML/CSS; external languages and standalone PHP pages must not be
 silently omitted. Existing saved build settings retain static mode. Do not create
 a separate web/ project or attach export helpers as gameplay scripts. See the
 project builds guide for host requirements and troubleshooting. There is no
 agent export tool; use the editor's build dialog.
+Both website modes deliver `Input.mouseButton` and `Input.mouseWheel` in
+`Update`. Test them over the displayed game image. Use `Input.onClick` for
+primary mouse or touch picking on CanTouch-enabled primitives. Re-export
+existing website builds to include updated browser input handling. Test wide
+and portrait framing in the browser. Android uses the same adaptive view as the
+static site. Packaged desktop games follow their resizable game window.
 
 ## Physics authoring
 

@@ -19,6 +19,10 @@ folder together. The game starts automatically when you open the served website.
    exception handling support. The game loads automatically. Click, tap, or press
    a key in the game to enable sound; browsers require interaction before audio.
 
+Play using the keyboard, mouse buttons, wheel, or touch controls the game
+provides. Click or scroll over the displayed game image. The camera follows the
+browser game area's aspect ratio when you resize the window.
+
 Keep the terminal running while playing. Press Ctrl+C in the terminal to stop
 the server. If port 8080 is busy, use another port such as 8081 in both the command
 and browser address.

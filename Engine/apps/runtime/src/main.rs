@@ -283,8 +283,12 @@ impl ApplicationHandler for RuntimeWindowApp {
         }
         let attributes = Window::default_attributes()
             .with_title(&self.title)
-            .with_inner_size(LogicalSize::new(self.initial_size[0], self.initial_size[1]))
-            .with_min_inner_size(LogicalSize::new(640.0, 360.0));
+            .with_inner_size(LogicalSize::new(self.initial_size[0], self.initial_size[1]));
+        let attributes = if self.standalone.is_some() {
+            attributes
+        } else {
+            attributes.with_min_inner_size(LogicalSize::new(640.0, 360.0))
+        };
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {

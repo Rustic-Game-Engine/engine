@@ -2,8 +2,21 @@
 use crate::PlaySnapshot;
 use crate::pointer_input::PointerEvent;
 use crate::script_runtime::RuntimeScripts;
+use crate::window_input::WindowInputEvent;
 use engine_world::SceneWorld;
+use serde::Deserialize;
 use std::path::Path;
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GameInput {
+    pub keys: Vec<String>,
+    pub pointers: Vec<PointerEvent>,
+    pub reset: bool,
+    /// Requested browser viewport in CSS pixels for streamed game frames.
+    pub viewport: Option<[u32; 2]>,
+    pub mouse: Vec<WindowInputEvent>,
+}
 
 pub struct GameSession {
     scripts: RuntimeScripts,
@@ -50,37 +63,30 @@ impl GameSession {
     /// Advance bounded real time using the configured gameplay language adapters.
     /// # Errors
     /// Rejects non-finite or negative frame intervals.
-    pub fn step(
-        &mut self,
-        seconds: f64,
-        keys: Vec<String>,
-        pointers: Vec<PointerEvent>,
-        reset: bool,
-    ) -> Result<(), String> {
+    pub fn step(&mut self, seconds: f64, input: GameInput) -> Result<(), String> {
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("Invalid frame interval".into());
         }
         if let Some(audio) = self.stream_audio.clone() {
             crate::audio_output::with_stream_audio(&audio, || {
-                self.step_inner(seconds, keys, pointers, reset);
+                self.step_inner(seconds, input);
             });
         } else {
-            self.step_inner(seconds, keys, pointers, reset);
+            self.step_inner(seconds, input);
         }
         Ok(())
     }
-    fn step_inner(
-        &mut self,
-        seconds: f64,
-        keys: Vec<String>,
-        pointers: Vec<PointerEvent>,
-        reset: bool,
-    ) {
-        self.scripts.set_input_keys(keys);
-        if reset {
+    fn step_inner(&mut self, seconds: f64, input: GameInput) {
+        self.scripts.set_input_keys(input.keys);
+        if input.reset {
+            self.scripts.window_input(WindowInputEvent::FocusLost);
             self.scripts.reset_pointer_input();
         }
-        self.scripts.pointer_input(pointers);
+        for event in input.mouse {
+            self.scripts.window_input(event);
+        }
+        self.scripts.pointer_input(input.pointers);
+        self.scripts.begin_window_input_frame();
         let seconds = seconds.min(0.25);
         self.elapsed_seconds += seconds;
         self.accumulator += seconds;
@@ -190,7 +196,7 @@ rustic_run(['on_start'=>function(){global $rustic;$rustic->set_translation(1,2,3
                 )
                 .unwrap();
             let mut session = GameSession::load_streamed(snapshot.root()).unwrap();
-            session.step(1.0 / 60.0, vec![], vec![], false).unwrap();
+            session.step(1.0 / 60.0, GameInput::default()).unwrap();
             let position = session
                 .render_world(|world| world.local_transform(id).unwrap().translation)
                 .unwrap();
