@@ -1280,29 +1280,30 @@ fn edit_environment(document: &mut AuthoringDocument, args: &Value) -> Result<Va
     if object.len() != 1 || !object.contains_key("settings") {
         return Err("provide only settings".into());
     }
-    let settings = args["settings"]
-        .as_object()
-        .ok_or("settings must be an object")?;
-    let before = document.world().environment().clone();
-    let mut merged = before.settings_json().map_err(|e| e.to_string())?;
-    for (key, value) in settings {
-        if merged.get(key).is_none() {
-            return Err(format!("unknown environment field: {key}"));
+    let settings = &args["settings"];
+    let before = document.world().environment();
+    let mut after = before.patched_settings(settings)?;
+    let root = document.project().root();
+    for (value, panorama) in [
+        (&settings["sky_image"], &mut after.sky_image),
+        (
+            &settings["time"]["night_image"],
+            &mut after.time.night_image,
+        ),
+        (
+            &settings["time"]["sunrise_image"],
+            &mut after.time.sunrise_image,
+        ),
+        (
+            &settings["time"]["sunset_image"],
+            &mut after.time.sunset_image,
+        ),
+    ] {
+        if !value.is_null() && !panorama.is_empty() {
+            let source = agent_path(root, Path::new(panorama), false)?;
+            super::textures::validate_sky_panorama(&source)?;
+            *panorama = super::textures::import_texture(root, &source)?;
         }
-        merged[key] = value.clone();
-    }
-    let mut after: engine_world::SceneEnvironment = decode(&merged)?;
-    if !after.is_valid() {
-        return Err("invalid environment settings".into());
-    }
-    if settings.contains_key("sky_image") && !after.sky_image.is_empty() {
-        let root = document.project().root();
-        let source = agent_path(root, Path::new(&after.sky_image), false)?;
-        let (width, height) = image::image_dimensions(&source).map_err(|e| e.to_string())?;
-        if width != height.saturating_mul(2) {
-            return Err("sky image must be a 2:1 equirectangular panorama".into());
-        }
-        after.sky_image = super::textures::import_texture(root, &source)?;
     }
     let environment = after.settings_json().map_err(|e| e.to_string())?;
     document.set_environment(after).map_err(|e| e.to_string())?;
@@ -1454,13 +1455,16 @@ mod texture_flow_tests {
                 "environment_update",
                 &json!({"settings":{
                     "enabled":true,"sky_image":"assets/sky.hdr","exposure":1,
-                    "clouds_enabled":true,"cloud_coverage":0.75
+                    "clouds_enabled":true,"cloud_coverage":0.75,
+                    "time":{"enabled":true,"start_hour":18,"night_image":"assets/sky.hdr"}
                 }}),
                 &context,
             )
             .unwrap();
         assert_eq!(sky["environment"]["clouds_enabled"], true);
         assert_eq!(sky["environment"]["cloud_coverage"], 0.75);
+        assert_eq!(sky["environment"]["time"]["enabled"], true);
+        assert_eq!(sky["environment"]["time"]["night_image"], "assets/sky.hdr");
         assert_eq!(
             app.document.world().environment().sky_image,
             "assets/sky.hdr"
@@ -1478,7 +1482,7 @@ mod texture_flow_tests {
         assert!(
             app.agent_tool(
                 "environment_update",
-                &json!({"settings":{"sky_image":"assets/normal.png"}}),
+                &json!({"settings":{"time":{"sunrise_image":"assets/normal.png"}}}),
                 &context
             )
             .is_err()

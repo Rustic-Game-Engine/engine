@@ -8,6 +8,7 @@ use std::path::Path;
 pub struct GameSession {
     scripts: RuntimeScripts,
     accumulator: f64,
+    elapsed_seconds: f64,
     stream_audio: Option<crate::audio_output::StreamAudio>,
 }
 impl GameSession {
@@ -20,6 +21,7 @@ impl GameSession {
         Ok(Self {
             scripts: RuntimeScripts::load(root, &source)?,
             accumulator: 0.0,
+            elapsed_seconds: 0.0,
             stream_audio: None,
         })
     }
@@ -80,6 +82,7 @@ impl GameSession {
         }
         self.scripts.pointer_input(pointers);
         let seconds = seconds.min(0.25);
+        self.elapsed_seconds += seconds;
         self.accumulator += seconds;
         while self.accumulator >= 1.0 / 60.0 {
             self.scripts.fixed_update(1.0 / 60.0);
@@ -87,6 +90,11 @@ impl GameSession {
         }
         self.scripts.frame_update(seconds);
     }
+    /// Bounded elapsed gameplay time for time-driven rendering.
+    pub const fn elapsed_seconds(&self) -> f64 {
+        self.elapsed_seconds
+    }
+
     /// Extract an immutable view of the live game after script and physics updates.
     /// # Errors
     /// Returns an error if the scene state cannot be locked.

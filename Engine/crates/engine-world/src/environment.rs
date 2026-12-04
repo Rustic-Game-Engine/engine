@@ -46,6 +46,8 @@ pub struct SceneEnvironment {
     pub cloud_thickness: f32,
     #[serde(skip_serializing_if = "is_default_scale")]
     pub cloud_scale: f32,
+    #[serde(skip_serializing_if = "SceneTimeSettings::is_default")]
+    pub time: SceneTimeSettings,
 }
 
 const CLOUD_COVERAGE: f32 = 0.55;
@@ -78,6 +80,68 @@ fn is_default_scale(value: &f32) -> bool {
     value.to_bits() == CLOUD_SCALE.to_bits()
 }
 
+/// A looping 24-hour sky clock. Panorama paths are relative to the project root.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneTimeSettings {
+    pub enabled: bool,
+    pub start_hour: f32,
+    pub cycle_seconds: f32,
+    pub sky_turns_per_day: i16,
+    pub night_image: String,
+    pub sunrise_image: String,
+    pub sunset_image: String,
+}
+
+impl Default for SceneTimeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_hour: 12.0,
+            cycle_seconds: 120.0,
+            sky_turns_per_day: 1,
+            night_image: String::new(),
+            sunrise_image: String::new(),
+            sunset_image: String::new(),
+        }
+    }
+}
+
+impl SceneTimeSettings {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    fn is_valid(&self) -> bool {
+        (0.0..=24.0).contains(&self.start_hour)
+            && (1.0..=86_400.0).contains(&self.cycle_seconds)
+            && (-8..=8).contains(&self.sky_turns_per_day)
+            && [&self.night_image, &self.sunrise_image, &self.sunset_image]
+                .into_iter()
+                .all(|path| valid_sky_path(path))
+    }
+
+    /// Time of day in [0, 24), including when a cycle wraps past midnight.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the normalized hour is within f32 range"
+    )]
+    pub fn hour_at(&self, elapsed_seconds: f64) -> f32 {
+        let duration = f64::from(self.cycle_seconds);
+        let elapsed_hours = elapsed_seconds.rem_euclid(duration) / duration * 24.0;
+        (f64::from(self.start_hour) + elapsed_hours).rem_euclid(24.0) as f32 % 24.0
+    }
+}
+
+fn valid_sky_path(path: &str) -> bool {
+    !path.contains(['\\', ':', '\0'])
+        && !path.starts_with('/')
+        && (path.is_empty()
+            || path
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != ".."))
+}
+
 impl Default for SceneEnvironment {
     fn default() -> Self {
         Self {
@@ -102,6 +166,7 @@ impl Default for SceneEnvironment {
             cloud_altitude: CLOUD_ALTITUDE,
             cloud_thickness: CLOUD_THICKNESS,
             cloud_scale: CLOUD_SCALE,
+            time: SceneTimeSettings::default(),
         }
     }
 }
@@ -126,7 +191,44 @@ impl SceneEnvironment {
         settings["cloud_altitude"] = self.cloud_altitude.into();
         settings["cloud_thickness"] = self.cloud_thickness.into();
         settings["cloud_scale"] = self.cloud_scale.into();
+        settings["time"] = serde_json::to_value(&self.time)?;
         Ok(settings)
+    }
+
+    /// Validate a partial update without changing the live or authored scene.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unknown settings or invalid values.
+    pub fn patched_settings(&self, settings: &serde_json::Value) -> Result<Self, String> {
+        let fields = settings
+            .as_object()
+            .ok_or("environment settings must be an object")?;
+        let mut value = self.settings_json().map_err(|e| e.to_string())?;
+        for (name, setting) in fields {
+            if name == "time" {
+                let time = setting
+                    .as_object()
+                    .ok_or("time settings must be an object")?;
+                for (name, setting) in time {
+                    let slot = value["time"]
+                        .get_mut(name)
+                        .ok_or_else(|| format!("unknown time setting `{name}`"))?;
+                    *slot = setting.clone();
+                }
+            } else {
+                let slot = value
+                    .get_mut(name)
+                    .ok_or_else(|| format!("unknown environment setting `{name}`"))?;
+                *slot = setting.clone();
+            }
+        }
+        let environment: Self = serde_json::from_value(value)
+            .map_err(|e| format!("invalid environment settings: {e}"))?;
+        if !environment.is_valid() {
+            return Err("invalid environment settings".into());
+        }
+        Ok(environment)
     }
 
     /// Reject non-finite settings, negative energy/distances and unsafe image paths.
@@ -137,7 +239,6 @@ impl SceneEnvironment {
             self.sun_color,
             self.haze_color,
         ];
-        let path = &self.sky_image;
         colors
             .into_iter()
             .flatten()
@@ -163,12 +264,22 @@ impl SceneEnvironment {
                 .length_squared()
                 .is_finite()
             && glam::Vec3::from_array(self.sun_direction).length_squared() > 0.000_001
-            && !path.contains(['\\', ':', '\0'])
-            && !path.starts_with('/')
-            && (path.is_empty()
-                || path
-                    .split('/')
-                    .all(|s| !s.is_empty() && s != "." && s != ".."))
+            && valid_sky_path(&self.sky_image)
+            && self.time.is_valid()
+    }
+
+    /// Sky images currently used by the scene, in night, sunrise, day, sunset order.
+    pub fn sky_images(&self) -> [&str; 4] {
+        if self.time.enabled {
+            [
+                &self.time.night_image,
+                &self.time.sunrise_image,
+                &self.sky_image,
+                &self.time.sunset_image,
+            ]
+        } else {
+            ["", "", &self.sky_image, ""]
+        }
     }
 }
 
@@ -189,6 +300,14 @@ mod tests {
             clouds_enabled: true,
             cloud_altitude: 350.0,
             cloud_coverage: 0.75,
+            time: SceneTimeSettings {
+                enabled: true,
+                start_hour: 22.0,
+                night_image: "assets/night.hdr".into(),
+                sunrise_image: "assets/sunrise.hdr".into(),
+                sunset_image: "assets/sunset.hdr".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut undo = UndoStack::new();
@@ -227,6 +346,19 @@ mod tests {
     }
 
     #[test]
+    fn scene_clock_starts_at_the_authored_hour_and_wraps() {
+        let time = SceneTimeSettings {
+            start_hour: 18.0,
+            cycle_seconds: 24.0,
+            ..Default::default()
+        };
+        assert!((time.hour_at(0.0) - 18.0).abs() < f32::EPSILON);
+        assert!(time.hour_at(6.0).abs() < f32::EPSILON);
+        assert!((time.hour_at(9.0) - 3.0).abs() < f32::EPSILON);
+        assert!((time.hour_at(24.0) - 18.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn legacy_custom_environment_omits_new_defaults_from_its_checksum() {
         let mut document = SceneDocument::new("Custom sky");
         document.environment.enabled = true;
@@ -234,12 +366,19 @@ mod tests {
         let bytes = document.to_bytes().unwrap();
         let serialized = std::str::from_utf8(&bytes).unwrap();
         assert!(serialized.contains("sky_image:"));
-        for field in ["sky_hidden", "sky_procedural", "clouds_enabled", "cloud_"] {
+        for field in [
+            "sky_hidden",
+            "sky_procedural",
+            "clouds_enabled",
+            "cloud_",
+            "time:",
+        ] {
             assert!(!serialized.contains(field), "{field}");
         }
         let loaded = load_scene(&bytes).unwrap();
         assert!(!loaded.read_only);
         assert_eq!(loaded.document.to_bytes().unwrap(), bytes);
+        assert!(!loaded.document.environment.time.enabled);
         assert_eq!(
             loaded.document.environment.settings_json().unwrap()["clouds_enabled"],
             false
@@ -264,6 +403,20 @@ mod tests {
             },
             SceneEnvironment {
                 sun_direction: [0.0; 3],
+                ..Default::default()
+            },
+            SceneEnvironment {
+                time: SceneTimeSettings {
+                    cycle_seconds: 0.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            SceneEnvironment {
+                time: SceneTimeSettings {
+                    sunrise_image: "../sky.hdr".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         ] {

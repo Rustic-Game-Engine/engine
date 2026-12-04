@@ -1547,15 +1547,31 @@ impl SceneViewportRenderer {
     /// # Errors
     ///
     /// Returns invalid scene/extent, GPU submission/readback, or recovery initialization errors.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one render transaction keeps resource preparation, encoding, and readback auditable"
-    )]
     pub fn render(
         &mut self,
         width: u32,
         height: u32,
         scene: &ViewportScene,
+    ) -> Result<Option<RenderedFrame>, RendererError> {
+        self.render_at_time(width, height, scene, 0.0)
+    }
+
+    /// Renders a gameplay frame using elapsed time for the scene's sky clock.
+    /// A zero interval shows the authored start hour.
+    ///
+    /// # Errors
+    ///
+    /// Returns invalid scene, clock, viewport or GPU errors.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one render transaction keeps resource preparation, encoding, and readback auditable"
+    )]
+    pub fn render_at_time(
+        &mut self,
+        width: u32,
+        height: u32,
+        scene: &ViewportScene,
+        elapsed_seconds: f64,
     ) -> Result<Option<RenderedFrame>, RendererError> {
         if width == 0 || height == 0 {
             return Ok(None);
@@ -1586,9 +1602,12 @@ impl SceneViewportRenderer {
             self.stats.device_generations = previous.device_generations.saturating_add(1);
             self.stats.pipeline_generations = previous.pipeline_generations.saturating_add(1);
         }
-        if !scene.environment.is_valid() || scene.camera_position.iter().any(|v| !v.is_finite()) {
+        if !scene.environment.is_valid()
+            || !elapsed_seconds.is_finite()
+            || scene.camera_position.iter().any(|v| !v.is_finite())
+        {
             return Err(RendererError::InvalidMesh(
-                "invalid scene environment or camera position".to_owned(),
+                "invalid scene environment, clock or camera position".to_owned(),
             ));
         }
         #[cfg(target_os = "emscripten")]
@@ -1616,6 +1635,12 @@ impl SceneViewportRenderer {
             return Ok(Some(self.completed_frame(width, height, rgba8)));
         }
         let mut resolved_scene = scene.clone();
+        let environment = &mut resolved_scene.environment;
+        let hour = (environment.enabled && environment.time.enabled)
+            .then(|| environment.time.hour_at(elapsed_seconds));
+        if let Some(hour) = hour {
+            sky::apply_time_lighting(environment, hour);
+        }
         resolve_effect_textures(
             &mut resolved_scene,
             &self.effect_frame,
@@ -1660,7 +1685,7 @@ impl SceneViewportRenderer {
             gpu.commit_submission();
         }
         self.prepare_shadows(scene)?;
-        self.update_reflection_captures(scene)?;
+        self.update_reflection_captures(scene, hour)?;
         let active_meshes: std::collections::HashSet<_> = scene
             .meshes
             .iter()
@@ -1698,6 +1723,7 @@ impl SceneViewportRenderer {
                 &self.context.queue,
                 &self.environment_root,
                 scene,
+                hour,
             )?;
         }
         let mut transparent_frame = self.effect_frame.clone();
