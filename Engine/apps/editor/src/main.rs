@@ -141,6 +141,7 @@ struct EditorApp {
     updates: engine_desktop::DesktopUpdates,
     update_close_requested: bool,
     document: AuthoringDocument,
+    environment_selected: bool,
     project_lock: Option<engine_editor::ProjectLock>,
     dock: Tree<EditorTab>,
     workspace: EditorWorkspace,
@@ -304,6 +305,7 @@ impl EditorApp {
             missing_dependencies,
             show_dependency_prompt,
             scene_rename: None,
+            environment_selected: false,
         };
         app.log(
             if read_only {
@@ -629,6 +631,7 @@ impl EditorApp {
         }
         match self.document.switch_scene(relative_path) {
             Ok(()) => {
+                self.environment_selected = false;
                 self.scene_disk_snapshot = std::fs::read(self.document.scene_path()).ok();
                 self.external_scene_change_pending = false;
                 self.last_scene_scan = Instant::now();
@@ -1656,10 +1659,11 @@ impl eframe::App for EditorApp {
         }
         egui::Panel::top("editor-toolbar").show(ui, |ui| self.top_bar(ui));
         if self.detach_inspector {
-            let selection = self
-                .document
-                .selected()
-                .map_or_else(|| "No selection".to_owned(), |id| format!("Selected {id}"));
+            let selection = match self.document.selected() {
+                Some(id) => format!("Selected {id}"),
+                None if self.environment_selected => "Environment".to_owned(),
+                None => "No selection".to_owned(),
+            };
             ui.ctx().show_viewport_deferred(
                 egui::ViewportId::from_hash_of("rustic-detached-inspector"),
                 egui::ViewportBuilder::default()
@@ -1680,6 +1684,7 @@ impl eframe::App for EditorApp {
         let mut project_file_action = None;
         let mut viewer = EditorViewer {
             document: &mut self.document,
+            environment_selected: &mut self.environment_selected,
             project_root: &project_root,
             console: &mut self.console,
             project_tree: self.project_tree.as_ref(),
@@ -1709,6 +1714,9 @@ impl eframe::App for EditorApp {
         let request_preview = viewer.request_preview;
         drop(viewer);
         self.apply_deferred_project_action(project_file_action, ui.ctx());
+        if self.document.selected().is_some() {
+            self.environment_selected = false;
+        }
         if request_preview {
             self.refresh_preview();
         }
@@ -1725,6 +1733,7 @@ impl eframe::App for EditorApp {
 
 struct EditorViewer<'a> {
     document: &'a mut AuthoringDocument,
+    environment_selected: &'a mut bool,
     project_root: &'a Path,
     console: &'a mut RuntimeConsole,
     project_tree: Option<&'a ProjectDirectory>,
@@ -2266,6 +2275,7 @@ impl EditorViewer<'_> {
             let preserve = ui.input(|input| input.modifiers.shift || input.modifiers.command);
             if picked.is_some() || !preserve {
                 self.document.select(picked);
+                *self.environment_selected = false;
                 self.request_preview = true;
             }
         }
@@ -2512,19 +2522,52 @@ impl EditorViewer<'_> {
             .show(ui, |ui| match snapshots {
                 Ok(snapshots) => {
                     let background = explorer_tree_background(ui, "scene-tree-background");
+                    let environment = ui.add(Icon::Sun.button("Environment").selected(
+                        *self.environment_selected && self.document.selected().is_none(),
+                    ));
+                    if environment.clicked() {
+                        self.document.select(None);
+                        *self.environment_selected = true;
+                        self.ui_designer.properties_active = false;
+                        self.request_preview = true;
+                    }
                     let (root, dropped) =
                         ui.dnd_drop_zone::<SceneTreeDrag, _>(egui::Frame::NONE, |ui| {
-                            render_scene_hierarchy(
-                                ui,
-                                &snapshots,
-                                None,
-                                self.document.selected(),
-                                !self.document.is_read_only() && !self.playing,
-                                self.gizmo.space,
-                            )
+                            let mut result = SceneTreeResponse::default();
+                            let mut workspace_clicked = false;
+                            let mut workspace =
+                                egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    ui.ctx(),
+                                    ui.make_persistent_id("scene-workspace"),
+                                    true,
+                                )
+                                .show_header(ui, |ui| {
+                                    workspace_clicked = ui
+                                        .add(Icon::Globe.button("Workspace").frame(false))
+                                        .clicked();
+                                });
+                            if workspace_clicked {
+                                workspace.toggle();
+                            }
+                            workspace.body(|ui| {
+                                result = render_scene_hierarchy(
+                                    ui,
+                                    &snapshots,
+                                    None,
+                                    self.document.selected(),
+                                    !self.document.is_read_only() && !self.playing,
+                                    self.gizmo.space,
+                                );
+                            });
+                            result
                         });
-                    let dropped =
-                        dropped.or_else(|| background.dnd_release_payload::<SceneTreeDrag>());
+                    let dropped = dropped.or_else(|| {
+                        if environment.contains_pointer() {
+                            None
+                        } else {
+                            background.dnd_release_payload::<SceneTreeDrag>()
+                        }
+                    });
                     background.context_menu(|ui| {
                         let enabled = !self.playing
                             && !self.document.is_read_only()
@@ -2533,7 +2576,7 @@ impl EditorViewer<'_> {
                                     .is_some()
                             });
                         if ui
-                            .add_enabled(enabled, egui::Button::new("Paste at Scene Root"))
+                            .add_enabled(enabled, egui::Button::new("Paste into Workspace"))
                             .clicked()
                         {
                             self.apply_scene_tree_action(ui, SceneTreeAction::Paste(None));
@@ -2542,6 +2585,7 @@ impl EditorViewer<'_> {
                     });
                     if let Some(id) = root.inner.clicked {
                         self.document.select(Some(id));
+                        *self.environment_selected = false;
                         self.request_preview = true;
                     }
                     if let Some(action) = root.inner.action {
@@ -2918,16 +2962,17 @@ impl EditorViewer<'_> {
         reason = "keep conditional inspector controls and their authoring actions together"
     )]
     fn inspector_contents(&mut self, ui: &mut egui::Ui) {
-        self.environment_inspector(ui);
         let Some(entity) = self.document.selected() else {
+            if *self.environment_selected {
+                self.environment_inspector(ui);
+                return;
+            }
             ui.vertical_centered(|ui| {
                 ui.add_space(48.0);
                 ui.label(egui::RichText::new("Nothing selected").heading());
                 ui.label(
-                    egui::RichText::new(
-                        "Choose an object in the Scene Explorer to edit its properties.",
-                    )
-                    .color(ui.visuals().weak_text_color()),
+                    egui::RichText::new("Choose an object or Environment in the Scene Explorer.")
+                        .color(ui.visuals().weak_text_color()),
                 );
             });
             return;
@@ -3124,64 +3169,59 @@ impl EditorViewer<'_> {
     fn environment_inspector(&mut self, ui: &mut egui::Ui) {
         let mut env = self.document.world().environment().clone();
         let before = env.clone();
-        ui.collapsing("Scene sky & atmosphere", |ui| {
-            ui.add_enabled_ui(!self.document.is_read_only(), |ui| {
-                let mut show_sky = !env.sky_hidden;
-                ui.checkbox(&mut show_sky, "Show sky");
-                env.sky_hidden = !show_sky;
-                ui.checkbox(&mut env.enabled, "Enable custom environment");
-                ui.checkbox(&mut env.sky_procedural, "Use daylight sky without an image")
-                    .on_hover_text(
-                        "Applies when the custom environment is enabled and no image is selected.",
-                    );
-                self.sky_image_picker(ui, "Sky image (day)", &mut env.sky_image);
-                self.time_inspector(ui, &mut env);
-                ui.horizontal(|ui| {
-                    ui.label("Sky color");
-                    ui.color_edit_button_rgb(&mut env.sky_color);
-                });
-                ui.add(
-                    egui::Slider::new(&mut env.rotation_degrees, -180.0..=180.0)
-                        .text("Sky rotation"),
+        ui.heading("Environment");
+        ui.add_enabled_ui(!self.document.is_read_only(), |ui| {
+            let mut show_sky = !env.sky_hidden;
+            ui.checkbox(&mut show_sky, "Show sky");
+            env.sky_hidden = !show_sky;
+            ui.checkbox(&mut env.enabled, "Enable custom environment");
+            ui.checkbox(&mut env.sky_procedural, "Use daylight sky without an image")
+                .on_hover_text(
+                    "Applies when the custom environment is enabled and no image is selected.",
                 );
-                ui.add(
-                    egui::Slider::new(&mut env.exposure, -10.0..=10.0).text("Sky exposure (stops)"),
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Ambient color");
-                    ui.color_edit_button_rgb(&mut env.ambient_color);
-                });
-                ui.add(
-                    egui::Slider::new(&mut env.ambient_intensity, 0.0..=5.0)
-                        .text("Ambient intensity"),
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Sun color");
-                    ui.color_edit_button_rgb(&mut env.sun_color);
-                });
-                ui.add(egui::Slider::new(&mut env.sun_intensity, 0.0..=10.0).text("Sun intensity"));
-                ui.label("Direction towards sun (X, Y, Z)");
-                ui.horizontal(|ui| {
-                    for v in &mut env.sun_direction {
-                        ui.add(egui::DragValue::new(v).speed(0.01).range(-1.0..=1.0));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Haze color");
-                    ui.color_edit_button_rgb(&mut env.haze_color);
-                });
-                ui.add(egui::Slider::new(&mut env.haze_density, 0.0..=0.1).text("Haze density"));
-                ui.add(
-                    egui::DragValue::new(&mut env.haze_start)
-                        .speed(1.0)
-                        .range(0.0..=100_000.0)
-                        .prefix("Haze starts at "),
-                );
-                Self::cloud_inspector(ui, &mut env);
-                if ui.button("Reset environment").clicked() {
-                    env = engine_world::SceneEnvironment::default();
+            self.sky_image_picker(ui, "Sky image (day)", &mut env.sky_image);
+            self.time_inspector(ui, &mut env);
+            ui.horizontal(|ui| {
+                ui.label("Sky color");
+                ui.color_edit_button_rgb(&mut env.sky_color);
+            });
+            ui.add(
+                egui::Slider::new(&mut env.rotation_degrees, -180.0..=180.0).text("Sky rotation"),
+            );
+            ui.add(egui::Slider::new(&mut env.exposure, -10.0..=10.0).text("Sky exposure (stops)"));
+            ui.horizontal(|ui| {
+                ui.label("Ambient color");
+                ui.color_edit_button_rgb(&mut env.ambient_color);
+            });
+            ui.add(
+                egui::Slider::new(&mut env.ambient_intensity, 0.0..=5.0).text("Ambient intensity"),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Sun color");
+                ui.color_edit_button_rgb(&mut env.sun_color);
+            });
+            ui.add(egui::Slider::new(&mut env.sun_intensity, 0.0..=10.0).text("Sun intensity"));
+            ui.label("Direction towards sun (X, Y, Z)");
+            ui.horizontal(|ui| {
+                for v in &mut env.sun_direction {
+                    ui.add(egui::DragValue::new(v).speed(0.01).range(-1.0..=1.0));
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label("Haze color");
+                ui.color_edit_button_rgb(&mut env.haze_color);
+            });
+            ui.add(egui::Slider::new(&mut env.haze_density, 0.0..=0.1).text("Haze density"));
+            ui.add(
+                egui::DragValue::new(&mut env.haze_start)
+                    .speed(1.0)
+                    .range(0.0..=100_000.0)
+                    .prefix("Haze starts at "),
+            );
+            Self::cloud_inspector(ui, &mut env);
+            if ui.button("Reset environment").clicked() {
+                env = engine_world::SceneEnvironment::default();
+            }
         });
         if before != env {
             match self.document.set_environment(env) {
@@ -6049,7 +6089,7 @@ mod explorer_tests {
         clippy::too_many_lines,
         reason = "exercise the inspector and menu interactions with the same editor viewer"
     )]
-    fn scene_explorer_add_creates_effect_objects_and_presets_under_the_selected_folder() {
+    fn scene_explorer_groups_scene_objects_and_opens_environment_properties() {
         let temporary = TestProject::new();
         let project = Project::create(
             temporary.0.join("game"),
@@ -6062,6 +6102,7 @@ mod explorer_tests {
         let root = document.project().root().to_path_buf();
         let mut viewer = EditorViewer {
             document: &mut document,
+            environment_selected: &mut false,
             project_root: &root,
             console: &mut RuntimeConsole::default(),
             project_tree: None,
@@ -6086,16 +6127,16 @@ mod explorer_tests {
             project_file_action: &mut None,
         };
         let context = egui::Context::default();
-        let mut time = 0.0;
-        let mut frame = |viewer: &mut EditorViewer<'_>, events, explorer| {
-            time += 0.1;
+        let time = std::cell::Cell::new(0.0);
+        let frame = |viewer: &mut EditorViewer<'_>, events, explorer| {
+            time.set(time.get() + 0.1);
             let mut output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(900.0, 900.0),
                     )),
-                    time: Some(time),
+                    time: Some(time.get()),
                     events,
                     ..Default::default()
                 },
@@ -6114,9 +6155,9 @@ mod explorer_tests {
         assert!(!properties.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::epaint::Shape::Text(text)
                 if matches!(text.galley.job.text.as_str(),
-                    "Scene effects" | "Effect preview" | "Effects presets & assets"))
+                    "Enable custom environment" | "Scene effects" | "Effect preview" | "Effects presets & assets"))
         }));
-        let mut choose = |viewer: &mut EditorViewer<'_>, labels: &[&str]| {
+        let choose = |viewer: &mut EditorViewer<'_>, labels: &[&str]| {
             let mut output = frame(viewer, vec![], true);
             for label in labels {
                 let pos = text_position(&output, label);
@@ -6159,6 +6200,28 @@ mod explorer_tests {
         assert!(group.effect_group.is_some());
         let properties = frame(&mut viewer, vec![], false);
         text_position(&properties, "Effect preview");
+
+        choose(&mut viewer, &["Environment"]);
+        assert!(viewer.document.selected().is_none());
+        let properties = frame(&mut viewer, vec![], false);
+        text_position(&properties, "Enable custom environment");
+
+        let light = viewer
+            .document
+            .add_camera_or_light(false, LocalTransform::IDENTITY, None)
+            .unwrap();
+        let expanded = frame(&mut viewer, vec![], true);
+        text_position(&expanded, kind.name());
+        choose(&mut viewer, &["Workspace"]);
+        let collapsed = frame(&mut viewer, vec![], true);
+        assert!(!collapsed.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::epaint::Shape::Text(text)
+                if matches!(text.galley.job.text.as_str(), "Light" | "New Folder")
+                    || text.galley.job.text == kind.name())
+        }));
+        choose(&mut viewer, &["Workspace", "Light"]);
+        assert_eq!(viewer.document.selected(), Some(light));
+        assert!(!*viewer.environment_selected);
     }
 
     #[test]
@@ -6178,6 +6241,7 @@ mod explorer_tests {
         let mut action = None;
         let mut viewer = EditorViewer {
             document: &mut document,
+            environment_selected: &mut false,
             project_root: &root,
             console: &mut RuntimeConsole::default(),
             project_tree: Some(&tree),
@@ -6278,6 +6342,7 @@ mod explorer_tests {
         let mut action = None;
         let mut viewer = EditorViewer {
             document: &mut document,
+            environment_selected: &mut false,
             project_root: &root,
             console: &mut RuntimeConsole::default(),
             project_tree: Some(&tree),
@@ -6613,6 +6678,7 @@ mod explorer_tests {
         {
             let mut viewer = EditorViewer {
                 document: &mut document,
+                environment_selected: &mut false,
                 project_root: &root,
                 console: &mut RuntimeConsole::default(),
                 project_tree: Some(&tree),

@@ -5,7 +5,7 @@ description: Organize the Rustic scene explorer, create folders, parent objects,
 
 # Lay out the scene explorer
 
-The scene explorer (Hierarchy panel) represents the active scene's objects and parent links. A folder is an organizational scene entity with `folder:true`, not a disk directory or a separate scene. Creating a directory through file tools does not create an explorer folder. This skill organizes scene content; dock/tab layout is a separate editor preference.
+In Scene Explorer, the globe-icon Workspace group contains the active scene's objects, including lights and particle emitters. A tool call with `parent:null` targets the root of that group. The separate Environment row opens scene-wide settings in Properties. Use `environment_update` to change those settings through the plugin. A folder is an organizational scene entity with `folder:true`, not a disk directory or a separate scene. Creating a directory through file tools does not create an explorer folder. This skill organizes scene content; dock/tab layout is a separate editor preference.
 
 ## Inspect and plan
 
