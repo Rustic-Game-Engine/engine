@@ -174,7 +174,8 @@ paths are relative to the project's configured **scenes folder**:
 | --- | --- | --- |
 | `scene_create` | `{"path":"levels/forest.scene","name":"Forest"}` | Saves an empty scene; refuses overwrite; keeps the current scene active. |
 | `scene_switch` | `{"path":"levels/forest.scene"}` | Saves current edits and opens Forest in the editor. |
-| `scene_set_start` | `{"path":"levels/forest.scene"}` | Sets the launch scene without changing the active editor scene. |
+| `scene_set_start` | `{"path":"levels/forest.scene"}` | Sets the start scene without changing the open editor scene. |
+| `scene_set_loading` | `{"path":"loading.scene"}` | Assigns the startup loading scene. Use `{"path":null}` to clear the role. |
 | `scene_save` | `{}` | Saves all active authored scene data. |
 
 Stop play and resolve any runtime-change review before editing or switching.
@@ -248,7 +249,7 @@ A loading screen must have time to become visible before requesting expensive de
 3. Open the intended destination using `scene_switch` with its returned/listed path, then refresh `editor_status`. All following object tools target that active scene. Never parent an object to a UUID from another scene or mistake creation for switching.
 4. Author meaningful folders and subfolders, camera, lighting, models, collision, UI and correctly scoped scripts. Build the actual screen/map, including usable entry/exit interactions. Save with `scene_save` before moving on.
 5. Use `scene_set_start` only when the requested flow needs a different launch scene, commonly MainMenu. Verify active and start paths independently with `scene_list`; the active editor scene is not necessarily the game's launch scene.
-6. Test each scene directly and then start from the intended launch scene. Starting Play uses the open editor scene, so open the launch scene to test the complete path. Exercise menu -> optional loading -> Map1 -> Map2, return to menu, failure/retry and a second traversal as applicable. Confirm fresh versus preserved state matches the design.
+6. Test each scene directly and then start from the intended launch scene. With startup roles configured, Play opens the assigned loading scene first and activates the start scene when its script calls `Game.loading.finish()`. Use `scene_list` to verify both roles. Exercise menu -> optional loading -> Map1 -> Map2, return to menu, failure/retry and a second traversal as applicable. Confirm fresh versus preserved state matches the design.
 7. Inspect `viewport_capture`, console messages, active/loaded scene state through documented APIs, and script attachments. Check that the correct camera/UI appears, controls work, scene-owned callbacks end when unloaded, and transitions do not loop or duplicate. Stop Play before fixes and resolve runtime-change review.
 
 Report the scenes created/reused, their paths and launch scene, the hierarchy organization, the transitions actually tested, and any remaining limitations. A successful tool response establishes only that operation; a saved scene alone does not establish a working player flow.

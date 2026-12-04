@@ -2,23 +2,76 @@
 
 Use `game.scene` to manage scenes from Lua 5.4, Luau, JavaScript, Python, C++,
 C#, Java, PHP and HTML with inline JavaScript. C uses `Game.scene`.
-The scene open when Play starts is already loaded and active.
 
-## Set up and run
+## Startup loading screen
+
+New projects created from a scene template include `main.scene` and `loading.scene`. The Blank
+template leaves scene creation to you. Creating an individual scene adds only that scene.
+
+1. In the editor, open the project settings gear and choose **Change scene**. Right-click the scene
+   that should open after loading and choose **Set as start scene**. Right-click a different scene
+   and choose **Set as loading screen**.
+2. Open the loading scene. Give it a camera and any objects you want players to see. Create or
+   attach a **Scene Startup Script** through the Programming menu. The template already attaches
+   `scripts/loading_screen.lua`, which calls `Game.loading.finish(0.25)`.
+3. Save the scenes and press **Play**. The loading scene appears first. When its script calls
+   `finish` and any requested delay expires, the engine unloads the loading scene, loads the start
+   scene and runs global and start-scene startup scripts.
+4. To skip the loading screen, choose **Clear loading screen** from its scene menu or delete its
+   file from the Project Explorer. The start scene opens directly on the next launch.
+
+The startup sequence also runs in packaged games. A configured start scene takes priority over
+the scene open in the editor. Local Play and New Window use the open scene when neither startup
+role is configured. Runtime change review targets the start scene, so open it in the editor before
+testing changes you intend to apply there.
+
+### Loading script calls
+
+| Call | Result |
+| --- | --- |
+| `Game.loading.timeLeft()` | Seconds until a scheduled handoff. Returns nil, null or None until `finish` is called and outside startup loading. C returns a nullable `RusticValue`. |
+| `Game.loading.loadScene(path)` | Loads another saved scene into memory and returns its document name. It stays inactive until you switch to it after startup. |
+| `Game.loading.loadScript(path)` | Reads and caches the source of a registered script and returns true. The script runs when a scene or object attaches and activates it. |
+| `Game.loading.loadAsset(path)` | Imports and caches a supported model, audio clip, texture or font and returns true. Pass a path under `assets/`. Gameplay asset imports reuse the cache. |
+| `Game.loading.finish(delay)` | Schedules the change to the start scene and returns true. Later calls return false while a change is pending or when there is no active startup loading scene. The delay is optional and defaults to zero. In C, pass `0.0` for an immediate handoff. |
+
+Preload calls take project-relative paths such as `scene/level.scene`, `scripts/player.lua`, and
+`assets/music/theme.wav`. They run synchronously, so a large import can pause rendering. The
+countdown measures the optional delay in game frame time and provides no estimate for file I/O,
+imports, or renderer initialization. The start scene is reserved for the handoff.
+
+For example, save a second scene at `scene/level.scene` and use this Lua or Luau source on the
+loading scene:
+
+```lua
+return {
+    Start = function()
+        Game.loading.loadScene("scene/level.scene")
+        Game.loading.finish(0.5)
+    end,
+}
+```
+
+If the game stays on the loading scene, check the Console for a disabled or missing script, a bad
+resource path, or a failed start-scene load. Check that the script reaches `finish` and that the
+start scene has a camera. A failing preload raises a script error, so handle expected failures
+before calling `finish`.
+
+## Switch scenes during gameplay
 
 1. Save two scenes with unique document names, such as **Menu** and **Level**.
    Save Level as `scene/level.scene` (legacy `scenes/*.rscene` also works).
    Scene names and scene IDs must both be unique among loaded scenes.
-2. Open Menu. Create a **Global Startup Script** through the Programming menu
+2. Set Menu as the start scene. Create a **Global Startup Script** through the Programming menu
    and select a language. Paste the matching example into its Start/on_start
    callback, keeping the generated imports and callback registration.
    Object component and scene startup scripts can call these APIs too; they
    belong to their scene and end when that scene is unloaded. Global scripts
    remain alive and can load a scene even when none is active.
 3. Save all target scenes before pressing **Play**. Play snapshots include scene
-   files from `scene/` and `scenes/`; keeping a file on disk does not load its
-   world into runtime memory. Edits made on disk after Play starts require a
-   new Play session. The initially open scene includes its current editor state.
+   files from the configured scenes folder and the standard `scene/` and `scenes/` folders. A
+   saved file gains a live world only when the engine loads it. Restart Play to pick up disk edits.
+   The scene open in the editor is staged with its current editor state.
 4. Run the example. Level becomes the active scene on the next scene transition
    boundary. Menu is unloaded, its scene/object scripts are destroyed, and its
    world, physics, decoded audio, capture state and script runtimes are released.

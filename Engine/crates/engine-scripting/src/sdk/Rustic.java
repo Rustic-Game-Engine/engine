@@ -422,7 +422,19 @@ class Rustic {
         List<String> List(){return List("Game.scene");}
         List<String> List(String p){var out=new ArrayList<String>();for(var e:((Map<?,?>)state.get("scene_paths")).entrySet())if(((String)e.getKey()).startsWith((p.isEmpty()?"Game.scene":p)+"."))out.add((String)e.getValue());return out;}
     }
+    static class LoadingApi {
+        Double timeLeft() {
+            var seconds = (Number)query(args("loading_time_left"));
+            return seconds == null ? null : seconds.doubleValue();
+        }
+        String loadScene(String path) { return (String)query(args("loading_load_scene", "path", path)); }
+        boolean loadScript(String path) { return (Boolean)query(args("loading_load_script", "path", path)); }
+        boolean loadAsset(String path) { return (Boolean)query(args("loading_load_asset", "path", path)); }
+        boolean finish() { return finish(0); }
+        boolean finish(double delay) { return (Boolean)query(args("loading_finish", "delay", delay)); }
+    }
     static class GameApi {
+        final LoadingApi loading = new LoadingApi();
         CaptureHandle startRecording(){return startRecording(null,"game");}
         CaptureHandle startRecording(String path){return startRecording(path,"game");}
         CaptureHandle startRecording(String path,String source){return new CaptureHandle((String)query(args("capture_recording_start","path",path,"source",source)),true);}

@@ -89,7 +89,14 @@ const BRIDGE: &str = r#"
     if (key === "List") return (path="Game.scene") => Object.entries(state.scene_paths).filter(([name])=>name.startsWith((path||"Game.scene").replace(/[./]+$/,"")+".")).map(([,id])=>id);
     return state.scene_paths[String(key)];
   }});
-  Object.defineProperty(globalThis, "Game", {value:Object.freeze({scene, startRecording:(...a)=>RusticCapture.startRecording(...a),stopRecording:(...a)=>RusticCapture.stopRecording(...a),startHotMic:()=>RusticCapture.startHotMic(),stopHotMic:(...a)=>RusticCapture.stopHotMic(...a), setCurrentCamera: source => {
+  const loading = Object.freeze({
+    timeLeft: () => rustic.query({op:"loading_time_left"}),
+    loadScene: path => rustic.query({op:"loading_load_scene",path}),
+    loadScript: path => rustic.query({op:"loading_load_script",path}),
+    loadAsset: path => rustic.query({op:"loading_load_asset",path}),
+    finish: delay => rustic.query({op:"loading_finish",delay})
+  });
+  Object.defineProperty(globalThis, "Game", {value:Object.freeze({scene, loading, startRecording:(...a)=>RusticCapture.startRecording(...a),stopRecording:(...a)=>RusticCapture.stopRecording(...a),startHotMic:()=>RusticCapture.startHotMic(),stopHotMic:(...a)=>RusticCapture.stopHotMic(...a), setCurrentCamera: source => {
     if (typeof source !== "string") throw new TypeError("expected a camera path or entity ID");
     commands.push({op:"set_current_camera", source});
   }}), writable:false, configurable:false});

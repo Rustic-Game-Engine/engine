@@ -678,6 +678,30 @@ impl EditorApp {
         }
     }
 
+    fn set_loading_scene(&mut self, path: Option<&Path>) {
+        if self.play.is_some() || self.pending_runtime_changes.is_some() {
+            return;
+        }
+        let was_modified = self.document.is_modified();
+        let scene_existed = self.document.scene_path().is_file();
+        match self.document.set_loading_scene(path) {
+            Ok(()) => {
+                if (was_modified && !self.document.is_modified())
+                    || (!scene_existed && self.document.scene_path().is_file())
+                {
+                    self.scene_disk_snapshot = std::fs::read(self.document.scene_path()).ok();
+                    self.external_scene_change_pending = false;
+                }
+                let message = path.map_or_else(
+                    || "Loading screen cleared".to_owned(),
+                    |path| format!("Loading screen set to {}", path.display()),
+                );
+                self.log(Severity::Info, "scene", message);
+            }
+            Err(error) => self.log(Severity::Error, "scene", error.to_string()),
+        }
+    }
+
     fn scene_rename_dialog(&mut self, context: &egui::Context) {
         let Some(mut rename) = self.scene_rename.take() else {
             return;
@@ -749,6 +773,9 @@ impl EditorApp {
         match action {
             Some(ProjectFileAction::ChangeScene(path)) => self.change_scene(&path, context),
             Some(ProjectFileAction::SetStartScene(path)) => self.set_start_scene(&path),
+            Some(ProjectFileAction::SetLoadingScene(path)) => {
+                self.set_loading_scene(path.as_deref())
+            }
             Some(ProjectFileAction::RenameScene(path)) => {
                 if !self.document.is_read_only()
                     && self.play.is_none()
@@ -2380,6 +2407,7 @@ impl EditorViewer<'_> {
                         if self.project_tree.is_none() {
                             ui.label("Scanning project scenes…");
                         }
+                        let loading = self.document.project().loading_scene_path().ok().flatten();
                         for path in paths {
                             let selected = active.as_ref() == Some(&path);
                             let is_start = self
@@ -2392,6 +2420,9 @@ impl EditorViewer<'_> {
                                 &path,
                                 selected,
                                 is_start,
+                                loading
+                                    .as_ref()
+                                    .is_some_and(|loading| loading == &scenes.join(&path)),
                                 !self.document.is_read_only(),
                             ) {
                                 *self.project_file_action = Some(action);
@@ -4666,6 +4697,7 @@ enum ProjectFileAction {
     ChangeScene(PathBuf),
     RenameScene(PathBuf),
     SetStartScene(PathBuf),
+    SetLoadingScene(Option<PathBuf>),
     Refresh,
     Open(PathBuf),
     EditUi(PathBuf),
@@ -4693,6 +4725,7 @@ fn scene_picker_entry(
     path: &Path,
     selected: bool,
     is_start: bool,
+    is_loading: bool,
     can_edit: bool,
 ) -> Option<ProjectFileAction> {
     let mut action = None;
@@ -4701,6 +4734,9 @@ fn scene_picker_entry(
             let response = ui.selectable_label(selected, path.to_string_lossy());
             if is_start {
                 ui.weak("Start");
+            }
+            if is_loading {
+                ui.weak("Loading screen");
             }
             response
         })
@@ -4730,10 +4766,27 @@ fn scene_picker_entry(
                 ui.close();
             }
             if ui
-                .add_enabled(can_edit, egui::Button::new("Set as start scene"))
+                .add_enabled(
+                    can_edit && !is_loading,
+                    egui::Button::new("Set as start scene"),
+                )
                 .clicked()
             {
                 action = Some(ProjectFileAction::SetStartScene(path.to_path_buf()));
+                ui.close();
+            }
+            let loading_label = if is_loading {
+                "Clear loading screen"
+            } else {
+                "Set as loading screen"
+            };
+            if ui
+                .add_enabled(can_edit && !is_start, egui::Button::new(loading_label))
+                .clicked()
+            {
+                action = Some(ProjectFileAction::SetLoadingScene(
+                    (!is_loading).then(|| path.to_path_buf()),
+                ));
                 ui.close();
             }
         });
@@ -5472,7 +5525,28 @@ fn delete_document_project_entry(
     if document.is_read_only() {
         return Err("Cannot delete scripts in a read-only project".into());
     }
+    let project = document.project();
+    let absolute = checked_project_path(project.root(), source, false)?;
+    if let Some(loading) = project.loading_scene_path().map_err(|e| e.to_string())?
+        && loading == document.scene_path()
+        && loading.starts_with(&absolute)
+    {
+        let start = project.start_scene_path().map_err(|e| e.to_string())?;
+        if start.starts_with(&absolute) {
+            return Err(
+                "The selection includes the active loading scene and the start scene".into(),
+            );
+        }
+        let scenes = project
+            .directory(VirtualDirectory::Scenes)
+            .map_err(|e| e.to_string())?;
+        let start = start.strip_prefix(scenes).map_err(|e| e.to_string())?;
+        document.switch_scene(start).map_err(|e| e.to_string())?;
+    }
     let deleted = delete_project_entry(document.project().root(), source)?;
+    document
+        .clear_missing_loading_scene()
+        .map_err(|e| e.to_string())?;
     document
         .remove_script_links(&deleted)
         .map_err(|error| error.to_string())
@@ -6491,6 +6565,7 @@ mod explorer_tests {
                             Path::new("night.scene"),
                             false,
                             false,
+                            false,
                             can_edit,
                         );
                     });
@@ -7055,6 +7130,29 @@ mod explorer_tests {
             .unwrap()
             .manifest;
         assert!(manifest.scripts.iter().any(|entry| entry.id == stale));
+    }
+
+    #[test]
+    fn deleting_an_open_loading_scene_clears_the_role_and_reopens_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = engine_project::Project::create(
+            temp.path().join("game"),
+            "Loading",
+            engine_project::ProjectTemplate::Empty3d,
+        )
+        .unwrap();
+        let root = project.root().to_path_buf();
+        let mut document = AuthoringDocument::open_scene(project, "loading.scene", false).unwrap();
+        delete_document_project_entry(&mut document, Path::new("scene/loading.scene")).unwrap();
+        assert_eq!(document.scene_path(), root.join("scene/main.scene"));
+        assert!(!root.join("scene/loading.scene").exists());
+        assert!(
+            engine_project::Project::open(&root)
+                .unwrap()
+                .descriptor()
+                .loading_scene
+                .is_none()
+        );
     }
 
     #[test]

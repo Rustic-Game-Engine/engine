@@ -135,7 +135,15 @@ class SceneApi {public:
     RusticValue setEnvironment(RusticValue::Object settings) const;
     RusticValue setSkyTexture(const std::string& path) const;
 private:friend int rustic_run(const struct RusticBehavior&);const RusticValue*state=nullptr;public:std::optional<std::string> Find(const std::string&p)const{auto&o=state->object();auto i=o.find(p);return i==o.end()?std::nullopt:std::optional(i->second.string());}std::vector<std::string> List(const std::string&p="Game.scene")const{std::vector<std::string>r;std::string prefix=(p.empty()?"Game.scene":p)+".";for(auto&[n,v]:state->object())if(prefix.empty()||n.starts_with(prefix))r.push_back(v.string());return r;}};
-class GameApi {friend int rustic_run(const struct RusticBehavior&);std::vector<RusticValue>*commands=nullptr;public:SceneApi scene;
+class LoadingApi {
+public:
+    std::optional<double> timeLeft() const;
+    std::string loadScene(const std::string& path) const;
+    bool loadScript(const std::string& path) const;
+    bool loadAsset(const std::string& path) const;
+    bool finish(double delay=0) const;
+};
+class GameApi {friend int rustic_run(const struct RusticBehavior&);std::vector<RusticValue>*commands=nullptr;public:SceneApi scene; LoadingApi loading;
     RusticCaptureHandle startRecording(const RusticValue& path=nullptr,const std::string& source="game") const;
     void stopRecording(const RusticCaptureHandle* handle=nullptr) const;
     RusticCaptureHandle startHotMic() const;
@@ -153,6 +161,23 @@ inline RusticCaptureHandle ObjectPath::startRecording(const RusticValue& path,co
 inline void ObjectPath::stopRecording(const RusticCaptureHandle* handle) const{Game.stopRecording(handle);}
 inline RusticCaptureHandle ObjectPath::startHotMic() const{return Game.startHotMic();}
 inline void ObjectPath::stopHotMic(const RusticCaptureHandle* handle) const{Game.stopHotMic(handle);}
+inline std::optional<double> LoadingApi::timeLeft() const {
+    auto seconds = rustic.query(rustic_detail::object({{"op","loading_time_left"}}));
+    if (seconds.is_null()) return std::nullopt;
+    return seconds.number();
+}
+inline std::string LoadingApi::loadScene(const std::string& path) const {
+    return rustic.query(rustic_detail::object({{"op","loading_load_scene"},{"path",path}})).string();
+}
+inline bool LoadingApi::loadScript(const std::string& path) const {
+    return rustic.query(rustic_detail::object({{"op","loading_load_script"},{"path",path}})).boolean();
+}
+inline bool LoadingApi::loadAsset(const std::string& path) const {
+    return rustic.query(rustic_detail::object({{"op","loading_load_asset"},{"path",path}})).boolean();
+}
+inline bool LoadingApi::finish(double delay) const {
+    return rustic.query(rustic_detail::object({{"op","loading_finish"},{"delay",delay}})).boolean();
+}
 inline std::string SceneApi::load(const std::string& scene) const {return rustic.query(rustic_detail::object({{"op","scene_load"},{"scene",scene}})).string();}
 inline void SceneApi::unload(const std::string& scene) const {rustic.query(rustic_detail::object({{"op","scene_unload"},{"scene",scene}}));}
 inline void SceneApi::switchTo(const std::string& scene) const {rustic.query(rustic_detail::object({{"op","scene_switch"},{"scene",scene}}));}

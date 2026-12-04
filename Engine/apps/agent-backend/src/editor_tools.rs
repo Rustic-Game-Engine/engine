@@ -12,7 +12,7 @@ pub fn tools() -> Vec<Value> {
         ),
         (
             "scene_list",
-            "List all project scenes, active and start scene, including nested scene folders.",
+            "List all project scenes and the active, start, and optional loading roles, including nested scene folders.",
             empty.clone(),
         ),
         (
@@ -27,8 +27,13 @@ pub fn tools() -> Vec<Value> {
         ),
         (
             "scene_set_start",
-            "Set the project launch scene without switching the editor.",
+            "Set the project start scene without switching the editor; it follows the loading screen if one is assigned.",
             scene,
+        ),
+        (
+            "scene_set_loading",
+            "Assign a different saved scene as the optional loading screen, or clear the role by supplying path:null.",
+            json!({"type":"object","required":["path"],"properties":{"path":{"type":["string","null"]}},"additionalProperties":false}),
         ),
         (
             "scene_save",

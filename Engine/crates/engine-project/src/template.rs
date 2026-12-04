@@ -39,7 +39,8 @@ pub(crate) fn materialize_template(
     };
     let startup_relative = startup_scene
         .as_ref()
-        .map(|_| descriptor.directories.scenes.join("main.scene"));
+        .and(descriptor.start_scene.as_ref())
+        .map(|path| descriptor.directories.scenes.join(path));
     if let Some(scene) = startup_scene {
         save_scene_atomic(
             staging_root.join(
@@ -51,6 +52,7 @@ pub(crate) fn materialize_template(
         )?;
     }
     if let Some(script_id) = example_script {
+        let loading_script = materialize_loading_scene(staging_root, descriptor)?;
         let relative = PathBuf::from("scripts/example_behavior.lua");
         AtomicFileService::new().write(
             &staging_root.join(&relative),
@@ -66,13 +68,16 @@ pub(crate) fn materialize_template(
         )?;
         let manifest = ScriptManifest {
             format_version: engine_scripting::CURRENT_SCRIPT_MANIFEST_VERSION,
-            scripts: vec![ScriptManifestEntry {
-                id: script_id,
-                language: ScriptLanguage::Lua54,
-                relative_path: relative,
-                api_version: ScriptApiVersion::CURRENT,
-                public_properties: Vec::new(),
-            }],
+            scripts: vec![
+                loading_script,
+                ScriptManifestEntry {
+                    id: script_id,
+                    language: ScriptLanguage::Lua54,
+                    relative_path: relative,
+                    api_version: ScriptApiVersion::CURRENT,
+                    public_properties: Vec::new(),
+                },
+            ],
         };
         save_manifest_atomic(&staging_root.join("config/scripts.ron"), &manifest)
             .map_err(|error| ProjectError::TemplateManifest(error.to_string()))?;
@@ -103,6 +108,43 @@ pub(crate) fn materialize_template(
         text.as_bytes(),
     )?;
     Ok(())
+}
+
+fn materialize_loading_scene(
+    staging_root: &Path,
+    descriptor: &ProjectDescriptor,
+) -> Result<ScriptManifestEntry, ProjectError> {
+    let loading_script = ScriptId::new();
+    let loading_source = PathBuf::from("scripts/loading_screen.lua");
+    AtomicFileService::new().write(
+        &staging_root.join(&loading_source),
+        b"return { Start = function() Game.loading.finish(0.25) end }\n",
+    )?;
+    let mut loading = SceneDocument::new("Loading Screen");
+    loading.entities.push(EntitySnapshot {
+        name: Some("Camera".into()),
+        camera: Some(Camera::default()),
+        ..EntitySnapshot::default()
+    });
+    loading
+        .startup_scripts
+        .push(engine_scripting::ScriptReference::new(loading_script));
+    save_scene_atomic(
+        staging_root.join(&descriptor.directories.scenes).join(
+            descriptor
+                .loading_scene
+                .as_ref()
+                .expect("scene templates have a loading scene"),
+        ),
+        &loading,
+    )?;
+    Ok(ScriptManifestEntry {
+        id: loading_script,
+        language: ScriptLanguage::Lua54,
+        relative_path: loading_source,
+        api_version: ScriptApiVersion::CURRENT,
+        public_properties: Vec::new(),
+    })
 }
 
 fn empty_3d_scene(example_script: Option<ScriptId>) -> SceneDocument {
@@ -209,7 +251,18 @@ mod tests {
         for template in [ProjectTemplate::Empty2d, ProjectTemplate::Empty3d] {
             let root = temporary.path().join(format!("{template:?}"));
             let project = Project::create(&root, format!("{template:?}"), template).unwrap();
-            let bytes = std::fs::read(project.root().join("scene/main.scene")).unwrap();
+            let loading_file = project.loading_scene_path().unwrap().unwrap();
+            let loading = load_scene(&std::fs::read(&loading_file).unwrap()).unwrap();
+            assert_eq!(loading.document.startup_scripts.len(), 1);
+            std::fs::remove_file(loading_file).unwrap();
+            assert!(
+                Project::open(&root)
+                    .unwrap()
+                    .loading_scene_path()
+                    .unwrap()
+                    .is_none()
+            );
+            let bytes = std::fs::read(project.start_scene_path().unwrap()).unwrap();
             let scene = load_scene(&bytes).unwrap();
             assert!(!scene.document.entities.is_empty());
             assert!(

@@ -1042,6 +1042,10 @@ mod tests {
         );
         assert_eq!(verified.manifest().mode, PlayMode::Standalone);
         assert_eq!(
+            verified.manifest().loading_scene.as_deref(),
+            Some(Path::new("scene/loading.scene")),
+        );
+        assert_eq!(
             fs::read(packaged.join("assets/build/level.txt")).unwrap(),
             b"asset"
         );
