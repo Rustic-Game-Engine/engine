@@ -70,6 +70,11 @@ try {
   assert.ok(logs.some(line => line.includes("key-moved")), logs.join("\n"));
   const after = await page.locator("#game").evaluate(canvas => canvas.toDataURL());
   assert.notEqual(after, before, "Game script input did not change the rendered world");
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.waitForFunction(() => {
+    const canvas = document.getElementById("game");
+    return canvas.width === 360 && canvas.height === 640;
+  });
   assert.ok(!logs.some(line => line.startsWith("PAGE ERROR:")), logs.join("\n"));
   await page.close();
   const source = join(site, "data/scripts/controller.js");

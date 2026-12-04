@@ -13,6 +13,8 @@ pub struct GameInput {
     pub keys: Vec<String>,
     pub pointers: Vec<PointerEvent>,
     pub reset: bool,
+    /// Requested browser viewport in CSS pixels for streamed game frames.
+    pub viewport: Option<[u32; 2]>,
     pub mouse: Vec<WindowInputEvent>,
 }
 

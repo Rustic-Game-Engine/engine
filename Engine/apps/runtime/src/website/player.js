@@ -47,7 +47,9 @@ socket.binaryType = "arraybuffer";
 let waiting = false;
 function sendInput() {
   if (!running || waiting || socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify(takeInput()));
+  const input = takeInput();
+  input.viewport = [canvas.clientWidth, canvas.clientHeight];
+  socket.send(JSON.stringify(input));
   waiting = true;
 }
 socket.addEventListener("open", () => { canvas.focus(); sendInput(); });
@@ -62,7 +64,7 @@ socket.addEventListener("message", async event => {
     const header = new DataView(event.data);
     const width = header.getUint32(0, true), height = header.getUint32(4, true);
     const pixels = header.getUint32(8, true), samples = header.getUint32(12, true);
-    if (width !== 640 || height !== 360 || samples > 48000 || pixels > 2000000 || bytes.length !== 16 + pixels + samples * 4) throw new Error("Invalid game frame");
+    if (!width || !height || width > 640 || height > 640 || samples > 48000 || pixels > 2000000 || bytes.length !== 16 + pixels + samples * 4) throw new Error("Invalid game frame");
     if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
     const bitmap = await createImageBitmap(new Blob([bytes.subarray(16, 16 + pixels)], { type: "image/png" }));
     if (running) context.drawImage(bitmap, 0, 0, width, height);

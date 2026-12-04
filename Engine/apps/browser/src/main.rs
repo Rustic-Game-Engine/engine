@@ -67,10 +67,15 @@ pub extern "C" fn rustic_tick(width: u32, height: u32, seconds: f64) {
             world.submit_gpu_particle_feedback(game.renderer.gpu_particle_context(), &[]);
         })?;
         game.session.step(seconds, input)?;
-        let [width, height] = engine_play::game_view_extent([width, height]);
+        let [width, height] = engine_play::window_view_extent([width, height]);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "bounded render dimensions yield a representable projection aspect"
+        )]
+        let aspect = width as f32 / height as f32;
         let (scene, effects) = game.session.render_world(|world| {
             (
-                game.scene_builder.build(world, 16.0 / 9.0, &game.models),
+                game.scene_builder.build(world, aspect, &game.models),
                 world.effect_frame().clone(),
             )
         })?;

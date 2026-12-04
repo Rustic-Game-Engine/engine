@@ -23,6 +23,9 @@ Setup installs per user into `%LOCALAPPDATA%\Programs\<Application name>`, adds 
 
 The game opens its own window and isolated simulation, forwards keyboard, primary mouse and touch input, and stops the simulation when the window closes. Logs are written under `%LOCALAPPDATA%\RusticGames\<Application name>\logs` on Windows. Lua 5.4, JavaScript and HTML/CSS script support are bundled. Available sibling DLLs and `rustic-luau-host.exe` are copied. Other external script languages still require their supported toolchains on the player's machine; test the result on a clean machine.
 
+The camera follows the game window's aspect ratio. Resize the game to a tall or
+wide window to check framing and pointer alignment.
+
 ### Custom UI in `scripts/install` (Windows)
 
 You can replace the setup front end with your own **C# Windows Forms** UI or
@@ -355,10 +358,10 @@ loopback. To bind a server interface pass `--website-address 0.0.0.0:8080`.
 Static hosting alone cannot run this mode. No player-side language installation
 is needed.
 
-Keyboard, mouse buttons and wheel, touch, native game UI (including PHP pages), and game
-audio use the native simulation. Click/tap or press a key on the canvas to enable
-sound. The host streams PNG-compressed 640 × 360 frames at up to 30 fps and
-stereo 48 kHz audio. Bandwidth varies with scene complexity; network latency
+Keyboard, mouse buttons and wheel, touch, native game UI (including PHP pages),
+and game audio use the native simulation. Click, tap, or press a key on the
+canvas to enable sound. The host streams PNG-compressed frames at up to 30 fps
+with a 640-pixel maximum edge, along with stereo 48 kHz audio. Bandwidth varies with scene complexity; network latency
 adds input delay. Up to eight connections are accepted; inactive connections time
 out after 30 seconds. Saves are connection-local and not persistent. Browser
 microphone forwarding and player-side audio-device selection are unavailable;
@@ -382,6 +385,11 @@ python -m http.server 8080 --directory <output>/website
 
 Open `http://localhost:8080`. The game starts automatically with no engine-added menu, Play button, or loading overlay; only startup failures display an error. The browser runs the shared Rustic game simulation, physics, scene loading, renderer, Lua/JavaScript behaviors and audio locally. Keyboard input goes to the focused game canvas. Mouse and touch input are mapped to the displayed game image. Click, tap, or press a key in the game to enable audio; browsers require a player interaction before sound can start. Opening `index.html` directly through `file://` does not work because browsers restrict file fetches.
 
+The static and hosted players render at the browser game area's aspect ratio.
+Resize the browser or the embedded frame to check wide and portrait layouts.
+Static rendering caps the longest edge at 1,280 pixels. Hosted streaming caps
+it at 640 pixels. Both scale the render dimensions proportionally.
+
 Both website modes forward mouse buttons and wheel scrolling to `Input.mouseButton(button)` and `Input.mouseWheel()` during `Update`. For a scene-object click, use the primary button or touch and subscribe with `Input.onClick`. Press and release in the game image to register a mouse click. Wheel input is captured over the image, and changing tabs or losing focus releases held buttons. Re-export existing website builds with the updated editor to get this input support.
 
 Use a recent browser with WebAssembly exception handling and WebGL 2. The generated player reports missing/corrupted files, unsupported graphics and runtime initialization failures. Game files are verified before scripts execute. Browser file writes use the runtime's in-memory filesystem and disappear on reload. Native microphone capture and native audio-device selection are unavailable; ordinary game audio uses Web Audio.
@@ -393,6 +401,9 @@ Installed engine distributions bundle `browser-runtime/` beside the editor. Game
 ## Android APK and AAB
 
 Select **Android APK (debug)** or **Android App Bundle (release)**. The editor **generates the Android project itself** and packages the same compiled game as local app assets. Do not create an `android/` folder or supply an Android app template. The generated app plays locally in Android System WebView, without a game server or an Internet permission. Touch, mouse and hardware-keyboard input use the shared browser player.
+
+The Android player follows the available screen aspect ratio. Rotate the device
+or resize the app window to test portrait and landscape framing.
 
 1. Install JDK 17 or newer and Android SDK **platform 36** plus **build-tools 36.0.0**. Accept SDK licenses with `sdkmanager --licenses`. `JAVA_HOME` can point to the JDK, or `java` can be on PATH. Set `ANDROID_HOME`/`ANDROID_SDK_ROOT` if the SDK is not in the standard Android Studio SDK directory.
 2. Enter your own **Android package ID**, for example `com.mystudio.mygame`, a positive **version code**, and a numeric **version name** such as `1.0.0`. Increase the version code for each store update.
@@ -432,7 +443,7 @@ npx --prefix tools/browser-tests playwright install chromium
 npm test --prefix tools/browser-tests
 ```
 
-The test exports a real scene and checks rendering, Lua/JavaScript startup, keyboard movement, touch/object clicks and rejection of corrupted game data.
+The test exports a real scene and checks rendering at different aspect ratios, Lua/JavaScript startup, keyboard movement, mouse buttons and wheel, touch and object clicks, and rejection of corrupted game data.
 
 ## Troubleshooting
 

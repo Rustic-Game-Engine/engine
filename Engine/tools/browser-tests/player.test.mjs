@@ -12,7 +12,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openPlayer(t, { missingRuntime = false, badManifest = false, sequenced = false } = {}) {
+async function openPlayer(t, { missingRuntime = false, badManifest = false, sequenced = false, responsive = false } = {}) {
   const context = await browser.newContext({ hasTouch: true });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -41,12 +41,13 @@ async function openPlayer(t, { missingRuntime = false, badManifest = false, sequ
         window.mockTicks = 0;
         window.mockInputs = [];
         window.mockSequence = 1;
-        Module._rustic_tick = () => {
+        Module._rustic_tick = (width, height) => {
           window.mockTicks++;
           const input = JSON.parse(files.get('/input.json'));
           if (input.mouse?.length || input.pointers.length || input.reset) mockInputs.push(input);
-          files.set('/frame.json', JSON.stringify(${sequenced} ? [16, 9, mockSequence] : [16, 9]));
-          const pixels = new Uint8Array(16 * 9 * 4);
+          const size = ${responsive} ? [width, height] : [16, 9];
+          files.set('/frame.json', JSON.stringify(${sequenced} ? [...size, mockSequence] : size));
+          const pixels = new Uint8Array(size[0] * size[1] * 4);
           const color = mockSequence === 1 ? [255,0,0,255] : [0,255,0,255];
           for (let i = 0; i < pixels.length; i += 4) pixels.set(color, i);
           files.set('/frame.rgba', pixels);
@@ -113,6 +114,10 @@ test("forwards mouse buttons, wheel, and primary drag events to the WASM runtime
   const page = await openPlayer(t);
   await page.setViewportSize({ width: 640, height: 480 });
   await page.waitForFunction(() => document.getElementById("game").dataset.frame);
+  await page.locator("#game").evaluate(canvas => {
+    canvas.style.width = "600px";
+    canvas.style.height = "360px";
+  });
 
   await page.mouse.click(320, 20);
   await page.mouse.move(320, 240);
@@ -130,8 +135,6 @@ test("forwards mouse buttons, wheel, and primary drag events to the WASM runtime
   assert.deepEqual(
     mouse.flatMap(event => event.MouseButton ? [event.MouseButton] : []),
     [
-      { button: "left", down: true, inside: false },
-      { button: "left", down: false, inside: false },
       { button: "right", down: true, inside: true },
       { button: "left", down: true, inside: true },
       { button: "left", down: false, inside: false },
@@ -156,4 +159,21 @@ test("forwards mouse buttons, wheel, and primary drag events to the WASM runtime
   const afterBlur = await page.evaluate(() => mockInputs.slice(mockInputs.findIndex(input => input.reset)));
   assert.ok(afterBlur.flatMap(input => input.pointers).every(event => event.device === "touch"));
   assert.ok(afterBlur.flatMap(input => input.mouse).every(event => !event.MouseButton?.down));
+});
+
+test("static games render tall and wide viewports without a fixed aspect ratio", async t => {
+  const page = await openPlayer(t, { responsive: true });
+  for (const [width, height] of [[300, 500], [1600, 400]]) {
+    await page.setViewportSize({ width, height });
+    const scale = Math.min(1, 1280 / Math.max(width, height));
+    const expected = [width * scale, height * scale];
+    await page.waitForFunction(([w, h]) => {
+      const canvas = document.getElementById("game");
+      return canvas.width === w && canvas.height === h;
+    }, expected);
+    await page.mouse.click(width - 5, height - 5);
+    await page.waitForFunction(aspect => mockInputs.some(input => input.pointers.some(event =>
+      event.phase === "end" && event.aspect === aspect && event.position.every(value => value > 0.9)
+    )), expected[0] / expected[1]);
+  }
 });

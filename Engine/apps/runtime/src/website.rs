@@ -20,6 +20,7 @@ use tungstenite::{Message, WebSocket, accept_hdr_with_config, protocol::WebSocke
 const MAX_CONNECTIONS: usize = 8;
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
+const MAX_FRAME_EDGE: u32 = 640;
 const MAX_INPUT: usize = 64 * 1024;
 
 const PLAYER_JS: &str = concat!(
@@ -275,6 +276,15 @@ fn parse_input(text: &str) -> Result<GameInput, String> {
     }
     Ok(input)
 }
+fn frame_extent(requested: Option<[u32; 2]>) -> [u32; 2] {
+    let [width, height] = engine_play::window_view_extent(requested.unwrap_or([WIDTH, HEIGHT]));
+    let divisor = width.max(height).max(MAX_FRAME_EDGE);
+    [
+        (width * MAX_FRAME_EDGE / divisor).max(1),
+        (height * MAX_FRAME_EDGE / divisor).max(1),
+    ]
+}
+
 fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
     let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root: PathBuf = temporary.path().join("game");
@@ -310,14 +320,20 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
             std::thread::sleep(wait);
         }
         let now = Instant::now();
+        let [width, height] = frame_extent(input.viewport);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "bounded render dimensions yield a representable projection aspect"
+        )]
+        let aspect = width as f32 / height as f32;
         game.step(now.duration_since(previous).as_secs_f64(), input)?;
         previous = now;
-        let scene = game.render_world(|world| scene_builder.build(world, 16.0 / 9.0, &models))?;
+        let scene = game.render_world(|world| scene_builder.build(world, aspect, &models))?;
         let mut frame = renderer
-            .render(WIDTH, HEIGHT, &scene)
+            .render(width, height, &scene)
             .map_err(|e| e.to_string())?
             .ok_or("Game renderer did not produce a frame")?;
-        ui.composite_rgba(WIDTH, HEIGHT, &mut frame.rgba8)?;
+        ui.composite_rgba(width, height, &mut frame.rgba8)?;
         let audio = game.take_stream_audio();
         let mut pixels = Vec::new();
         image::codecs::png::PngEncoder::new_with_quality(
@@ -325,11 +341,11 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
             image::codecs::png::CompressionType::Fast,
             image::codecs::png::FilterType::NoFilter,
         )
-        .write_image(&frame.rgba8, WIDTH, HEIGHT, image::ExtendedColorType::Rgba8)
+        .write_image(&frame.rgba8, width, height, image::ExtendedColorType::Rgba8)
         .map_err(|e| e.to_string())?;
         let mut packet = Vec::with_capacity(16 + pixels.len() + audio.len() * 4);
-        packet.extend_from_slice(&WIDTH.to_le_bytes());
-        packet.extend_from_slice(&HEIGHT.to_le_bytes());
+        packet.extend_from_slice(&width.to_le_bytes());
+        packet.extend_from_slice(&height.to_le_bytes());
         packet.extend_from_slice(
             &u32::try_from(pixels.len())
                 .map_err(|e| e.to_string())?
@@ -356,6 +372,15 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_extent_fits_wide_and_tall_viewports_within_the_stream_budget() {
+        assert_eq!(frame_extent(None), [640, 360]);
+        assert_eq!(frame_extent(Some([900, 300])), [640, 213]);
+        assert_eq!(frame_extent(Some([400, 800])), [320, 640]);
+        assert_eq!(frame_extent(Some([u32::MAX, u32::MAX])), [640, 640]);
+        assert_eq!(frame_extent(Some([0, 0])), [1, 1]);
+    }
 
     #[test]
     fn cross_origin_connections_are_rejected() {
@@ -579,6 +604,17 @@ run(globals())
             changed,
             "Python keyboard input must change the rendered game"
         );
+        client
+            .send(Message::Text(r#"{"viewport":[400,800]}"#.into()))
+            .unwrap();
+        let Message::Binary(frame) = client.read().unwrap() else {
+            panic!("Expected resized frame")
+        };
+        assert_eq!(u32::from_le_bytes(frame[..4].try_into().unwrap()), 320);
+        assert_eq!(u32::from_le_bytes(frame[4..8].try_into().unwrap()), 640);
+        let length = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
+        let resized = image::load_from_memory(&frame[16..16 + length]).unwrap();
+        assert_eq!((resized.width(), resized.height()), (320, 640));
         client.close(None).unwrap();
         assert!(server.join().unwrap().is_ok());
     }

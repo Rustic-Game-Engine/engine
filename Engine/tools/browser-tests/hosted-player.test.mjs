@@ -36,11 +36,15 @@ async function openPlayer(t, { error, invalidFrame = false } = {}) {
   });
   await page.routeWebSocket("ws://game.test/play", socket => {
     socket.onMessage(message => {
-      inputs.push(JSON.parse(message));
+      const input = JSON.parse(message);
+      inputs.push(input);
       if (error) { socket.send(JSON.stringify({ error })); return; }
       if (invalidFrame) { socket.send(Buffer.alloc(8)); return; }
       const frame = Buffer.alloc(16 + png.length);
-      frame.writeUInt32LE(640, 0); frame.writeUInt32LE(360, 4);
+      const [width, height] = input.viewport;
+      const scale = Math.min(1, 640 / Math.max(width, height));
+      frame.writeUInt32LE(Math.floor(width * scale), 0);
+      frame.writeUInt32LE(Math.floor(height * scale), 4);
       frame.writeUInt32LE(png.length, 8); frame.writeUInt32LE(0, 12);
       png.copy(frame, 16);
       socket.send(frame);
@@ -89,4 +93,20 @@ test("truncated transport frames fail visibly", async t => {
   const { page } = await openPlayer(t, { invalidFrame: true });
   await page.locator("#status").waitFor({ state: "visible" });
   assert.match(await page.locator("#status").textContent(), /Incomplete game frame/);
+});
+
+test("hosted games request and present frames at the viewport aspect", async t => {
+  const { page, inputs } = await openPlayer(t);
+  await page.setViewportSize({ width: 400, height: 800 });
+  await page.waitForFunction(() => {
+    const canvas = document.getElementById("game");
+    return canvas.width === 320 && canvas.height === 640;
+  });
+  assert.ok(inputs.some(input => input.viewport[0] === 400 && input.viewport[1] === 800));
+  await page.setViewportSize({ width: 900, height: 300 });
+  await page.waitForFunction(() => {
+    const canvas = document.getElementById("game");
+    return canvas.width === 640 && canvas.height === 213;
+  });
+  assert.ok(inputs.some(input => input.viewport[0] === 900 && input.viewport[1] === 300));
 });

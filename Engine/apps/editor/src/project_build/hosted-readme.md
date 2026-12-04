@@ -21,14 +21,14 @@ pass `--website-address 0.0.0.0:8080`. Static hosts such as GitHub Pages cannot 
 this package. Use the engine's Static WebAssembly mode for those hosts, with its
 smaller set of supported languages.
 
-The host renders 640 × 360 frames at up to 30 fps and streams PNG-compressed
-frames and stereo 48 kHz audio. Bandwidth depends on scene complexity; latency
-and bandwidth affect playability. Click/tap the canvas to enable browser audio.
+The host renders frames at the browser game area's aspect ratio with a 640-pixel
+maximum edge. It streams up to 30 PNG-compressed frames per second and stereo
+48 kHz audio. Bandwidth depends on scene complexity, and network latency affects
+playability. Click/tap the canvas to enable browser audio.
 Keyboard, mouse buttons, wheel, and touch input work over the game image.
 There is a maximum of eight connections, and idle connections time out after
-30 seconds. Each player has an
-independent simulation and temporary writable game copy; disconnecting removes
-that copy. Saves do not persist between connections. Game UI follows the native
+30 seconds. Each player has an independent simulation and temporary writable
+game copy. Disconnecting removes that copy. Saves do not persist between connections. Game UI follows the native
 runtime's HTML/CSS/PHP rendering rules. Microphone and device selection refer to
 the host, not the player's device; browser microphone forwarding is unavailable.
 

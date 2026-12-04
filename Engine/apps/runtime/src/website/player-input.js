@@ -30,13 +30,9 @@ function createGameInput(canvas, maxEvents = 1024) {
   }
 
   function gamePosition(event) {
-    const rect = canvas.getBoundingClientRect();
-    // Match object-fit: contain using the displayed frame's actual pixel ratio.
-    const ratio = canvas.width / canvas.height;
-    const width = Math.min(rect.width, rect.height * ratio);
-    const height = width / ratio;
-    const x = (event.clientX - rect.left - (rect.width - width) / 2) / width;
-    const y = (event.clientY - rect.top - (rect.height - height) / 2) / height;
+    const { left, top, width, height } = canvas.getBoundingClientRect();
+    const x = width ? (event.clientX - left) / width : -1;
+    const y = height ? (event.clientY - top) / height : -1;
     return { position: [x, y], inside: x >= 0 && x <= 1 && y >= 0 && y <= 1, width, height };
   }
 
@@ -83,7 +79,8 @@ function createGameInput(canvas, maxEvents = 1024) {
       if (!heldPointers.has(pointerId)) return;
       pointers.push({
         id: String(pointerId), device: pointerType === "touch" ? "touch" : "mouse",
-        phase: pointerPhase, position, pressure: event.pressure || 1, aspect: 16 / 9,
+        phase: pointerPhase, position, pressure: event.pressure || 1,
+        aspect: canvas.width / canvas.height,
       });
       if (pointerPhase === "end" || pointerPhase === "cancel") heldPointers.delete(pointerId);
       event.preventDefault();
