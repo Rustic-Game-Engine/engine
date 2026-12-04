@@ -33,6 +33,19 @@ fn bounded_extent([width, height]: [u64; 2]) -> [u32; 2] {
     })
 }
 
+/// Fits a configurable game image inside its window, retaining the transport limit.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn aspect_view_extent(extent: [u32; 2], aspect: f64) -> [u32; 2] {
+    if aspect.to_bits() == (16.0_f64 / 9.0).to_bits() {
+        return game_view_extent(extent);
+    }
+    let [width, height] = extent.map(|dimension| f64::from(dimension.max(1)));
+    let width = width.min(height * aspect);
+    let height = height.min(width / aspect);
+    let scale = (f64::from(MAX_GAME_DIMENSION) / width.max(height)).min(1.0);
+    [width, height].map(|dimension| (dimension * scale).max(1.0) as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

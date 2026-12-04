@@ -10,6 +10,7 @@ mod entity_services;
 pub mod frame_ring;
 #[cfg(feature = "native")]
 pub mod local_ipc;
+pub mod native_windows;
 mod physics;
 pub mod pointer_input;
 pub mod protocol;
@@ -40,8 +41,9 @@ pub use protocol::{
 };
 #[cfg(feature = "native")]
 pub use runtime_server::{
-    RuntimeServerConfig, RuntimeServerError, record_runtime_crash, run_runtime_server,
-    run_runtime_server_with_renderer, run_runtime_server_with_viewport_renderer,
+    RuntimeServerConfig, RuntimeServerError, record_runtime_crash, run_native_runtime_server,
+    run_runtime_server, run_runtime_server_with_renderer,
+    run_runtime_server_with_viewport_renderer,
 };
 pub use simulation::{
     ControlAck, ControlRequest, PlayMode, RuntimeSimulation, RuntimeState, SimulationError,

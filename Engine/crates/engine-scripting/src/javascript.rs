@@ -76,6 +76,8 @@ const BRIDGE: &str = r#"
     if (key === "isLoaded") return scene => rustic.query({op:"scene_is_loaded",scene});
     if (key === "getLoaded") return () => rustic.query({op:"scene_loaded"});
     if (key === "getActive") return () => rustic.query({op:"scene_active"});
+    if (key === "setWindowOptions") return (scene, options) => rustic.query({op:"window_scene_options", scene, options});
+    if (key === "openInWindow") return (scene, options) => rustic.query({op:"window_open", scene, options});
     if (key === "getEnvironment") return field => rustic.query(field===undefined?{op:"scene_environment"}:{op:"scene_environment_field",field});
     if (key === "setEnvironment") return settings => {
       if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new TypeError("environment settings must be an object");
@@ -89,7 +91,15 @@ const BRIDGE: &str = r#"
     if (key === "List") return (path="Game.scene") => Object.entries(state.scene_paths).filter(([name])=>name.startsWith((path||"Game.scene").replace(/[./]+$/,"")+".")).map(([,id])=>id);
     return state.scene_paths[String(key)];
   }});
-  Object.defineProperty(globalThis, "Game", {value:Object.freeze({scene, startRecording:(...a)=>RusticCapture.startRecording(...a),stopRecording:(...a)=>RusticCapture.stopRecording(...a),startHotMic:()=>RusticCapture.startHotMic(),stopHotMic:(...a)=>RusticCapture.stopHotMic(...a), setCurrentCamera: source => {
+  const windowApi = Object.freeze({
+    isSupported: () => rustic.query({op:"window_supported"}),
+    current: () => rustic.query({op:"window_current"}),
+    configure: (options, window) => rustic.query({op:"window_configure", options, window}),
+    minimize: window => rustic.query({op:"window_minimize", window}),
+    restore: window => rustic.query({op:"window_restore", window}),
+    close: window => rustic.query({op:"window_close", window})
+  });
+  Object.defineProperty(globalThis, "Game", {value:Object.freeze({scene, window:windowApi, startRecording:(...a)=>RusticCapture.startRecording(...a),stopRecording:(...a)=>RusticCapture.stopRecording(...a),startHotMic:()=>RusticCapture.startHotMic(),stopHotMic:(...a)=>RusticCapture.stopHotMic(...a), setCurrentCamera: source => {
     if (typeof source !== "string") throw new TypeError("expected a camera path or entity ID");
     commands.push({op:"set_current_camera", source});
   }}), writable:false, configurable:false});

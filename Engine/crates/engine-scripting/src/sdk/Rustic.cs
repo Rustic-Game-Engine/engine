@@ -404,6 +404,8 @@ sealed class SceneApi {
     public bool isLoaded(string scene)=>Rustic.Query(new{op="scene_is_loaded",scene}).GetBoolean();
     public string[] getLoaded()=>Rustic.Query(new{op="scene_loaded"}).EnumerateArray().Select(v=>v.GetString()!).ToArray();
     public string? getActive()=>Rustic.Query(new{op="scene_active"}).GetString();
+    public void setWindowOptions(string scene, object options)=>Rustic.Query(new{op="window_scene_options",scene,options});
+    public uint openInWindow(string scene, object? options=null)=>Rustic.Query(new{op="window_open",scene,options}).GetUInt32();
     public JsonElement getEnvironment(string field)=>Rustic.Query(new{op="scene_environment_field",field});
     public JsonElement getEnvironment() => Rustic.Query(new {op="scene_environment"});
     public JsonElement setEnvironment(object settings) => Rustic.Query(new {op="scene_environment", settings});
@@ -412,12 +414,21 @@ sealed class SceneApi {
     public string? Find(string path) => State.TryGetProperty(path, out var value) ? value.GetString() : null;
     public IEnumerable<string> List(string path="Game.scene") => State.EnumerateObject().Where(x => x.Name.StartsWith((string.IsNullOrEmpty(path)?"Game.scene":path)+".")).Select(x => x.Value.GetString()!);
 }
+sealed class WindowApi {
+    public bool isSupported()=>Rustic.Query(new{op="window_supported"}).GetBoolean();
+    public uint current()=>Rustic.Query(new{op="window_current"}).GetUInt32();
+    public void configure(object options, uint? window=null)=>Rustic.Query(new{op="window_configure",options,window});
+    public void minimize(uint? window=null)=>Rustic.Query(new{op="window_minimize",window});
+    public void restore(uint? window=null)=>Rustic.Query(new{op="window_restore",window});
+    public void close(uint? window=null)=>Rustic.Query(new{op="window_close",window});
+}
 sealed class GameApi {
     public Rustic.CaptureHandle startRecording(string? path=null,string source="game")=>new(Rustic.Query(new{op="capture_recording_start",path,source}).GetString()!,true);
     public void stopRecording(Rustic.CaptureHandle? handle=null)=>Rustic.Query(new{op="capture_recording_stop",id=handle?.Id});
     public Rustic.CaptureHandle startHotMic()=>new(Rustic.Query(new{op="capture_mic_start"}).GetString()!,false);
     public void stopHotMic(Rustic.CaptureHandle? handle=null)=>Rustic.Query(new{op="capture_mic_stop",id=handle?.Id});
     public SceneApi scene { get; } = new();
+    public WindowApi window { get; } = new();
     private readonly List<object> commands;
     public GameApi(List<object> commands) => this.commands = commands;
     public void SetCurrentCamera(string source) => commands.Add(new { op="set_current_camera", source });
@@ -434,6 +445,8 @@ sealed class CanonicalScenePath : System.Dynamic.DynamicObject {
     public bool isLoaded(string scene)=>Rustic.Game.scene.isLoaded(scene);
     public string[] getLoaded()=>Rustic.Game.scene.getLoaded();
     public string? getActive()=>Rustic.Game.scene.getActive();
+    public void setWindowOptions(string scene, object options)=>Rustic.Game.scene.setWindowOptions(scene,options);
+    public uint openInWindow(string scene, object? options=null)=>Rustic.Game.scene.openInWindow(scene,options);
     public CanonicalScenePath(string source="game.scene") { this.source=source; }
     public CanonicalScenePath this[string name] => new(source+"."+name);
     public override bool TryGetMember(System.Dynamic.GetMemberBinder binder,out object? result) { result=this[binder.Name];return true; }
@@ -652,4 +665,5 @@ sealed class CanonicalGlobalApi {
 sealed class CanonicalGame {
     public CanonicalScenePath scene { get; } = new();
     public CanonicalGlobalApi rustic { get; } = new();
+    public WindowApi window => Rustic.Game.window;
 }

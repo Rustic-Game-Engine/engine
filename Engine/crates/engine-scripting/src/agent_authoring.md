@@ -70,7 +70,7 @@ These are `scene_create` paths relative to the configured scenes directory. Runt
 
 Keep progression, settings, selected map and transition destination in an appropriate global/session service when they must survive a switch. Keep map rules in scene scope and actor behavior in object scope. Do not preserve stale entity UUIDs or scene-owned object references across unload; reacquire destination objects after activation. Avoid attaching the same transition controller globally and to each scene, which can trigger duplicate transitions.
 
-Use Rustic's documented runtime behavior: `game.scene.load` explicitly retains a scene but does not activate it; `switchTo` selects it and can load a saved destination automatically. Automatically loaded scenes unload when switched away from; explicitly loaded scenes and the initial Play scene remain loaded until explicitly unloaded. Inactive retained scenes do not tick or render. Do not promise simultaneous gameplay/rendering of several loaded worlds or assume a persistent UI scene renders over a map. Choose intentional retention or reset behavior and release scenes that no longer need their state. Unloading the active scene clears selection, so arrange a valid destination rather than leaving a blank view. Switching to the same scene preserves its state; it is not a restart API. Consult the scene-lifecycle guide for the supported unload/reload sequence when a fresh restart is required.
+Use Rustic's documented runtime behavior: `game.scene.load` explicitly retains a scene but does not activate it; `switchTo` selects it and can load a saved destination automatically. Automatically loaded scenes unload when switched away from; explicitly loaded scenes and the initial Play scene remain loaded until explicitly unloaded. Retained scenes pause while undisplayed. Native desktop play can run additional scenes in separate windows through `game.scene.openInWindow`. A persistent UI scene requires its own window or UI authored for the current main scene. Choose intentional retention or reset behavior and release scenes that no longer need their state. Unloading the active scene clears selection, so arrange a valid destination rather than leaving a blank view. Switching to the same scene preserves its state; it is not a restart API. Consult the scene-lifecycle guide for the supported unload/reload sequence when a fresh restart is required.
 
 A loading screen must have time to become visible before requesting expensive destination work. Activation happens at runtime boundaries; switching twice in one callback is not evidence that the intermediate screen rendered. Verify an actual frame of Loading and then the destination. Do not invent an asynchronous loader, percentage API, background streaming or progress values. If the current loading API blocks, report that limitation and use truthful loading feedback; do not claim smooth animation or measured progress without evidence. Keep a recoverable menu/retry route for failed destinations instead of an endless spinner.
 
@@ -175,6 +175,25 @@ or `EffectBirth`, `EffectCollision`, `EffectDeath`. Each event supplies an xyz
 position argument and uses the existing bounded signal queue. Completion is
 meaningful for non-looping effects. Cosmetic particle contacts do not apply
 authoritative damage or physics forces.
+
+## Native game windows
+
+Use `game.window.isSupported()` before requesting native window operations from a
+shared script. Embedded agent play and browser play return false. Use editor
+New Window or Standalone play to verify real window size, display mode and
+monitor placement. The plugin's captured play frame follows the main scene,
+so inspect secondary windows on the desktop.
+
+Use `game.window.configure({mode="windowed", aspectRatio={16, 10}, minSize={640, 400}})`
+in a Lua scene startup script. Modes are `windowed`, `borderlessWindowed` and
+`fullscreen`. `spanDisplays=true` requests a single borderless window across
+connected displays. `game.scene.setWindowOptions(scene, options)` configures a
+saved or loaded scene for this play session. `game.scene.openInWindow(scene, options)`
+returns a secondary window ID. Pass it to `configure`, `minimize`, `restore` or
+`close`. ID `0` targets the main window. With no ID, the operation targets the
+calling scene's window. Closing `0` stops play and follows the normal runtime
+change review. Look for `runtime.window` warnings when the desktop cannot apply
+a request.
 
 ## Packaging a Windows game
 

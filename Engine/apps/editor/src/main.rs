@@ -510,12 +510,16 @@ impl EditorApp {
                 self.console.push(ConsoleEntry::from_runtime(event));
             }
             if play.has_exited().unwrap_or(true) {
-                self.log(
-                    Severity::Error,
-                    "runtime",
-                    "Runtime exited; authoring document is intact",
-                );
-                self.play = None;
+                if play.stopped() {
+                    self.stop_play();
+                } else {
+                    self.log(
+                        Severity::Error,
+                        "runtime",
+                        "Runtime exited; authoring document is intact",
+                    );
+                    self.play = None;
+                }
             }
         }
     }

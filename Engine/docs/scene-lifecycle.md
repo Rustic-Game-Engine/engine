@@ -127,6 +127,9 @@ the saved file and starts fresh. Switching to the same scene keeps its state.
 Scenes loaded explicitly with `load`, and the initial Play scene, stay loaded
 when you switch away. Call `unload` to release those scenes yourself.
 
+A scene displayed in a secondary native window runs alongside the selected main scene.
+See [native game windows](game-windows.md) for opening, configuring and closing those windows.
+
 ## Calls and results
 
 | Call | Result |
@@ -147,8 +150,7 @@ of the callback; copy strings if keeping them across callbacks.
 ## Lifetime and transitions
 
 Loading allocates only that scene's live world. Switching preserves explicitly
-loaded worlds, edits and script state. Inactive explicitly loaded scenes do not
-tick or render; switching back resumes them without rerunning Start. Unloading releases a scene
+loaded worlds, edits and script state. Explicitly loaded scenes pause while undisplayed; switching back resumes them without rerunning Start. Unloading releases a scene
 instead of caching it. Reloading reads the saved file and starts fresh.
 
 Calls update the loaded set and selected name synchronously, so loading and then

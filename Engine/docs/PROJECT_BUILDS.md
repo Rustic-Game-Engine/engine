@@ -21,7 +21,7 @@ The standard installer uses Inno Setup. If your game uses C# behaviors, install 
 
 Setup installs per user into `%LOCALAPPDATA%\Programs\<Application name>`, adds a Start menu shortcut and an uninstaller, and optionally offers a desktop shortcut. The generated `installer.iss` is kept at the build root for inspection. The setup icon customizes the installer, not the game executable's embedded icon. These are unsigned builds; signing and store publication are separate steps.
 
-The game opens its own window and isolated simulation, forwards keyboard, primary mouse and touch input, and stops the simulation when the window closes. Logs are written under `%LOCALAPPDATA%\RusticGames\<Application name>\logs` on Windows. Lua 5.4, JavaScript and HTML/CSS script support are bundled. Available sibling DLLs and `rustic-luau-host.exe` are copied. Other external script languages still require their supported toolchains on the player's machine; test the result on a clean machine.
+The game opens a native window and an isolated simulation. Each game window receives keyboard, mouse and touch input. Closing the main window stops the simulation. Use the [native game window APIs](game-windows.md) to configure display modes, resize limits and secondary scene windows. Logs are written under `%LOCALAPPDATA%\RusticGames\<Application name>\logs` on Windows. Lua 5.4, JavaScript and HTML/CSS script support are bundled. Available sibling DLLs and `rustic-luau-host.exe` are copied. Other external script languages still require their supported toolchains on the player's machine; test the result on a clean machine.
 
 The camera follows the game window's aspect ratio. Resize the game to a tall or
 wide window to check framing and pointer alignment.

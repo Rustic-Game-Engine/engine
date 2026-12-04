@@ -64,6 +64,10 @@ class SceneApi:
     def isLoaded(self,scene): return rustic.query({"op":"scene_is_loaded","scene":scene})
     def getLoaded(self): return rustic.query({"op":"scene_loaded"})
     def getActive(self): return rustic.query({"op":"scene_active"})
+    def setWindowOptions(self, scene, options):
+        return rustic.query(dict(op="window_scene_options", scene=scene, options=options))
+    def openInWindow(self, scene, options=None):
+        return rustic.query(dict(op="window_open", scene=scene, options=options))
     def getEnvironment(self,field=None): return rustic.query({"op":"scene_environment"} if field is None else dict(op="scene_environment_field",field=field))
     def setEnvironment(self, settings): return rustic.query({"op":"scene_environment", "settings":settings})
     def setSkyTexture(self, path): return self.setEnvironment({"sky_image":path})
@@ -73,6 +77,15 @@ class SceneApi:
         prefix = (path or "Game.scene").rstrip("./") + "."
         return [entity for name, entity in self.state.items() if name.startswith(prefix)]
 
+class WindowApi:
+    def isSupported(self): return rustic.query(dict(op="window_supported"))
+    def current(self): return rustic.query(dict(op="window_current"))
+    def configure(self, options, window=None):
+        return rustic.query(dict(op="window_configure", options=options, window=window))
+    def minimize(self, window=None): return rustic.query(dict(op="window_minimize", window=window))
+    def restore(self, window=None): return rustic.query(dict(op="window_restore", window=window))
+    def close(self, window=None): return rustic.query(dict(op="window_close", window=window))
+
 class GameApi:
     def setCurrentCamera(self, source):
         instance.commands.append({"op":"set_current_camera","source":source})
@@ -80,6 +93,7 @@ class GameApi:
 rustic = RusticApi()
 Game = GameApi()
 Game.scene = SceneApi()
+Game.window = WindowApi()
 
 def run(callbacks):
     for line in sys.stdin:
@@ -653,7 +667,7 @@ class ApiPath:
             self.children[name]=ApiPath(self.source+'.'+name,self.category,(self.file_path+'/' if self.file_path else '')+name if self.category=='file' else None)
         return self.children[name]
     def __getattr__(self,name):
-        if self.source=='game.scene' and name in ('load','unload','switchTo','isLoaded','getLoaded','getActive'): return getattr(Game.scene,name)
+        if self.source=='game.scene' and name in ('load','unload','switchTo','isLoaded','getLoaded','getActive','setWindowOptions','openInWindow'): return getattr(Game.scene,name)
         if name in ('EditAttribute','edit_attribute'):
             return lambda attribute,value: ObjectPath(self.source).EditAttribute(attribute,value)
         binding=_path_methods[self.category].get(name)
@@ -688,7 +702,7 @@ class GlobalApi:
         if name=='setCurrentCamera': return lambda obj: Game.setCurrentCamera(obj.source if isinstance(obj,ApiPath) else obj)
         return getattr(rustic,name)
 class CanonicalGame:
-    def __init__(self): self.scene=ApiPath('game.scene','scene'); self.rustic=GlobalApi()
+    def __init__(self): self.scene=ApiPath('game.scene','scene'); self.window=Game.window; self.rustic=GlobalApi()
 game=CanonicalGame()
 
 # Scene effects extend the existing Effects tween helpers.

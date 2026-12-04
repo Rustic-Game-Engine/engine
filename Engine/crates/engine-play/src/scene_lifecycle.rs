@@ -5,13 +5,13 @@ use super::{
     Path, PathBuf, RuntimeBehavior, RuntimeChangeSet, SceneRuntime, SceneWorld, ScriptId,
     ScriptReference, VecDeque, load_scene, push_log,
 };
+use crate::native_windows::{GameWindowId, PRIMARY_WINDOW, WindowState};
 use engine_world::{SceneDocument, SceneId};
 
 #[derive(Clone, Default)]
 pub(super) struct SceneIo {
     pub logs: Arc<Mutex<VecDeque<(String, String)>>>,
     pub dropped_logs: Arc<Mutex<u64>>,
-    pub input_keys: Arc<Mutex<BTreeSet<String>>>,
 }
 
 #[derive(Clone)]
@@ -22,6 +22,7 @@ pub(super) struct LoadedScene {
     pub gameplay: Arc<Mutex<GameplayContext>>,
     pub startup_scripts: Vec<ScriptReference>,
     pub valid: bool,
+    pub input_keys: Arc<Mutex<BTreeSet<String>>>,
     auto_loaded: bool,
     source_path: Option<PathBuf>,
 }
@@ -36,6 +37,7 @@ impl LoadedScene {
             gameplay: Arc::default(),
             startup_scripts: document.startup_scripts,
             valid: true,
+            input_keys: Arc::default(),
             auto_loaded: false,
             source_path: None,
         })
@@ -49,6 +51,7 @@ impl LoadedScene {
             gameplay: Arc::default(),
             startup_scripts: Vec::new(),
             valid: false,
+            input_keys: Arc::default(),
             auto_loaded: false,
             source_path: None,
         }
@@ -60,6 +63,7 @@ pub(super) struct SceneRegistry {
     pub loaded: BTreeMap<String, LoadedScene>,
     pub active: Option<String>,
     closing: bool,
+    windows: Option<WindowState>,
     pub empty_world: Arc<Mutex<SceneWorld>>,
     pub empty_gameplay: Arc<Mutex<GameplayContext>>,
 }
@@ -111,25 +115,17 @@ impl SceneRegistry {
             }
             "scene_is_loaded" => Ok(serde_json::json!(self.loaded.contains_key(scene))),
             "scene_switch" => {
-                let target = if self.loaded.contains_key(scene) {
-                    scene.to_owned()
-                } else if let Some(loaded) = self
-                    .loaded
-                    .values()
-                    .find(|loaded| loaded.source_path.as_deref() == Some(Path::new(scene)))
+                let (target, document) = self.resolve_target(root, scene)?;
+                if self
+                    .windows
+                    .as_ref()
+                    .is_some_and(|windows| windows.id_for_scene(&target) != PRIMARY_WINDOW)
                 {
-                    loaded.name.clone()
-                } else {
-                    let (document, path) = resolve_saved_scene(root, scene)?;
-                    if let Some(existing) = self.loaded.get(&document.name) {
-                        if existing.id != document.id {
-                            return Err("a different scene with this name is already loaded".into());
-                        }
-                        existing.name.clone()
-                    } else {
-                        self.insert_saved(document, path, true)?
-                    }
-                };
+                    return Err("close the scene's secondary window before switching to it".into());
+                }
+                if let Some((document, path)) = document {
+                    self.insert_saved(document, path, true)?;
+                }
                 // Resolve and validate the destination before releasing the current scene.
                 if self.active.as_ref() != Some(&target)
                     && let Some(previous) = self.active.as_ref()
@@ -144,6 +140,12 @@ impl SceneRegistry {
                 Ok(serde_json::Value::Null)
             }
             "scene_unload" => {
+                if let Some(windows) = &mut self.windows {
+                    let id = windows.id_for_scene(scene);
+                    if id != PRIMARY_WINDOW {
+                        windows.close(id);
+                    }
+                }
                 self.loaded
                     .remove(scene)
                     .ok_or_else(|| format!("scene `{scene}` is not loaded"))?;
@@ -154,6 +156,148 @@ impl SceneRegistry {
             }
             _ => Err(format!("unknown scene operation `{op}`")),
         }
+    }
+
+    fn resolve_target(
+        &self,
+        root: &Path,
+        source: &str,
+    ) -> Result<(String, Option<(SceneDocument, PathBuf)>), String> {
+        if let Some(loaded) = self.loaded.get(source).or_else(|| {
+            self.loaded
+                .values()
+                .find(|loaded| loaded.source_path.as_deref() == Some(Path::new(source)))
+        }) {
+            return Ok((loaded.name.clone(), None));
+        }
+        let (document, path) = resolve_saved_scene(root, source)?;
+        let name = document.name.clone();
+        if let Some(existing) = self.loaded.get(&name) {
+            if existing.id != document.id {
+                return Err("a different scene with this name is already loaded".into());
+            }
+            return Ok((name, None));
+        }
+        Ok((name, Some((document, path))))
+    }
+
+    fn close_window(&mut self, id: GameWindowId) {
+        if let Some(scene) = self.windows.as_mut().and_then(|windows| windows.close(id))
+            && let Some(loaded) = self.loaded.get(&scene)
+        {
+            if loaded.auto_loaded {
+                self.loaded.remove(&scene);
+            } else {
+                if let Ok(mut keys) = loaded.input_keys.lock() {
+                    keys.clear();
+                }
+                if let Ok(mut context) = loaded.gameplay.lock() {
+                    context.pointer_input = crate::pointer_input::PointerInput::default();
+                    context.window_input = crate::window_input::WindowInput::default();
+                }
+            }
+        }
+    }
+
+    pub fn window_query(
+        &mut self,
+        root: &Path,
+        owner_scene: &str,
+        query: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let op = query["op"].as_str().ok_or("window operation is missing")?;
+        if op == "window_supported" {
+            return Ok(serde_json::json!(self.windows.is_some()));
+        }
+        if self.closing {
+            return Err("window operations are unavailable during teardown".into());
+        }
+        let windows = self
+            .windows
+            .as_ref()
+            .ok_or("window operations require native game play")?;
+        if windows.close_game {
+            return Err("the game is closing".into());
+        }
+        if matches!(op, "window_open" | "window_scene_options") {
+            let source = query["scene"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .ok_or("scene must be a nonempty name or relative project path")?;
+            let (scene, document) = self.resolve_target(root, source)?;
+            let scene_id = document
+                .as_ref()
+                .map(|(document, _)| document.id)
+                .or_else(|| self.loaded.get(&scene).map(|loaded| loaded.id));
+            let mut options = windows.settings.get(&scene_id).copied().unwrap_or_default();
+            if let Some(value) = query.get("options").filter(|value| !value.is_null()) {
+                options = options.updated(value)?;
+            } else if op == "window_scene_options" {
+                return Err("window options are required".into());
+            }
+            if op == "window_scene_options" {
+                if let Some(windows) = &mut self.windows {
+                    windows.settings.insert(scene_id, options);
+                }
+                return Ok(serde_json::Value::Null);
+            }
+            if self.active.as_deref() == Some(&scene)
+                || windows.id_for_scene(&scene) != PRIMARY_WINDOW
+            {
+                return Err("the scene is already displayed in a window".into());
+            }
+            // Reserve the ID before loading. Roll it back if the saved scene cannot be loaded.
+            let windows = self
+                .windows
+                .as_mut()
+                .ok_or("window operations require native game play")?;
+            let id = windows.open(scene.clone())?;
+            if let Some((document, path)) = document
+                && let Err(error) = self.insert_saved(document, path, true)
+            {
+                self.close_window(id);
+                return Err(error);
+            }
+            if let Some(windows) = &mut self.windows {
+                windows.settings.insert(scene_id, options);
+            }
+            return Ok(serde_json::json!(id));
+        }
+        let id = match query.get("window").filter(|value| !value.is_null()) {
+            Some(value) => serde_json::from_value::<GameWindowId>(value.clone())
+                .map_err(|_| "window must be a nonnegative integer ID")?,
+            None => windows.id_for_scene(owner_scene),
+        };
+        let windows = self
+            .windows
+            .as_mut()
+            .ok_or("window operations require native game play")?;
+        let scene = if id == PRIMARY_WINDOW {
+            self.active.clone().unwrap_or_default()
+        } else {
+            windows
+                .secondary
+                .get(&id)
+                .cloned()
+                .ok_or("unknown or closed window ID")?
+        };
+        let scene_id = self.loaded.get(&scene).map(|loaded| loaded.id);
+        match op {
+            "window_current" => return Ok(serde_json::json!(id)),
+            "window_configure" => {
+                let options = windows
+                    .settings
+                    .get(&scene_id)
+                    .copied()
+                    .unwrap_or_default()
+                    .updated(&query["options"])?;
+                windows.settings.insert(scene_id, options);
+            }
+            "window_minimize" | "window_restore" => windows.minimize(id, op == "window_minimize"),
+            "window_close" => self.close_window(id),
+            _ => return Err(format!("unknown window operation `{op}`")),
+        }
+        Ok(serde_json::Value::Null)
     }
 }
 
@@ -256,6 +400,10 @@ pub(crate) struct RuntimeScripts {
 
 impl RuntimeScripts {
     pub fn load(root: &Path, bytes: &[u8]) -> Result<Self, String> {
+        Self::load_with_windows(root, bytes, false)
+    }
+
+    pub fn load_with_windows(root: &Path, bytes: &[u8], native: bool) -> Result<Self, String> {
         let loaded = match load_scene(bytes) {
             Ok(scene) => LoadedScene::from_document(scene.document)?,
             Err(error) if root.join("config/scripts.ron").is_file() => {
@@ -266,6 +414,7 @@ impl RuntimeScripts {
         let scenes = Arc::new(Mutex::new(SceneRegistry::default()));
         {
             let mut registry = scenes.lock().map_err(|_| "scene lock poisoned")?;
+            registry.windows = native.then(WindowState::default);
             registry.active = Some(loaded.name.clone());
             registry.loaded.insert(loaded.name.clone(), loaded.clone());
         }
@@ -298,7 +447,7 @@ impl RuntimeScripts {
             gameplay,
             behaviors: Vec::new(),
             world,
-            input_keys: Arc::clone(&self.io.input_keys),
+            input_keys: Arc::default(),
             logs: Arc::clone(&self.io.logs),
             dropped_logs: Arc::clone(&self.io.dropped_logs),
             valid_scene: false,
@@ -308,8 +457,14 @@ impl RuntimeScripts {
     }
 
     fn sync_scenes(&mut self) {
-        let (loaded, selected) = match self.scenes.lock() {
-            Ok(registry) => (registry.loaded.clone(), registry.active.clone()),
+        let (loaded, selected, displayed) = match self.scenes.lock() {
+            Ok(registry) => (
+                registry.loaded.clone(),
+                registry.active.clone(),
+                registry.windows.as_ref().map_or_else(Vec::new, |windows| {
+                    windows.secondary.values().cloned().collect()
+                }),
+            ),
             Err(_) => return,
         };
         // Destroy removed/reloaded instances before releasing their worlds and VMs.
@@ -346,6 +501,7 @@ impl RuntimeScripts {
                     context.runtime.signals.discard_pending_signal(name);
                 }
             }
+            previous.set_input_keys(Vec::new());
             if active_kept {
                 self.inactive.insert(previous.name.clone(), previous);
             } else {
@@ -378,9 +534,45 @@ impl RuntimeScripts {
                 context.window_input = window_input;
             }
         }
+        self.sync_secondary_scenes(&loaded, displayed);
         for behavior in &mut self.globals {
             if let Ok(mut host) = behavior.host().lock() {
                 host.refresh_scene_context();
+            }
+        }
+    }
+
+    fn sync_secondary_scenes(
+        &mut self,
+        loaded: &BTreeMap<String, LoadedScene>,
+        displayed: Vec<String>,
+    ) {
+        for name in displayed {
+            if self.inactive.contains_key(&name) {
+                continue;
+            }
+            if let Some(scene) = loaded.get(&name) {
+                match SceneRuntime::load(&self.root, scene, &self.scenes, &self.io, false) {
+                    Ok(runtime) => {
+                        self.inactive.insert(name, runtime);
+                    }
+                    Err(error) => {
+                        push_log(
+                            &self.io.logs,
+                            &self.io.dropped_logs,
+                            "error",
+                            &format!("scene `{name}` window startup failed: {error}"),
+                        );
+                        if let Ok(mut registry) = self.scenes.lock()
+                            && let Some(windows) = &registry.windows
+                        {
+                            let id = windows.id_for_scene(&name);
+                            if id != PRIMARY_WINDOW {
+                                registry.close_window(id);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -408,6 +600,26 @@ impl RuntimeScripts {
             }
         }
         self.active.behaviors = scene_behaviors;
+        let secondary = self
+            .scenes
+            .lock()
+            .ok()
+            .and_then(|registry| {
+                registry
+                    .windows
+                    .as_ref()
+                    .map(|windows| windows.secondary.values().cloned().collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+        for name in secondary {
+            if let Some(runtime) = self.inactive.get_mut(&name) {
+                if fixed {
+                    runtime.fixed_update(delta);
+                } else {
+                    runtime.frame_update(delta);
+                }
+            }
+        }
         self.sync_scenes();
     }
     pub fn fixed_update(&mut self, delta: f64) {
@@ -456,6 +668,17 @@ impl RuntimeScripts {
         if let Ok(mut context) = self.active.gameplay.lock() {
             context.window_input.begin_frame();
         }
+        if let Ok(registry) = self.scenes.lock()
+            && let Some(windows) = &registry.windows
+        {
+            for scene in windows.secondary.values() {
+                if let Some(runtime) = self.inactive.get(scene)
+                    && let Ok(mut context) = runtime.gameplay.lock()
+                {
+                    context.window_input.begin_frame();
+                }
+            }
+        }
     }
     pub fn pointer_input(&mut self, events: Vec<crate::pointer_input::PointerEvent>) {
         if let Ok(mut context) = self.active.gameplay.lock() {
@@ -470,6 +693,73 @@ impl RuntimeScripts {
                 .event(crate::window_input::WindowInputEvent::CancelMouse);
         }
     }
+    #[cfg(feature = "native")]
+    pub fn window_views(
+        &self,
+        primary_aspect: Option<f64>,
+    ) -> (
+        bool,
+        BTreeMap<GameWindowId, crate::native_windows::WindowView>,
+    ) {
+        self.scenes
+            .lock()
+            .ok()
+            .and_then(|registry| {
+                registry.windows.as_ref().map(|windows| {
+                    (
+                        windows.close_game,
+                        windows.views(registry.active.as_deref(), primary_aspect, |scene| {
+                            registry.loaded.get(scene).map(|loaded| loaded.id)
+                        }),
+                    )
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    #[cfg(feature = "native")]
+    pub fn window_feedback(
+        &mut self,
+        id: GameWindowId,
+        feedback: crate::native_windows::WindowFeedback,
+    ) {
+        if feedback.closed
+            && let Ok(mut registry) = self.scenes.lock()
+        {
+            registry.close_window(id);
+        }
+        let runtime = if id == PRIMARY_WINDOW {
+            (self.active.name == feedback.scene).then_some(&mut self.active)
+        } else {
+            self.inactive.get_mut(&feedback.scene)
+        };
+        if let Some(runtime) = runtime
+            && let Ok(mut context) = runtime.gameplay.lock()
+        {
+            for event in feedback.input {
+                context.window_input.event(event);
+            }
+            if feedback.reset_pointer || feedback.closed {
+                context.pointer_input.reset();
+            }
+            if !feedback.closed {
+                context.pointer_input.enqueue(feedback.pointer);
+            }
+        }
+    }
+
+    #[cfg(feature = "native")]
+    pub fn render_secondary<T>(
+        &self,
+        scene: &str,
+        render: impl FnOnce(&SceneWorld) -> T,
+    ) -> Result<Option<T>, String> {
+        self.inactive
+            .get(scene)
+            .map(|runtime| runtime.render_world(render))
+            .transpose()
+    }
+
     pub fn drain_logs(&self) -> Vec<(String, String)> {
         self.active.drain_logs()
     }
@@ -526,6 +816,196 @@ mod tests {
             .lock()
             .unwrap()
             .query(root, &serde_json::json!({"op":op,"scene":scene}))
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "exercise startup scripts and scene-local window lifetime together"
+    )]
+    fn scene_windows_run_their_own_scripts_and_keep_individual_settings() {
+        use engine_scripting::{
+            ScriptApiVersion, ScriptLanguage, ScriptManifest, ScriptManifestEntry,
+        };
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        for directory in ["scene", "config", "scripts"] {
+            std::fs::create_dir(temp.path().join(directory)).unwrap();
+        }
+        let main_script = ScriptId::new();
+        let panel_script = ScriptId::new();
+        let manifest = ScriptManifest {
+            format_version: engine_scripting::CURRENT_SCRIPT_MANIFEST_VERSION,
+            scripts: [(main_script, "main"), (panel_script, "panel")]
+                .into_iter()
+                .map(|(id, file)| ScriptManifestEntry {
+                    id,
+                    language: ScriptLanguage::Lua54,
+                    relative_path: format!("scripts/{file}.lua").into(),
+                    api_version: ScriptApiVersion::CURRENT,
+                    public_properties: Vec::new(),
+                })
+                .collect(),
+        };
+        std::fs::write(
+            temp.path().join("config/scripts.ron"),
+            ron::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            temp.path().join("scripts/main.lua"),
+            r#"
+return { Start = function()
+    assert(game.window.isSupported())
+    assert(game.window.current() == 0)
+    game.window.configure({aspectRatio={16, 10}, minSize={320, 200}, maxSize={960, 600}})
+    local panel = game.scene.openInWindow("scene/panel.scene", {aspectRatio={1, 1}})
+    game.window.configure({mode="borderlessWindowed", maxSize={640, 640}}, panel)
+    assert(game.scene.getActive() == "Main")
+end }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            temp.path().join("scripts/panel.lua"),
+            r#"
+return {
+  Start = function()
+    assert(game.window.current() > 0)
+    game.window.minimize()
+  end,
+  Update = function(dt)
+    print("panel updated")
+    game.window.close()
+  end
+}
+"#,
+        )
+        .unwrap();
+        let mut panel = SceneDocument::new("Panel");
+        panel
+            .startup_scripts
+            .push(ScriptReference::new(panel_script));
+        save_scene_atomic(temp.path().join("scene/panel.scene"), &panel).unwrap();
+        let mut main = SceneDocument::new("Main");
+        main.startup_scripts.push(ScriptReference::new(main_script));
+
+        let mut runtime =
+            RuntimeScripts::load_with_windows(temp.path(), &main.to_bytes().unwrap(), true)
+                .unwrap();
+        {
+            let logs = runtime.drain_logs();
+            assert!(logs.iter().all(|(level, _)| level != "error"), "{logs:?}");
+            let mut registry = runtime.scenes.lock().unwrap();
+            let windows = registry.windows.as_ref().unwrap();
+            assert_eq!(windows.settings[&Some(main.id)].min_size, Some([320, 200]));
+            assert_eq!(windows.settings[&Some(main.id)].max_size, Some([960, 600]));
+            assert_eq!(windows.settings[&Some(panel.id)].max_size, Some([640, 640]));
+            assert_eq!(
+                windows.settings[&Some(panel.id)].mode,
+                crate::native_windows::WindowMode::BorderlessWindowed
+            );
+            assert_eq!(windows.secondary.get(&1).map(String::as_str), Some("Panel"));
+            assert!(windows.minimize_requests[&1].1);
+            assert!(
+                registry
+                    .query(temp.path(), &json!({"op":"scene_switch","scene":"Panel"}))
+                    .is_err()
+            );
+        }
+        runtime.frame_update(0.016);
+        assert!(
+            runtime
+                .drain_logs()
+                .iter()
+                .any(|(_, message)| message == "panel updated")
+        );
+        let mut registry = runtime.scenes.lock().unwrap();
+        assert_eq!(registry.active.as_deref(), Some("Main"));
+        assert!(!registry.loaded.contains_key("Panel"));
+        assert!(
+            registry
+                .window_query(
+                    temp.path(),
+                    "Main",
+                    &json!({"op":"window_restore","window":1})
+                )
+                .is_err()
+        );
+        assert_eq!(
+            registry
+                .window_query(
+                    temp.path(),
+                    "Main",
+                    &json!({"op":"window_open","scene":"Panel"})
+                )
+                .unwrap(),
+            json!(2)
+        );
+        assert_eq!(
+            registry.windows.as_ref().unwrap().settings[&Some(panel.id)].max_size,
+            Some([640, 640])
+        );
+    }
+
+    #[test]
+    fn window_options_validate_atomically_and_require_native_play() {
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let mut registry = SceneRegistry::default();
+        let configure = json!({"op":"window_configure", "options":{"minSize":[400,300]}});
+        assert_eq!(
+            registry
+                .window_query(temp.path(), "Main", &json!({"op":"window_supported"}))
+                .unwrap(),
+            false
+        );
+        assert!(
+            registry
+                .window_query(temp.path(), "Main", &configure)
+                .is_err()
+        );
+        registry.windows = Some(WindowState::default());
+        registry.active = Some("Main".into());
+        registry
+            .window_query(temp.path(), "Main", &configure)
+            .unwrap();
+        for options in [
+            json!({"maxSize":[300, 300]}),
+            json!({"aspectRatio":[0, 1]}),
+            json!({"aspectRatio":[2, 1], "maxSize":[400, 300]}),
+            json!({"minSize":[-1, 100]}),
+            json!({"mode":"invalid"}),
+        ] {
+            assert!(
+                registry
+                    .window_query(
+                        temp.path(),
+                        "Main",
+                        &json!({"op":"window_configure","options":options})
+                    )
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            registry.windows.as_ref().unwrap().settings[&None].min_size,
+            Some([400, 300])
+        );
+        assert_eq!(
+            registry.windows.as_ref().unwrap().settings[&None].max_size,
+            None
+        );
+        registry
+            .window_query(
+                temp.path(),
+                "Main",
+                &json!({"op":"window_configure","options":{"minSize":false}}),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.windows.as_ref().unwrap().settings[&None].min_size,
+            None
+        );
     }
 
     #[test]

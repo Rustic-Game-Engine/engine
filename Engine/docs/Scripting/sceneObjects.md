@@ -32,8 +32,9 @@ return {
    to return to the authored scene, or use the editor's runtime-change workflow
    when you want to retain supported changes.
 
-Only the active scene is accessible through object paths. Other loaded scenes
-retain their state until selected with `game.scene.switchTo(name)`. Use the
+Object paths resolve in the calling script's scene. Global scripts follow the
+main window's active scene. Scene and object scripts in secondary native windows
+resolve paths within their own scene. Loaded scenes retain their state while undisplayed. Use the
 [scene lifecycle API](/docs/guides/scene-lifecycle) to load and unload them.
 Referring to another scene does not load it. Names are case-sensitive. Paths are resolved when a call applies;
 if you rename or reparent an object, use its new path in subsequent calls.

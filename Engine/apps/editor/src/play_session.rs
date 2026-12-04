@@ -119,10 +119,12 @@ impl EditorPlaySession {
     }
 
     pub fn control(&mut self, request: ControlRequest) -> Result<ControlAck, String> {
-        self.runtime
-            .reset_pointer_input()
-            .map_err(|e| e.to_string())?;
-        self.pointers.clear();
+        if self.mode == PlayMode::Play {
+            self.runtime
+                .reset_pointer_input()
+                .map_err(|e| e.to_string())?;
+            self.pointers.clear();
+        }
         if request != ControlRequest::QueryState {
             self.agent_held_keys.clear();
             self.runtime
@@ -162,7 +164,7 @@ impl EditorPlaySession {
             self.agent_held_keys.clear();
         }
 
-        if !self.pointer_view_seen {
+        if self.mode == PlayMode::Play && !self.pointer_view_seen {
             self.runtime
                 .reset_pointer_input()
                 .map_err(|e| e.to_string())?;
@@ -234,7 +236,9 @@ impl EditorPlaySession {
     }
 
     pub fn stop(mut self) -> Result<Option<RuntimeChangeSet>, String> {
-        self.runtime.stop().map_err(|error| error.to_string())?;
+        if self.state != RuntimeState::Stopped {
+            self.runtime.stop().map_err(|error| error.to_string())?;
+        }
         let changes = self.runtime.take_runtime_changes();
         if let Some(snapshot) = self.snapshot.take() {
             snapshot.remove().map_err(|error| error.to_string())?;
@@ -254,6 +258,10 @@ impl EditorPlaySession {
         self.runtime
             .take_latest_frame()
             .map_err(|error| error.to_string())
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.state == RuntimeState::Stopped
     }
 
     pub fn has_exited(&mut self) -> Result<bool, String> {
