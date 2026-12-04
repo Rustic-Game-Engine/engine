@@ -357,6 +357,7 @@ mod tests {
         let mut action = None;
         let mut viewer = EditorViewer {
             document: &mut document,
+            environment_selected: &mut false,
             project_root: &root,
             console: &mut RuntimeConsole::default(),
             project_tree: None,
