@@ -273,10 +273,10 @@ impl EditorPlaySession {
 }
 
 fn collect_sky_images(
-    document: &AuthoringDocument,
+    root: &Path,
+    env: &engine_world::SceneEnvironment,
     programming: &mut Vec<SnapshotInput>,
 ) -> Result<(), String> {
-    let env = document.world().environment();
     if !env.enabled {
         return Ok(());
     }
@@ -287,11 +287,7 @@ fn collect_sky_images(
         {
             continue;
         }
-        let root = document
-            .project()
-            .root()
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
         let path = root
             .join(image)
             .canonicalize()
@@ -307,16 +303,21 @@ fn collect_sky_images(
 
 fn collect_snapshot_scenes(
     root: &Path,
-    current: &Path,
+    scenes: &Path,
+    excluded: &[&Path],
     output: &mut Vec<SnapshotInput>,
 ) -> Result<(), String> {
-    let mut pending = [root.join("scene"), root.join("scenes")]
-        .into_iter()
-        .filter(|path| {
-            path.symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
-        })
-        .collect::<Vec<_>>();
+    let mut pending = [
+        scenes.to_path_buf(),
+        root.join("scene"),
+        root.join("scenes"),
+    ]
+    .into_iter()
+    .filter(|path| {
+        path.symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+    })
+    .collect::<Vec<_>>();
     while let Some(directory) = pending.pop() {
         for entry in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
@@ -328,11 +329,14 @@ fn collect_snapshot_scenes(
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file()
-                && path != current
-                && matches!(
-                    path.extension().and_then(|s| s.to_str()),
-                    Some("scene" | "rscene")
-                )
+                && !excluded.contains(&path.as_path())
+                && path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|extension| {
+                        extension.eq_ignore_ascii_case("scene")
+                            || extension.eq_ignore_ascii_case("rscene")
+                    })
             {
                 let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
                 if !output.iter().any(|input| input.relative_path == relative) {
@@ -410,10 +414,30 @@ pub fn stage_snapshot(
     // Startup scripts may create or select the current camera. Let the live
     // runtime choose it after those scripts run, rather than rejecting the
     // authoring snapshot before initialization.
-    let scene = document
-        .snapshot_bytes()
-        .map_err(|error| error.to_string())?;
+    let project = document.project();
+    let root = project.root();
+    let active = document.scene_path();
+    let loading = project.loading_scene_path().map_err(|e| e.to_string())?;
+    let start = if loading.is_some()
+        || project.descriptor().start_scene.is_some()
+        || mode == PlayMode::Standalone
+    {
+        project.start_scene_path().map_err(|e| e.to_string())?
+    } else {
+        active.to_path_buf()
+    };
+    let active_bytes = document.snapshot_bytes().map_err(|e| e.to_string())?;
     let mut programming = Vec::new();
+    let scene = if start == active {
+        active_bytes
+    } else {
+        programming.push(SnapshotInput::new(
+            active.strip_prefix(root).map_err(|e| e.to_string())?,
+            active_bytes,
+        ));
+        std::fs::read(&start)
+            .map_err(|error| format!("could not read start scene {}: {error}", start.display()))?
+    };
     GameSettings::load(document.project().root())?;
     let settings_bytes = std::fs::read(document.project().root().join(GAME_SETTINGS_FILE))
         .map_err(|error| error.to_string())?;
@@ -453,24 +477,35 @@ pub fn stage_snapshot(
                 .into_bytes(),
         ));
     }
-    collect_snapshot_assets(document.project().root(), &mut programming)?;
-    collect_snapshot_scenes(
-        document.project().root(),
-        document.scene_path(),
-        &mut programming,
-    )?;
-    collect_sky_images(document, &mut programming)?;
+    collect_snapshot_assets(root, &mut programming)?;
+    let scenes = project
+        .directory(VirtualDirectory::Scenes)
+        .map_err(|e| e.to_string())?;
+    collect_snapshot_scenes(root, &scenes, &[&start, active], &mut programming)?;
+    let loading = loading
+        .as_deref()
+        .map(|path| path.strip_prefix(root))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    collect_sky_images(root, document.world().environment(), &mut programming)?;
+    if start != active
+        && let Ok(loaded) = engine_world::load_scene(&scene)
+    {
+        collect_sky_images(root, &loaded.document.environment, &mut programming)?;
+    }
+    if let Some(path) = loading
+        && root.join(path) != active
+        && let Some(input) = programming.iter().find(|file| file.relative_path == path)
+        && let Ok(loaded) = engine_world::load_scene(&input.bytes)
+    {
+        collect_sky_images(root, &loaded.document.environment, &mut programming)?;
+    }
     SnapshotBuilder::new(destination)
-        .stage(
+        .stage_with_loading_scene(
             mode,
-            SnapshotInput::new(
-                document
-                    .scene_path()
-                    .strip_prefix(document.project().root())
-                    .unwrap_or_else(|_| Path::new("scene/main.scene")),
-                scene,
-            ),
+            SnapshotInput::new(start.strip_prefix(root).map_err(|e| e.to_string())?, scene),
             &programming,
+            loading,
         )
         .map_err(|error| error.to_string())
 }

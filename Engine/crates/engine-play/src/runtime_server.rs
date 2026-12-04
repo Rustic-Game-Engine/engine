@@ -195,12 +195,10 @@ fn run_authenticated_session(
     logger: Option<&AsyncLogger>,
 ) -> Result<(), RuntimeServerError> {
     let snapshot = PlaySnapshot::open(&config.snapshot_root)?;
-    let source_scene = snapshot.scene_bytes()?;
     let scripts = Arc::new(Mutex::new(
-        RuntimeScripts::load_with_windows(snapshot.root(), &source_scene, windows.is_some())
+        RuntimeScripts::load_snapshot(&snapshot, windows.is_some())
             .map_err(RuntimeServerError::Scripts)?,
     ));
-    drop(source_scene);
     if snapshot.manifest().mode != config.mode {
         return Err(RuntimeServerError::SnapshotModeMismatch {
             snapshot: snapshot.manifest().mode,

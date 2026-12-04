@@ -86,6 +86,13 @@ class WindowApi:
     def restore(self, window=None): return rustic.query(dict(op="window_restore", window=window))
     def close(self, window=None): return rustic.query(dict(op="window_close", window=window))
 
+class LoadingApi:
+    def timeLeft(self): return rustic.query({"op":"loading_time_left"})
+    def loadScene(self, path): return rustic.query({"op":"loading_load_scene","path":path})
+    def loadScript(self, path): return rustic.query({"op":"loading_load_script","path":path})
+    def loadAsset(self, path): return rustic.query({"op":"loading_load_asset","path":path})
+    def finish(self, delay=0): return rustic.query({"op":"loading_finish","delay":delay})
+
 class GameApi:
     def setCurrentCamera(self, source):
         instance.commands.append({"op":"set_current_camera","source":source})
@@ -94,6 +101,7 @@ rustic = RusticApi()
 Game = GameApi()
 Game.scene = SceneApi()
 Game.window = WindowApi()
+Game.loading = LoadingApi()
 
 def run(callbacks):
     for line in sys.stdin:

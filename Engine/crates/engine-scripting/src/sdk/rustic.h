@@ -183,6 +183,12 @@ static void r_window_restore(int64_t window);
 static void r_window_close(int64_t window);
 static void r_scene_window_options(const char *scene, const char *options_json);
 static int64_t r_scene_window_open(const char *scene, const char *options_json);
+static RusticValue r_loading_time_left(void);
+static const char *r_loading_load_scene(const char *path);
+static bool r_loading_load_script(const char *path);
+static bool r_loading_load_asset(const char *path);
+static bool r_loading_finish(double delay);
+
 static const char *r_scene_load(const char *scene);
 static void r_scene_unload(const char *scene);
 static void r_scene_switchTo(const char *scene);
@@ -206,8 +212,16 @@ struct {
 } window;
 void (*setCurrentCamera)(const char*);
 RusticCaptureHandle (*startRecording)(const char*,const char*);void (*stopRecording)(const RusticCaptureHandle*);
-RusticCaptureHandle (*startHotMic)(void);void (*stopHotMic)(const RusticCaptureHandle*);} Game={{r_scene_load,r_scene_unload,r_scene_switchTo,r_scene_isLoaded,r_scene_getLoaded,r_scene_getActive,r_environment_get,r_environment_set,r_environment_sky,r_find,r_list,r_environment_wind,r_scene_window_options,r_scene_window_open},
-    {r_window_supported,r_window_current,r_window_configure,r_window_minimize,r_window_restore,r_window_close},r_camera,r_recording_start,r_recording_stop,r_mic_start,r_mic_stop};
+RusticCaptureHandle (*startHotMic)(void);void (*stopHotMic)(const RusticCaptureHandle*);
+struct {
+    RusticValue (*timeLeft)(void);
+    const char *(*loadScene)(const char*);
+    bool (*loadScript)(const char*);
+    bool (*loadAsset)(const char*);
+    bool (*finish)(double);
+} loading;} Game={{r_scene_load,r_scene_unload,r_scene_switchTo,r_scene_isLoaded,r_scene_getLoaded,r_scene_getActive,r_environment_get,r_environment_set,r_environment_sky,r_find,r_list,r_environment_wind,r_scene_window_options,r_scene_window_open},
+    {r_window_supported,r_window_current,r_window_configure,r_window_minimize,r_window_restore,r_window_close},r_camera,r_recording_start,r_recording_stop,r_mic_start,r_mic_stop,
+    {r_loading_time_left,r_loading_load_scene,r_loading_load_script,r_loading_load_asset,r_loading_finish}};
 
 /* Queries preserve the lifecycle snapshot while flushing earlier writes in order. */
 typedef struct {char id[65],device[8],phase[8];double position[2],pressure,aspect;} RusticPointerEvent;
@@ -398,6 +412,29 @@ static int64_t r_scene_window_open(const char *scene, const char *options_json) 
     r_q_window_options(options_json);
     return r_query_end(saved).value.integer;
 }
+static RusticValue r_loading_time_left(void) {
+    return r_query_end(r_query_begin("loading_time_left")).value;
+}
+static RusticValue r_loading_query_path(const char *op,const char *path) {
+    RQuerySave saved=r_query_begin(op);
+    r_q_string("path",path);
+    return r_query_end(saved).value;
+}
+static const char *r_loading_load_scene(const char *path) {
+    return r_loading_query_path("loading_load_scene",path).string;
+}
+static bool r_loading_load_script(const char *path) {
+    return r_loading_query_path("loading_load_script",path).boolean;
+}
+static bool r_loading_load_asset(const char *path) {
+    return r_loading_query_path("loading_load_asset",path).boolean;
+}
+static bool r_loading_finish(double delay) {
+    RQuerySave saved=r_query_begin("loading_finish");
+    r_q_number("delay",delay);
+    return r_query_end(saved).value.boolean;
+}
+
 static const char *r_scene_load(const char *scene){RQuerySave saved=r_query_begin("scene_load");r_q_string("scene",scene);return r_query_end(saved).value.string;}
 static void r_scene_unload(const char *scene){RQuerySave saved=r_query_begin("scene_unload");r_q_string("scene",scene);r_query_end(saved);}
 static void r_scene_switchTo(const char *scene){RQuerySave saved=r_query_begin("scene_switch");r_q_string("scene",scene);r_query_end(saved);}

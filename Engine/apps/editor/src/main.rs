@@ -685,6 +685,30 @@ impl EditorApp {
         }
     }
 
+    fn set_loading_scene(&mut self, path: Option<&Path>) {
+        if self.play.is_some() || self.pending_runtime_changes.is_some() {
+            return;
+        }
+        let was_modified = self.document.is_modified();
+        let scene_existed = self.document.scene_path().is_file();
+        match self.document.set_loading_scene(path) {
+            Ok(()) => {
+                if (was_modified && !self.document.is_modified())
+                    || (!scene_existed && self.document.scene_path().is_file())
+                {
+                    self.scene_disk_snapshot = std::fs::read(self.document.scene_path()).ok();
+                    self.external_scene_change_pending = false;
+                }
+                let message = path.map_or_else(
+                    || "Loading screen cleared".to_owned(),
+                    |path| format!("Loading screen set to {}", path.display()),
+                );
+                self.log(Severity::Info, "scene", message);
+            }
+            Err(error) => self.log(Severity::Error, "scene", error.to_string()),
+        }
+    }
+
     fn scene_rename_dialog(&mut self, context: &egui::Context) {
         let Some(mut rename) = self.scene_rename.take() else {
             return;
@@ -756,6 +780,9 @@ impl EditorApp {
         match action {
             Some(ProjectFileAction::ChangeScene(path)) => self.change_scene(&path, context),
             Some(ProjectFileAction::SetStartScene(path)) => self.set_start_scene(&path),
+            Some(ProjectFileAction::SetLoadingScene(path)) => {
+                self.set_loading_scene(path.as_deref());
+            }
             Some(ProjectFileAction::RenameScene(path)) => {
                 if !self.document.is_read_only()
                     && self.play.is_none()
@@ -2447,18 +2474,24 @@ impl EditorViewer<'_> {
                         if self.project_tree.is_none() {
                             ui.label("Scanning project scenes…");
                         }
+                        let project = self.document.project();
+                        let loading = project.loading_scene_path().ok().flatten();
+                        let start = project.start_scene_path().ok();
                         for path in paths {
                             let selected = active.as_ref() == Some(&path);
-                            let is_start = self
-                                .document
-                                .project()
-                                .start_scene_path()
-                                .is_ok_and(|start| start == scenes.join(&path));
+                            let full_path = scenes.join(&path);
+                            let role = if start.as_ref() == Some(&full_path) {
+                                Some(StartupSceneRole::Start)
+                            } else if loading.as_ref() == Some(&full_path) {
+                                Some(StartupSceneRole::Loading)
+                            } else {
+                                None
+                            };
                             if let Some(action) = scene_picker_entry(
                                 ui,
                                 &path,
                                 selected,
-                                is_start,
+                                role,
                                 !self.document.is_read_only(),
                             ) {
                                 *self.project_file_action = Some(action);
@@ -2490,7 +2523,7 @@ impl EditorViewer<'_> {
                     self.add_effect_menu(ui, selected_folder);
                     expand_environment = self.add_environment_menu(ui);
                     if ui
-                        .add_enabled(!self.document.is_read_only(), egui::Button::new("Folder"))
+                        .add_enabled(!self.document.is_read_only(), Icon::Folder.button("Folder"))
                         .clicked()
                     {
                         match self.document.add_folder(selected_folder) {
@@ -2513,7 +2546,7 @@ impl EditorViewer<'_> {
                                         .snapshot(id)
                                         .is_ok_and(|s| s.mesh.is_some() || s.primitive.is_some())
                                 }),
-                            egui::Button::new("Texture (child of selected object)"),
+                            Icon::SwatchBook.button("Texture (child of selected object)"),
                         )
                         .clicked()
                     {
@@ -2530,8 +2563,11 @@ impl EditorViewer<'_> {
                         ui.close();
                     }
                     ui.separator();
-                    for (label, is_camera) in [("Camera", true), ("Light", false)] {
-                        if ui.button(label).clicked() {
+                    for (label, icon, is_camera) in [
+                        ("Camera", Icon::Video, true),
+                        ("Light", Icon::SunDim, false),
+                    ] {
+                        if ui.add(icon.button(label)).clicked() {
                             let transform = if is_camera {
                                 camera_placement(*self.camera)
                             } else {
@@ -2554,7 +2590,10 @@ impl EditorViewer<'_> {
                     }
                     for (name, primitive) in primitive_palette() {
                         if ui
-                            .add_enabled(!self.document.is_read_only(), egui::Button::new(name))
+                            .add_enabled(
+                                !self.document.is_read_only(),
+                                primitive_icon(&primitive).button(name),
+                            )
                             .clicked()
                         {
                             match self
@@ -4468,6 +4507,22 @@ fn hash_value(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
+fn primitive_icon(primitive: &Primitive) -> Icon {
+    match primitive {
+        Primitive::Cube { .. } => Icon::Box,
+        Primitive::RectangularPrism { .. } => Icon::Cuboid,
+        Primitive::Plane { .. } => Icon::Layers2,
+        Primitive::Sphere { .. } => Icon::Volleyball,
+        Primitive::Cylinder { .. } => Icon::Cylinder,
+        Primitive::Capsule { .. } => Icon::Pill,
+        Primitive::Cone { .. } => Icon::Cone,
+        Primitive::Torus { .. } => Icon::Donut,
+        Primitive::Rectangle2d { .. } => Icon::RectangleHorizontal,
+        Primitive::Circle2d { .. } => Icon::Circle,
+        Primitive::Polygon2d { .. } => Icon::Triangle,
+    }
+}
+
 fn primitive_palette() -> Vec<(&'static str, Primitive)> {
     vec![
         ("Cube", Primitive::Cube { size: 1.0 }),
@@ -4725,6 +4780,34 @@ struct SceneTreeResponse {
     action: Option<SceneTreeAction>,
 }
 
+fn scene_object_icon(snapshot: &engine_world::EntitySnapshot) -> Icon {
+    use engine_world::LightKind;
+
+    if snapshot.folder {
+        Icon::Folder
+    } else if let Some(primitive) = &snapshot.primitive {
+        primitive_icon(primitive)
+    } else if snapshot.mesh.is_some() {
+        Icon::Boxes
+    } else if snapshot.camera.is_some() {
+        Icon::Video
+    } else if let Some(light) = snapshot.light {
+        match light.kind {
+            LightKind::Directional => Icon::SunDim,
+            LightKind::Point => Icon::Lightbulb,
+            LightKind::Spot => Icon::Flashlight,
+        }
+    } else if snapshot.effect_group.is_some() {
+        Icon::Group
+    } else if let Some(effect) = &snapshot.effect {
+        effects::effect_icon(&effect.kind)
+    } else if snapshot.textures.is_some() {
+        Icon::SwatchBook
+    } else {
+        Icon::Crosshair
+    }
+}
+
 fn render_scene_hierarchy(
     ui: &mut egui::Ui,
     snapshots: &[engine_world::EntitySnapshot],
@@ -4735,10 +4818,6 @@ fn render_scene_hierarchy(
 ) -> SceneTreeResponse {
     let mut result = SceneTreeResponse::default();
     for snapshot in snapshots.iter().filter(|item| item.parent == parent) {
-        let label = snapshot
-            .name
-            .clone()
-            .unwrap_or_else(|| snapshot.id.to_string());
         let has_children = snapshots
             .iter()
             .any(|item| item.parent == Some(snapshot.id));
@@ -4750,18 +4829,7 @@ fn render_scene_hierarchy(
                     snapshot.folder,
                 )
                 .show_header(ui, |ui| {
-                    if snapshot.folder {
-                        ui.add(Icon::Folder.image(ui.visuals().text_color(), 18.0));
-                    }
-                    scene_entry_row(
-                        ui,
-                        snapshot.id,
-                        &label,
-                        selected,
-                        can_edit,
-                        space,
-                        &mut result,
-                    );
+                    scene_entry_row(ui, snapshot, selected, can_edit, space, &mut result);
                 })
                 .body(|ui| {
                     let child = render_scene_hierarchy(
@@ -4783,15 +4851,7 @@ fn render_scene_hierarchy(
                     }
                 });
             } else {
-                scene_entry_row(
-                    ui,
-                    snapshot.id,
-                    &label,
-                    selected,
-                    can_edit,
-                    space,
-                    &mut result,
-                );
+                scene_entry_row(ui, snapshot, selected, can_edit, space, &mut result);
             }
         });
         let _ = drop;
@@ -4807,17 +4867,24 @@ fn render_scene_hierarchy(
 
 fn scene_entry_row(
     ui: &mut egui::Ui,
-    entity: EntityId,
-    label: &str,
+    snapshot: &engine_world::EntitySnapshot,
     selected: Option<EntityId>,
     can_edit: bool,
     space: GizmoSpace,
     result: &mut SceneTreeResponse,
 ) {
+    let entity = snapshot.id;
+    let label = snapshot.name.clone().unwrap_or_else(|| entity.to_string());
+    let icon = scene_object_icon(snapshot);
     let rename_id = ui.make_persistent_id(("scene-rename", entity));
     let editing = ui.ctx().data_mut(|data| data.get_temp::<String>(rename_id));
     if let Some(mut text) = editing {
-        let response = ui.add(egui::TextEdit::singleline(&mut text).id(rename_id));
+        let response = ui
+            .horizontal(|ui| {
+                ui.add(icon.image(ui.visuals().text_color(), 16.0));
+                ui.add(egui::TextEdit::singleline(&mut text).id(rename_id))
+            })
+            .inner;
         let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
         if escape || response.lost_focus() || ui.input(|input| input.key_pressed(egui::Key::Enter))
         {
@@ -4830,9 +4897,14 @@ fn scene_entry_row(
         }
         return;
     }
-    let response = ui
-        .selectable_label(selected == Some(entity), label)
-        .interact(egui::Sense::click_and_drag());
+    let is_selected = selected == Some(entity);
+    let response = ui.add(
+        icon.button(&label)
+            .selected(is_selected)
+            .frame_when_inactive(is_selected)
+            .frame(true)
+            .sense(egui::Sense::click_and_drag()),
+    );
     if can_edit && response.drag_started_by(egui::PointerButton::Primary) {
         response.dnd_set_drag_payload(SceneTreeDrag { entity });
     }
@@ -4864,47 +4936,54 @@ fn scene_entry_row(
     if response.clicked() {
         result.clicked = Some(entity);
         if can_edit {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(rename_id, label.to_owned()));
+            ui.ctx().data_mut(|data| data.insert_temp(rename_id, label));
             ui.memory_mut(|memory| memory.request_focus(rename_id));
         }
     }
     if response.secondary_clicked() {
         result.clicked = Some(entity);
     }
-    response.context_menu(|ui| {
-        for (label, action) in [
-            ("Copy", SceneTreeAction::Copy(entity)),
-            ("Cut", SceneTreeAction::Cut(entity)),
-            ("Delete", SceneTreeAction::Delete(entity)),
-        ] {
-            if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
-                result.action = Some(action);
-                ui.close();
-            }
-        }
-        let has_clipboard = ui.ctx().data_mut(|data| {
-            data.get_temp::<SceneClipboard>(egui::Id::new("scene-clipboard"))
-                .is_some()
-        });
-        if ui
-            .add_enabled(can_edit && has_clipboard, egui::Button::new("Paste"))
-            .clicked()
-        {
-            result.action = Some(SceneTreeAction::Paste(Some(entity)));
+    response.context_menu(|ui| scene_entry_menu(ui, entity, can_edit, space, result));
+}
+
+fn scene_entry_menu(
+    ui: &mut egui::Ui,
+    entity: EntityId,
+    can_edit: bool,
+    space: GizmoSpace,
+    result: &mut SceneTreeResponse,
+) {
+    for (label, action) in [
+        ("Copy", SceneTreeAction::Copy(entity)),
+        ("Cut", SceneTreeAction::Cut(entity)),
+        ("Delete", SceneTreeAction::Delete(entity)),
+    ] {
+        if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
+            result.action = Some(action);
             ui.close();
         }
-        ui.separator();
-        for (label, value) in [
-            ("Use World Space", GizmoSpace::World),
-            ("Use Local Space", GizmoSpace::Local),
-        ] {
-            if ui.selectable_label(space == value, label).clicked() {
-                result.action = Some(SceneTreeAction::Space(entity, value));
-                ui.close();
-            }
-        }
+    }
+    let has_clipboard = ui.ctx().data_mut(|data| {
+        data.get_temp::<SceneClipboard>(egui::Id::new("scene-clipboard"))
+            .is_some()
     });
+    if ui
+        .add_enabled(can_edit && has_clipboard, egui::Button::new("Paste"))
+        .clicked()
+    {
+        result.action = Some(SceneTreeAction::Paste(Some(entity)));
+        ui.close();
+    }
+    ui.separator();
+    for (label, value) in [
+        ("Use World Space", GizmoSpace::World),
+        ("Use Local Space", GizmoSpace::Local),
+    ] {
+        if ui.selectable_label(space == value, label).clicked() {
+            result.action = Some(SceneTreeAction::Space(entity, value));
+            ui.close();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -4918,6 +4997,7 @@ enum ProjectFileAction {
     ChangeScene(PathBuf),
     RenameScene(PathBuf),
     SetStartScene(PathBuf),
+    SetLoadingScene(Option<PathBuf>),
     Refresh,
     Open(PathBuf),
     EditUi(PathBuf),
@@ -4940,19 +5020,30 @@ struct SceneRename {
     focus: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupSceneRole {
+    Start,
+    Loading,
+}
+
 fn scene_picker_entry(
     ui: &mut egui::Ui,
     path: &Path,
     selected: bool,
-    is_start: bool,
+    role: Option<StartupSceneRole>,
     can_edit: bool,
 ) -> Option<ProjectFileAction> {
+    let is_start = role == Some(StartupSceneRole::Start);
+    let is_loading = role == Some(StartupSceneRole::Loading);
     let mut action = None;
     let row = ui
         .horizontal(|ui| {
             let response = ui.selectable_label(selected, path.to_string_lossy());
             if is_start {
                 ui.weak("Start");
+            }
+            if is_loading {
+                ui.weak("Loading screen");
             }
             response
         })
@@ -4982,10 +5073,27 @@ fn scene_picker_entry(
                 ui.close();
             }
             if ui
-                .add_enabled(can_edit, egui::Button::new("Set as start scene"))
+                .add_enabled(
+                    can_edit && !is_loading,
+                    egui::Button::new("Set as start scene"),
+                )
                 .clicked()
             {
                 action = Some(ProjectFileAction::SetStartScene(path.to_path_buf()));
+                ui.close();
+            }
+            let loading_label = if is_loading {
+                "Clear loading screen"
+            } else {
+                "Set as loading screen"
+            };
+            if ui
+                .add_enabled(can_edit && !is_start, egui::Button::new(loading_label))
+                .clicked()
+            {
+                action = Some(ProjectFileAction::SetLoadingScene(
+                    (!is_loading).then(|| path.to_path_buf()),
+                ));
                 ui.close();
             }
         });
@@ -5727,7 +5835,35 @@ fn delete_document_project_entry(
     if document.is_read_only() {
         return Err("Cannot delete scripts in a read-only project".into());
     }
+    let project = document.project();
+    let absolute = checked_project_path(project.root(), source, false)?;
+    if let Some(loading) = project.loading_scene_path().map_err(|e| e.to_string())?
+        && let Ok(loading) = loading.canonicalize()
+        && loading.starts_with(&absolute)
+        && document
+            .scene_path()
+            .canonicalize()
+            .is_ok_and(|active| active == loading)
+    {
+        let start = project.start_scene_path().map_err(|e| e.to_string())?;
+        if start
+            .canonicalize()
+            .is_ok_and(|start| start.starts_with(&absolute))
+        {
+            return Err(
+                "The selection includes the active loading scene and the start scene".into(),
+            );
+        }
+        let scenes = project
+            .directory(VirtualDirectory::Scenes)
+            .map_err(|e| e.to_string())?;
+        let start = start.strip_prefix(scenes).map_err(|e| e.to_string())?;
+        document.switch_scene(start).map_err(|e| e.to_string())?;
+    }
     let deleted = delete_project_entry(document.project().root(), source)?;
+    document
+        .clear_missing_loading_scene()
+        .map_err(|e| e.to_string())?;
     document
         .remove_script_links(&deleted)
         .map_err(|error| error.to_string())
@@ -5832,6 +5968,9 @@ fn copy_project_entry(root: &Path, source: &Path, destination: &Path) -> Result<
 }
 
 fn project_file_icon(path: &Path) -> egui::ImageSource<'static> {
+    if is_model_asset(path) {
+        return Icon::Boxes.source();
+    }
     match path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -5868,7 +6007,6 @@ fn project_file_icon(path: &Path) -> egui::ImageSource<'static> {
         }
         Some("rscene") => Icon::Map.source(),
         Some("png" | "jpg" | "jpeg" | "tga" | "hdr") => Icon::Image.source(),
-        Some("glb" | "gltf" | "obj") => Icon::Box.source(),
         Some("wav" | "ogg" | "oga" | "opus" | "mp3" | "aac" | "m4a" | "flac") => {
             Icon::FileMusic.source()
         }
@@ -6311,6 +6449,30 @@ fn edit_light(ui: &mut egui::Ui, light: &mut engine_world::Light) -> bool {
 #[cfg(test)]
 mod explorer_tests {
     use super::*;
+
+    #[test]
+    fn model_files_and_imported_meshes_have_an_icon_distinct_from_builtin_shapes() {
+        let mesh = engine_world::EntitySnapshot {
+            mesh: Some(engine_world::Mesh {
+                asset: AssetId::new(),
+            }),
+            ..Default::default()
+        };
+        let model_icon = scene_object_icon(&mesh).source();
+        for name in ["model.obj", "model.gltf", "model.glb", "model.FBX"] {
+            assert_eq!(project_file_icon(Path::new(name)).uri(), model_icon.uri());
+        }
+
+        let mut icons = BTreeSet::from([model_icon.uri().unwrap().to_owned()]);
+        for (name, primitive) in primitive_palette() {
+            let object = engine_world::EntitySnapshot {
+                primitive: Some(primitive),
+                ..Default::default()
+            };
+            let source = scene_object_icon(&object).source();
+            assert!(icons.insert(source.uri().unwrap().to_owned()), "{name}");
+        }
+    }
 
     #[test]
     #[allow(
@@ -6818,13 +6980,8 @@ mod explorer_tests {
             |ui| {
                 ui.menu_button("Settings", |ui| {
                     ui.menu_button("Change scene", |ui| {
-                        action = scene_picker_entry(
-                            ui,
-                            Path::new("night.scene"),
-                            false,
-                            false,
-                            can_edit,
-                        );
+                        action =
+                            scene_picker_entry(ui, Path::new("night.scene"), false, None, can_edit);
                     });
                 });
             },
@@ -7388,6 +7545,29 @@ mod explorer_tests {
             .unwrap()
             .manifest;
         assert!(manifest.scripts.iter().any(|entry| entry.id == stale));
+    }
+
+    #[test]
+    fn deleting_an_open_loading_scene_clears_the_role_and_reopens_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = engine_project::Project::create(
+            temp.path().join("game"),
+            "Loading",
+            engine_project::ProjectTemplate::Empty3d,
+        )
+        .unwrap();
+        let root = project.root().to_path_buf();
+        let mut document = AuthoringDocument::open_scene(project, "loading.scene", false).unwrap();
+        delete_document_project_entry(&mut document, Path::new("scene/loading.scene")).unwrap();
+        assert_eq!(document.scene_path(), root.join("scene/main.scene"));
+        assert!(!root.join("scene/loading.scene").exists());
+        assert!(
+            engine_project::Project::open(&root)
+                .unwrap()
+                .descriptor()
+                .loading_scene
+                .is_none()
+        );
     }
 
     #[test]

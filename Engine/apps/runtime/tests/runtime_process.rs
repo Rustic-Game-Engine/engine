@@ -367,8 +367,13 @@ fn native_scene_window_runs_alongside_main_and_can_close_the_game() {
     use std::time::Instant;
 
     let directory = tempfile::tempdir().unwrap();
+    let loading_script = ScriptId::new();
     let main_script = ScriptId::new();
     let panel_script = ScriptId::new();
+    let mut loading = SceneDocument::new("Loading");
+    loading
+        .startup_scripts
+        .push(ScriptReference::new(loading_script));
     let mut main = SceneDocument::new("Window API");
     main.startup_scripts.push(ScriptReference::new(main_script));
     let mut panel = SceneDocument::new("Secondary panel");
@@ -380,24 +385,46 @@ fn native_scene_window_runs_alongside_main_and_can_close_the_game() {
         &manifest_path,
         &ScriptManifest {
             format_version: engine_scripting::CURRENT_SCRIPT_MANIFEST_VERSION,
-            scripts: [(main_script, "main"), (panel_script, "panel")]
-                .into_iter()
-                .map(|(id, name)| ScriptManifestEntry {
-                    id,
-                    language: ScriptLanguage::Lua54,
-                    relative_path: format!("scripts/{name}.lua").into(),
-                    api_version: ScriptApiVersion::CURRENT,
-                    public_properties: Vec::new(),
-                })
-                .collect(),
+            scripts: [
+                (loading_script, "loading"),
+                (main_script, "main"),
+                (panel_script, "panel"),
+            ]
+            .into_iter()
+            .map(|(id, name)| ScriptManifestEntry {
+                id,
+                language: ScriptLanguage::Lua54,
+                relative_path: format!("scripts/{name}.lua").into(),
+                api_version: ScriptApiVersion::CURRENT,
+                public_properties: Vec::new(),
+            })
+            .collect(),
         },
     )
     .unwrap();
+    let loading_path = Path::new("scene/loading.scene");
     let snapshot = SnapshotBuilder::new(directory.path().join("play"))
-        .stage(
+        .stage_with_loading_scene(
             PlayMode::Standalone,
             SnapshotInput::new("scene/main.scene", main.to_bytes().unwrap()),
             &[
+                SnapshotInput::new(loading_path, loading.to_bytes().unwrap()),
+                SnapshotInput::new(
+                    "scripts/loading.lua",
+                    br#"
+return { Start = function()
+    assert(game.window.isSupported())
+    assert(game.window.current() == 0)
+    assert(not pcall(function() game.scene.openInWindow("Window API") end))
+    game.window.configure({ aspectRatio={1,1} })
+    game.scene.setWindowOptions("scene/main.scene", {
+        aspectRatio={4,3}, minSize={640,480}, maxSize={640,480}
+    })
+    assert(Game.loading.finish(0.1))
+end }
+"#
+                    .to_vec(),
+                ),
                 SnapshotInput::new("scene/panel.scene", panel.to_bytes().unwrap()),
                 SnapshotInput::new("config/scripts.ron", fs::read(manifest_path).unwrap()),
                 SnapshotInput::new(
@@ -405,7 +432,7 @@ fn native_scene_window_runs_alongside_main_and_can_close_the_game() {
                     br#"
 return { Start = function()
     assert(game.window.isSupported())
-    game.window.configure({ aspectRatio={4,3}, minSize={640,480}, maxSize={640,480} })
+    assert(Game.loading.timeLeft() == nil)
     game.scene.openInWindow("scene/panel.scene", { mode="borderlessWindowed", aspectRatio={1,1} })
 end }
 "#
@@ -433,6 +460,7 @@ return {
                     .to_vec(),
                 ),
             ],
+            Some(loading_path),
         )
         .unwrap();
     let launch = RuntimeLaunch::new(
@@ -443,6 +471,8 @@ return {
         directory.path(),
     );
     let mut runtime = spawn_runtime(&launch);
+    let loading_frame = runtime.take_latest_frame().unwrap().unwrap();
+    assert_eq!((loading_frame.width, loading_frame.height), (360, 360));
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut saw_sized_frame = false;
     let mut messages = Vec::new();

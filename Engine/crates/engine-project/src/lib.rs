@@ -48,8 +48,10 @@ pub enum ProjectError {
     UnsupportedFormat { found: u32, expected: u32 },
     #[error("invalid project name: {0}")]
     InvalidName(String),
-    #[error("start scene must be a .scene or .rscene path relative to the scenes folder: {0}")]
+    #[error("scene must be a .scene or .rscene path relative to the scenes folder: {0}")]
     InvalidStartScene(PathBuf),
+    #[error("the start scene and loading scene must be different")]
+    ConflictingStartupScenes,
     #[error("unsafe path for virtual directory `{directory}`: {path}")]
     UnsafeVirtualPath {
         directory: VirtualDirectory,
@@ -316,6 +318,9 @@ pub struct ProjectDescriptor {
     /// Scene opened when the project starts, relative to the configured scenes folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_scene: Option<PathBuf>,
+    /// Optional loading screen, relative to the configured scenes folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading_scene: Option<PathBuf>,
 }
 
 impl ProjectDescriptor {
@@ -334,6 +339,7 @@ impl ProjectDescriptor {
             metadata,
             directories,
             start_scene: None,
+            loading_scene: None,
         }
     }
 
@@ -353,6 +359,12 @@ impl ProjectDescriptor {
         validate_name(&self.metadata.name)?;
         if let Some(path) = &self.start_scene {
             validate_scene_path(path)?;
+        }
+        if let Some(path) = &self.loading_scene {
+            validate_scene_path(path)?;
+            if self.start_scene.as_ref() == Some(path) {
+                return Err(ProjectError::ConflictingStartupScenes);
+            }
         }
         for (directory, path) in self.directories.iter() {
             validate_relative_path(directory, path)?;
@@ -433,7 +445,11 @@ impl Project {
         root: impl AsRef<Path>,
         options: CreateProjectOptions,
     ) -> Result<Self, ProjectError> {
-        let descriptor = options.into_descriptor();
+        let mut descriptor = options.into_descriptor();
+        if descriptor.template != ProjectTemplate::Blank {
+            descriptor.start_scene = Some("main.scene".into());
+            descriptor.loading_scene = Some("loading.scene".into());
+        }
         descriptor.validate()?;
 
         let root = root.as_ref().to_path_buf();
@@ -564,16 +580,20 @@ impl Project {
         }
         let preferred = scenes.join("main.scene");
         let legacy = scenes.join("main.rscene");
-        if preferred.is_file() {
+        let loading = self.loading_scene_path()?;
+        if preferred.is_file() && loading.as_ref() != Some(&preferred) {
             return Ok(preferred);
         }
-        if legacy.is_file() {
+        if legacy.is_file() && loading.as_ref() != Some(&legacy) {
             return Ok(legacy);
         }
         let mut paths = Vec::new();
         collect_scene_paths(&scenes, &mut paths)?;
         paths.sort();
-        Ok(paths.into_iter().next().unwrap_or(preferred))
+        Ok(paths
+            .into_iter()
+            .find(|path| Some(path) != loading.as_ref())
+            .unwrap_or(preferred))
     }
 
     /// Persists a start-scene path relative to the configured scenes folder.
@@ -584,6 +604,29 @@ impl Project {
         validate_scene_path(path.as_ref())?;
         let mut updated = self.clone();
         updated.descriptor.start_scene = Some(path.as_ref().to_path_buf());
+        updated.save()?;
+        *self = updated;
+        Ok(())
+    }
+
+    /// Resolves a configured loading scene if it still exists.
+    /// # Errors
+    /// Returns an error for invalid scene or virtual-directory paths.
+    pub fn loading_scene_path(&self) -> Result<Option<PathBuf>, ProjectError> {
+        let Some(relative) = &self.descriptor.loading_scene else {
+            return Ok(None);
+        };
+        validate_scene_path(relative)?;
+        let path = self.directory(VirtualDirectory::Scenes)?.join(relative);
+        Ok(path.is_file().then_some(path))
+    }
+
+    /// Persists or clears the optional loading-screen path.
+    /// # Errors
+    /// Returns an error for unsafe paths, conflicting roles, or failed persistence.
+    pub fn set_loading_scene(&mut self, path: Option<&Path>) -> Result<(), ProjectError> {
+        let mut updated = self.clone();
+        updated.descriptor.loading_scene = path.map(Path::to_path_buf);
         updated.save()?;
         *self = updated;
         Ok(())

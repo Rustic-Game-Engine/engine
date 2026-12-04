@@ -83,6 +83,13 @@ final class WindowApi {
     public function close(?int $window=null): void { global $rustic; $rustic->query(["op"=>"window_close","window"=>$window]); }
 }
 
+final class LoadingApi {
+    public function timeLeft(): ?float { global $rustic; return $rustic->query(["op"=>"loading_time_left"]); }
+    public function loadScene(string $path): string { global $rustic; return $rustic->query(["op"=>"loading_load_scene","path"=>$path]); }
+    public function loadScript(string $path): bool { global $rustic; return $rustic->query(["op"=>"loading_load_script","path"=>$path]); }
+    public function loadAsset(string $path): bool { global $rustic; return $rustic->query(["op"=>"loading_load_asset","path"=>$path]); }
+    public function finish(float $delay=0): bool { global $rustic; return $rustic->query(["op"=>"loading_finish","delay"=>$delay]); }
+}
 final class GameApi {
     function startRecording(?string $path=null,array $options=[]):CaptureHandle{global $rustic;return new CaptureHandle($rustic->query(["op"=>"capture_recording_start","path"=>$path,"source"=>$options["source"]??"game"]),true);}
     function stopRecording(?CaptureHandle $handle=null):void{global $rustic;$rustic->query(["op"=>"capture_recording_stop","id"=>$handle?->id]);}
@@ -90,7 +97,12 @@ final class GameApi {
     function stopHotMic(?CaptureHandle $handle=null):void{global $rustic;$rustic->query(["op"=>"capture_mic_stop","id"=>$handle?->id]);}
     public SceneApi $scene;
     public WindowApi $window;
-    public function __construct(private InstanceApi $instance){ $this->scene=new SceneApi(); $this->window=new WindowApi(); }
+    public LoadingApi $loading;
+    public function __construct(private InstanceApi $instance){
+        $this->scene=new SceneApi();
+        $this->window=new WindowApi();
+        $this->loading=new LoadingApi();
+    }
     public function setCurrentCamera(string $source): void { $this->instance->commands[]=["op"=>"set_current_camera","source"=>$source]; }
 }
 $instance = new InstanceApi();

@@ -2,14 +2,27 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Text.Json;
 
+#if CUSTOM_UNINSTALLER
+public sealed class UninstallerUi : Form
+#else
 public sealed class InstallerUi : Form
+#endif
 {
-    private readonly InstallerContext context;
     private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
+#if CUSTOM_UNINSTALLER
+    private readonly UninstallerContext context;
+    public UninstallerUi(UninstallerContext context)
+#else
+    private readonly InstallerContext context;
     public InstallerUi(InstallerContext context)
+#endif
     {
         this.context = context;
+#if CUSTOM_UNINSTALLER
+        Text = context.GameName + " Uninstall";
+#else
         Text = context.GameName + " Setup";
+#endif
         Width = 900; Height = 650;
         Controls.Add(browser);
         Shown += async (_, _) =>
@@ -45,10 +58,23 @@ public sealed class InstallerUi : Form
             var root = message.RootElement;
             switch (root.GetProperty("type").GetString())
             {
+#if CUSTOM_UNINSTALLER
+                case "ready": Send(new { type = "ready", name = context.GameName, directory = context.InstallDirectory,
+#else
                 case "ready": Send(new { type = "ready", name = context.GameName, directory = context.DefaultDirectory,
+#endif
                     window = new { titleBar = FormBorderStyle != FormBorderStyle.None,
                         resizable = context.Window?.Resizable ?? true,
                         minimizeButton = MinimizeBox, maximizeButton = MaximizeBox } }); break;
+#if CUSTOM_UNINSTALLER
+                case "uninstall":
+                    if (context.Uninstalling || context.Uninstalled) return;
+                    Send(new { type = "uninstalling" });
+                    var code = await context.UninstallAsync();
+                    Send(new { type = code == 0 ? "complete" : "error", exitCode = code });
+                    break;
+                case "close": if (!context.Uninstalling) Close(); break;
+#else
                 case "install":
                     if (context.Installing || context.Installed) return;
                     var directory = root.TryGetProperty("directory", out var path) ? path.GetString()! : context.DefaultDirectory;
@@ -58,6 +84,7 @@ public sealed class InstallerUi : Form
                     Send(new { type = code == 0 ? "complete" : "error", exitCode = code });
                     break;
                 case "close": if (!context.Installing) Close(); break;
+#endif
                 case "minimize": if (MinimizeBox) WindowState = FormWindowState.Minimized; break;
                 case "toggleMaximize": InstallerWindowCommands.ToggleMaximize(this); break;
                 case "drag": InstallerWindowCommands.Drag(this); break;

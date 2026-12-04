@@ -1,3 +1,13 @@
+Game.loading = {
+    timeLeft = function()
+        local seconds = rustic.query({op='loading_time_left'})
+        if type(seconds)=='number' then return seconds end
+    end,
+    loadScene = function(path) return rustic.query({op='loading_load_scene', path=path}) end,
+    loadScript = function(path) return rustic.query({op='loading_load_script', path=path}) end,
+    loadAsset = function(path) return rustic.query({op='loading_load_asset', path=path}) end,
+    finish = function(delay) return rustic.query({op='loading_finish', delay=delay}) end,
+}
 function Game.scene.load(scene) return rustic.query({op='scene_load' ,scene=scene}) end
 function Game.scene.unload(scene) return rustic.query({op='scene_unload' ,scene=scene}) end
 function Game.scene.switchTo(scene) return rustic.query({op='scene_switch' ,scene=scene}) end

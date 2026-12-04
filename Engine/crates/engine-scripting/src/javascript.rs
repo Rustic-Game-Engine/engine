@@ -99,7 +99,14 @@ const BRIDGE: &str = r#"
     restore: window => rustic.query({op:"window_restore", window}),
     close: window => rustic.query({op:"window_close", window})
   });
-  Object.defineProperty(globalThis, "Game", {value:Object.freeze({scene, window:windowApi, startRecording:(...a)=>RusticCapture.startRecording(...a),stopRecording:(...a)=>RusticCapture.stopRecording(...a),startHotMic:()=>RusticCapture.startHotMic(),stopHotMic:(...a)=>RusticCapture.stopHotMic(...a), setCurrentCamera: source => {
+  const loading = Object.freeze({
+    timeLeft: () => rustic.query({op:"loading_time_left"}),
+    loadScene: path => rustic.query({op:"loading_load_scene",path}),
+    loadScript: path => rustic.query({op:"loading_load_script",path}),
+    loadAsset: path => rustic.query({op:"loading_load_asset",path}),
+    finish: delay => rustic.query({op:"loading_finish",delay})
+  });
+  Object.defineProperty(globalThis, "Game", {value:Object.freeze({scene, window:windowApi, loading, startRecording:(...a)=>RusticCapture.startRecording(...a),stopRecording:(...a)=>RusticCapture.stopRecording(...a),startHotMic:()=>RusticCapture.startHotMic(),stopHotMic:(...a)=>RusticCapture.stopHotMic(...a), setCurrentCamera: source => {
     if (typeof source !== "string") throw new TypeError("expected a camera path or entity ID");
     commands.push({op:"set_current_camera", source});
   }}), writable:false, configurable:false});

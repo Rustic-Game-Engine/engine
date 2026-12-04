@@ -58,12 +58,21 @@ impl LoadedScene {
     }
 }
 
+struct StartupLoading {
+    start_scene: PathBuf,
+    remaining: Option<f64>,
+    initial_frame_pending: bool,
+}
+
 #[derive(Default)]
 pub(super) struct SceneRegistry {
     pub loaded: BTreeMap<String, LoadedScene>,
     pub active: Option<String>,
     closing: bool,
     windows: Option<WindowState>,
+    startup_loading: Option<StartupLoading>,
+    pub preloaded_scripts: BTreeMap<PathBuf, Arc<[u8]>>,
+    pub preloaded_assets: BTreeMap<String, Arc<engine_assets::DerivedArtifact>>,
     pub empty_world: Arc<Mutex<SceneWorld>>,
     pub empty_gameplay: Arc<Mutex<GameplayContext>>,
 }
@@ -88,6 +97,86 @@ impl SceneRegistry {
         Ok(name)
     }
 
+    pub fn is_startup_loading(&self, scene: &str) -> bool {
+        !self.closing && self.startup_loading.is_some() && self.active.as_deref() == Some(scene)
+    }
+
+    pub fn loading_query(
+        &mut self,
+        root: &Path,
+        owner: &str,
+        query: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let active = self.is_startup_loading(owner);
+        match query["op"].as_str() {
+            Some("loading_time_left") => Ok(serde_json::json!(
+                active
+                    .then(|| self
+                        .startup_loading
+                        .as_ref()
+                        .and_then(|loading| loading.remaining))
+                    .flatten()
+            )),
+            Some("loading_finish") if !active => Ok(serde_json::json!(false)),
+            Some("loading_finish") => {
+                let delay = if query["delay"].is_null() {
+                    0.0
+                } else {
+                    query["delay"]
+                        .as_f64()
+                        .filter(|delay| delay.is_finite() && *delay >= 0.0)
+                        .ok_or("delay must be a finite, nonnegative number of seconds")?
+                };
+                let loading = self.startup_loading.as_mut().expect("active loading scene");
+                Ok(serde_json::json!(if loading.remaining.is_none() {
+                    loading.remaining = Some(delay);
+                    true
+                } else {
+                    false
+                }))
+            }
+            Some("loading_load_scene") if active => self.query(
+                root,
+                &serde_json::json!({"op":"scene_load","scene":query["path"]}),
+            ),
+            _ => Err("loading tools require the active startup loading scene".into()),
+        }
+    }
+
+    fn finish_loading(&mut self, root: &Path, delta: f64) -> Result<(), String> {
+        let Some(loading) = &mut self.startup_loading else {
+            return Ok(());
+        };
+        // Embedded players step before rendering their first frame.
+        if std::mem::take(&mut loading.initial_frame_pending) {
+            return Ok(());
+        }
+        let Some(remaining) = &mut loading.remaining else {
+            return Ok(());
+        };
+        *remaining = (*remaining - delta).max(0.0);
+        if *remaining > 0.0 {
+            return Ok(());
+        }
+        loading.remaining = None;
+        let (document, path) = read_saved_scene(root, &loading.start_scene.to_string_lossy())?;
+        if self.loaded.values().any(|loaded| {
+            Some(&loaded.name) != self.active.as_ref()
+                && (loaded.id == document.id || loaded.name == document.name)
+        }) {
+            return Err("the start scene conflicts with a preloaded scene name or ID".into());
+        }
+        let mut loaded = LoadedScene::from_document(document)?;
+        loaded.source_path = Some(path);
+        if let Some(name) = self.active.take() {
+            self.loaded.remove(&name);
+        }
+        self.active = Some(loaded.name.clone());
+        self.loaded.insert(loaded.name.clone(), loaded);
+        self.startup_loading = None;
+        Ok(())
+    }
+
     pub fn query(
         &mut self,
         root: &Path,
@@ -107,6 +196,16 @@ impl SceneRegistry {
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or("scene must be a nonempty string")?;
+        if let Some(loading) = &self.startup_loading {
+            if op == "scene_switch"
+                || (op == "scene_unload" && self.active.as_deref() == Some(scene))
+            {
+                return Err("use loading_finish to leave the startup loading scene".into());
+            }
+            if op == "scene_load" && Path::new(scene) == loading.start_scene {
+                return Err("the engine loads the start scene after loading_finish".into());
+            }
+        }
         match op {
             "scene_load" => {
                 let (document, path) = read_saved_scene(root, scene)?;
@@ -219,46 +318,7 @@ impl SceneRegistry {
             return Err("the game is closing".into());
         }
         if matches!(op, "window_open" | "window_scene_options") {
-            let source = query["scene"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .ok_or("scene must be a nonempty name or relative project path")?;
-            let (scene, document) = self.resolve_target(root, source)?;
-            let scene_id = document
-                .as_ref()
-                .map(|(document, _)| document.id)
-                .or_else(|| self.loaded.get(&scene).map(|loaded| loaded.id));
-            let mut options = windows.settings.get(&scene_id).copied().unwrap_or_default();
-            if let Some(value) = query.get("options").filter(|value| !value.is_null()) {
-                options = options.updated(value)?;
-            } else if op == "window_scene_options" {
-                return Err("window options are required".into());
-            }
-            if op == "window_scene_options" {
-                if let Some(windows) = &mut self.windows {
-                    windows.settings.insert(scene_id, options);
-                }
-                return Ok(serde_json::Value::Null);
-            }
-            if self.active.as_deref() == Some(&scene) || windows.secondary_id(&scene).is_some() {
-                return Err("the scene is already displayed in a window".into());
-            }
-            // Reserve the ID before loading. Roll it back if the saved scene cannot be loaded.
-            let windows = self
-                .windows
-                .as_mut()
-                .ok_or("window operations require native game play")?;
-            let id = windows.open(scene.clone())?;
-            if let Some((document, path)) = document
-                && let Err(error) = self.insert_saved(document, path, true)
-            {
-                self.close_window(id);
-                return Err(error);
-            }
-            if let Some(windows) = &mut self.windows {
-                windows.settings.insert(scene_id, options);
-            }
-            return Ok(serde_json::json!(id));
+            return self.configure_scene_window(root, op, query);
         }
         let id = match query.get("window").filter(|value| !value.is_null()) {
             Some(value) => serde_json::from_value::<GameWindowId>(value.clone())
@@ -300,6 +360,67 @@ impl SceneRegistry {
             _ => return Err(format!("unknown window operation `{op}`")),
         }
         Ok(serde_json::Value::Null)
+    }
+
+    fn configure_scene_window(
+        &mut self,
+        root: &Path,
+        op: &str,
+        query: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let windows = self
+            .windows
+            .as_ref()
+            .ok_or("window operations require native game play")?;
+        let source = query["scene"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or("scene must be a nonempty name or relative project path")?;
+        let (scene, document) = self.resolve_target(root, source)?;
+        let scene_id = document
+            .as_ref()
+            .map(|(document, _)| document.id)
+            .or_else(|| self.loaded.get(&scene).map(|loaded| loaded.id));
+        let mut options = windows.settings.get(&scene_id).copied().unwrap_or_default();
+        if let Some(value) = query.get("options").filter(|value| !value.is_null()) {
+            options = options.updated(value)?;
+        } else if op == "window_scene_options" {
+            return Err("window options are required".into());
+        }
+        if op == "window_scene_options" {
+            if let Some(windows) = &mut self.windows {
+                windows.settings.insert(scene_id, options);
+            }
+            return Ok(serde_json::Value::Null);
+        }
+        if let Some(loading) = &self.startup_loading
+            && document
+                .as_ref()
+                .is_some_and(|(_, path)| path == &loading.start_scene)
+        {
+            return Err(
+                "the engine opens the start scene in the main window after loading_finish".into(),
+            );
+        }
+        if self.active.as_deref() == Some(&scene) || windows.secondary_id(&scene).is_some() {
+            return Err("the scene is already displayed in a window".into());
+        }
+        // Reserve the ID before loading. Roll it back if the saved scene cannot be loaded.
+        let windows = self
+            .windows
+            .as_mut()
+            .ok_or("window operations require native game play")?;
+        let id = windows.open(scene.clone())?;
+        if let Some((document, path)) = document
+            && let Err(error) = self.insert_saved(document, path, true)
+        {
+            self.close_window(id);
+            return Err(error);
+        }
+        if let Some(windows) = &mut self.windows {
+            windows.settings.insert(scene_id, options);
+        }
+        Ok(serde_json::json!(id))
     }
 }
 
@@ -398,9 +519,34 @@ pub(crate) struct RuntimeScripts {
     pub(super) scenes: Arc<Mutex<SceneRegistry>>,
     root: PathBuf,
     io: SceneIo,
+    pending_globals: bool,
 }
 
 impl RuntimeScripts {
+    pub fn load_snapshot(snapshot: &crate::PlaySnapshot, native: bool) -> Result<Self, String> {
+        let root = snapshot.root();
+        let manifest = snapshot.manifest();
+        if let Some(path) = &manifest.loading_scene {
+            let (document, _) = read_saved_scene(root, &path.to_string_lossy())?;
+            return Self::load_initial(
+                root,
+                &LoadedScene::from_document(document)?,
+                Some(StartupLoading {
+                    start_scene: manifest.source_scene.clone(),
+                    remaining: None,
+                    initial_frame_pending: true,
+                }),
+                native,
+            );
+        }
+        Self::load_with_windows(
+            root,
+            &snapshot.scene_bytes().map_err(|e| e.to_string())?,
+            native,
+        )
+    }
+
+    #[cfg(test)]
     pub fn load(root: &Path, bytes: &[u8]) -> Result<Self, String> {
         Self::load_with_windows(root, bytes, false)
     }
@@ -413,15 +559,26 @@ impl RuntimeScripts {
             }
             Err(_) => LoadedScene::empty(),
         };
-        let scenes = Arc::new(Mutex::new(SceneRegistry::default()));
-        {
-            let mut registry = scenes.lock().map_err(|_| "scene lock poisoned")?;
-            registry.windows = native.then(WindowState::default);
-            registry.active = Some(loaded.name.clone());
-            registry.loaded.insert(loaded.name.clone(), loaded.clone());
-        }
+        Self::load_initial(root, &loaded, None, native)
+    }
+
+    fn load_initial(
+        root: &Path,
+        loaded: &LoadedScene,
+        startup_loading: Option<StartupLoading>,
+        native: bool,
+    ) -> Result<Self, String> {
+        let pending_globals = startup_loading.is_some();
+        let mut registry = SceneRegistry {
+            active: Some(loaded.name.clone()),
+            startup_loading,
+            windows: native.then(WindowState::default),
+            ..SceneRegistry::default()
+        };
+        registry.loaded.insert(loaded.name.clone(), loaded.clone());
+        let scenes = Arc::new(Mutex::new(registry));
         let io = SceneIo::default();
-        let mut active = SceneRuntime::load(root, &loaded, &scenes, &io, true)?;
+        let mut active = SceneRuntime::load(root, loaded, &scenes, &io, !pending_globals)?;
         let globals = std::mem::take(&mut active.global_behaviors);
         let mut runtime = Self {
             active,
@@ -430,6 +587,7 @@ impl RuntimeScripts {
             scenes,
             root: root.to_owned(),
             io,
+            pending_globals,
         };
         runtime.sync_scenes();
         Ok(runtime)
@@ -460,13 +618,14 @@ impl RuntimeScripts {
     }
 
     fn sync_scenes(&mut self) {
-        let (loaded, selected, displayed) = match self.scenes.lock() {
+        let (loaded, selected, displayed, loading) = match self.scenes.lock() {
             Ok(registry) => (
                 registry.loaded.clone(),
                 registry.active.clone(),
                 registry.windows.as_ref().map_or_else(Vec::new, |windows| {
                     windows.secondary.values().cloned().collect()
                 }),
+                registry.startup_loading.is_some(),
             ),
             Err(_) => return,
         };
@@ -513,12 +672,19 @@ impl RuntimeScripts {
             if let Some(name) = selected
                 && let Some(scene) = loaded.get(&name)
             {
+                let start_globals = self.pending_globals && !loading;
                 let runtime = self.inactive.remove(&name).map_or_else(
-                    || SceneRuntime::load(&self.root, scene, &self.scenes, &self.io, false),
+                    || SceneRuntime::load(&self.root, scene, &self.scenes, &self.io, start_globals),
                     Ok,
                 );
                 match runtime {
-                    Ok(runtime) => self.active = runtime,
+                    Ok(mut runtime) => {
+                        if start_globals {
+                            self.globals = std::mem::take(&mut runtime.global_behaviors);
+                            self.pending_globals = false;
+                        }
+                        self.active = runtime;
+                    }
                     Err(error) => {
                         push_log(
                             &self.io.logs,
@@ -622,6 +788,17 @@ impl RuntimeScripts {
                     runtime.frame_update(delta);
                 }
             }
+        }
+        if !fixed
+            && let Ok(mut registry) = self.scenes.lock()
+            && let Err(error) = registry.finish_loading(&self.root, delta)
+        {
+            push_log(
+                &self.io.logs,
+                &self.io.dropped_logs,
+                "error",
+                &format!("could not open start scene: {error}"),
+            );
         }
         self.sync_scenes();
     }

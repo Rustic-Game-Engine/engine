@@ -46,6 +46,8 @@ pub struct PlaySnapshotManifest {
     pub mode: PlayMode,
     pub created_unix_millis: u64,
     pub source_scene: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading_scene: Option<PathBuf>,
     pub source_scene_sha256: String,
     pub snapshot_sha256: String,
     pub files: Vec<SnapshotManifestFile>,
@@ -119,6 +121,11 @@ impl PlaySnapshot {
                 manifest.source_scene.clone(),
             ));
         }
+        validate_loading_scene(
+            manifest.loading_scene.as_deref(),
+            &manifest.source_scene,
+            &seen,
+        )?;
         let scene_entry = manifest
             .files
             .iter()
@@ -206,6 +213,19 @@ impl SnapshotBuilder {
         scene: SnapshotInput,
         additional_files: &[SnapshotInput],
     ) -> Result<PlaySnapshot, SnapshotError> {
+        self.stage_with_loading_scene(mode, scene, additional_files, None)
+    }
+
+    /// Stages a snapshot with an optional loading scene listed in the additional files.
+    /// # Errors
+    /// Rejects missing loading scenes and the same file in both startup roles.
+    pub fn stage_with_loading_scene(
+        &self,
+        mode: PlayMode,
+        scene: SnapshotInput,
+        additional_files: &[SnapshotInput],
+        loading_scene: Option<&Path>,
+    ) -> Result<PlaySnapshot, SnapshotError> {
         let mut inputs = Vec::with_capacity(additional_files.len() + 1);
         inputs.push(scene);
         inputs.extend_from_slice(additional_files);
@@ -219,23 +239,13 @@ impl SnapshotBuilder {
                 return Err(SnapshotError::DuplicatePath(input.relative_path.clone()));
             }
         }
+        validate_loading_scene(loading_scene, &inputs[0].relative_path, &seen)?;
         // Store separators independently of the build host (Windows -> browser).
         for input in &mut inputs {
-            input.relative_path = input
-                .relative_path
-                .components()
-                .filter_map(|part| {
-                    if let Component::Normal(value) = part {
-                        Some(value.to_string_lossy())
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("/")
-                .into();
+            input.relative_path = portable_path(&input.relative_path);
         }
         let source_scene = inputs[0].relative_path.clone();
+        let loading_scene = loading_scene.map(portable_path);
         fs::create_dir_all(&self.play_directory).map_err(|source| SnapshotError::Io {
             path: self.play_directory.clone(),
             source,
@@ -284,6 +294,7 @@ impl SnapshotBuilder {
                 mode,
                 created_unix_millis: unix_millis(),
                 source_scene,
+                loading_scene,
                 source_scene_sha256,
                 snapshot_sha256: aggregate_hash(&verified_pairs),
                 files,
@@ -346,6 +357,30 @@ pub enum SnapshotError {
     },
     #[error("snapshot aggregate hash mismatch; expected {expected}, got {actual}")]
     SnapshotHashMismatch { expected: String, actual: String },
+}
+
+fn portable_path(path: &Path) -> PathBuf {
+    path.iter()
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+        .into()
+}
+
+fn validate_loading_scene(
+    loading: Option<&Path>,
+    source: &Path,
+    files: &HashSet<PathBuf>,
+) -> Result<(), SnapshotError> {
+    if let Some(loading) = loading {
+        validate_relative_path(loading)?;
+        if loading == source || !files.contains(loading) {
+            return Err(SnapshotError::InvalidManifest(
+                "loading scene must be a separate file in the snapshot".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_relative_path(path: &Path) -> Result<(), SnapshotError> {

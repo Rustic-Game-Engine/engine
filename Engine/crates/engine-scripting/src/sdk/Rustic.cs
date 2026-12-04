@@ -422,7 +422,18 @@ sealed class WindowApi {
     public void restore(uint? window=null)=>Rustic.Query(new{op="window_restore",window});
     public void close(uint? window=null)=>Rustic.Query(new{op="window_close",window});
 }
+sealed class LoadingApi {
+    public double? timeLeft() {
+        var seconds = Rustic.Query(new { op="loading_time_left" });
+        return seconds.ValueKind == JsonValueKind.Null ? null : seconds.GetDouble();
+    }
+    public string loadScene(string path) => Rustic.Query(new { op="loading_load_scene", path }).GetString()!;
+    public bool loadScript(string path) => Rustic.Query(new { op="loading_load_script", path }).GetBoolean();
+    public bool loadAsset(string path) => Rustic.Query(new { op="loading_load_asset", path }).GetBoolean();
+    public bool finish(double delay=0) => Rustic.Query(new { op="loading_finish", delay }).GetBoolean();
+}
 sealed class GameApi {
+    public LoadingApi loading { get; } = new();
     public Rustic.CaptureHandle startRecording(string? path=null,string source="game")=>new(Rustic.Query(new{op="capture_recording_start",path,source}).GetString()!,true);
     public void stopRecording(Rustic.CaptureHandle? handle=null)=>Rustic.Query(new{op="capture_recording_stop",id=handle?.Id});
     public Rustic.CaptureHandle startHotMic()=>new(Rustic.Query(new{op="capture_mic_start"}).GetString()!,false);

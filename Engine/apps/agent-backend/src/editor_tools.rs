@@ -2,37 +2,14 @@ use serde_json::{Value, json};
 
 pub fn tools() -> Vec<Value> {
     let empty = json!({"type":"object","properties":{},"additionalProperties":false});
-    let scene = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"Relative to the configured scenes folder, e.g. levels/forest.scene"}},"additionalProperties":false});
     let mut tools = texture_tools();
+    tools.extend(scene_tools().map(|(name, description, schema)| {
+        json!({"name":name,"description":description,"inputSchema":schema})
+    }));
     for (name, description, schema) in [
         (
             "editor_status",
             "Read active scene, unsaved status, scene explorer objects (IDs, parent and folder flags), full properties, script scopes and play state from the open editor.",
-            empty.clone(),
-        ),
-        (
-            "scene_list",
-            "List all project scenes, active and start scene, including nested scene folders.",
-            empty.clone(),
-        ),
-        (
-            "scene_create",
-            "Create an empty persisted scene for an independent screen/map or lifetime boundary; read authoring_guide for menu/loading/map decisions. Inspect scene_list first. Does not switch or overwrite. Path is relative to the scenes folder, e.g. maps/map1.scene.",
-            json!({"type":"object","required":["path","name"],"properties":{"path":{"type":"string"},"name":{"type":"string"}}}),
-        ),
-        (
-            "scene_switch",
-            "Save pending edits and switch the editor to an existing scene. Stop playtesting first.",
-            scene.clone(),
-        ),
-        (
-            "scene_set_start",
-            "Set the project launch scene without switching the editor.",
-            scene,
-        ),
-        (
-            "scene_save",
-            "Save the complete authored scene before playtesting.",
             empty.clone(),
         ),
         (
@@ -103,6 +80,43 @@ pub fn tools() -> Vec<Value> {
 
 pub fn contains(name: &str) -> bool {
     tools().iter().any(|tool| tool["name"] == name)
+}
+
+fn scene_tools() -> [(&'static str, &'static str, Value); 6] {
+    let empty = json!({"type":"object","properties":{},"additionalProperties":false});
+    let scene = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"Relative to the configured scenes folder, e.g. levels/forest.scene"}},"additionalProperties":false});
+    [
+        (
+            "scene_list",
+            "List all project scenes and the active, start, and optional loading roles, including nested scene folders.",
+            empty.clone(),
+        ),
+        (
+            "scene_create",
+            "Create an empty persisted scene for an independent screen/map or lifetime boundary; read authoring_guide for menu/loading/map decisions. Inspect scene_list first. Does not switch or overwrite. Path is relative to the scenes folder, e.g. maps/map1.scene.",
+            json!({"type":"object","required":["path","name"],"properties":{"path":{"type":"string"},"name":{"type":"string"}}}),
+        ),
+        (
+            "scene_switch",
+            "Save pending edits and switch the editor to an existing scene. Stop playtesting first.",
+            scene.clone(),
+        ),
+        (
+            "scene_set_start",
+            "Set the project start scene without switching the editor; it follows the loading screen if one is assigned.",
+            scene,
+        ),
+        (
+            "scene_set_loading",
+            "Assign a different saved scene as the optional loading screen, or clear the role by supplying path:null.",
+            json!({"type":"object","required":["path"],"properties":{"path":{"type":["string","null"]}},"additionalProperties":false}),
+        ),
+        (
+            "scene_save",
+            "Save the complete authored scene before playtesting.",
+            empty,
+        ),
+    ]
 }
 
 fn texture_tools() -> Vec<Value> {

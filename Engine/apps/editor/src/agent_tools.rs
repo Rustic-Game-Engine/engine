@@ -142,7 +142,7 @@ impl EditorApp {
                 collect_scene_paths(&scenes, &scenes, &mut paths, 0)?;
                 paths.sort();
                 Ok(
-                    json!({"scenes":paths,"active":self.document.scene_path().strip_prefix(&scenes).ok().map(slash_path),"start":self.document.project().start_scene_path().ok().and_then(|p| p.strip_prefix(&scenes).ok().map(slash_path))}),
+                    json!({"scenes":paths,"active":self.document.scene_path().strip_prefix(&scenes).ok().map(slash_path),"start":self.document.project().start_scene_path().ok().and_then(|p| p.strip_prefix(&scenes).ok().map(slash_path)),"loading":self.document.project().loading_scene_path().ok().flatten().and_then(|p| p.strip_prefix(&scenes).ok().map(slash_path))}),
                 )
             }
             "scene_create" => {
@@ -169,6 +169,17 @@ impl EditorApp {
                     .set_start_scene(Path::new(required(args, "path")?))
                     .map_err(|e| e.to_string())?;
                 Ok(json!({"start":args["path"]}))
+            }
+            "scene_set_loading" => {
+                let path = match &args["path"] {
+                    Value::String(path) => Some(Path::new(path)),
+                    Value::Null if args.get("path").is_some() => None,
+                    _ => return Err("path must be a scene path or null".into()),
+                };
+                self.document
+                    .set_loading_scene(path)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({"loading":args["path"]}))
             }
             "scene_save" => {
                 self.agent_save()?;
