@@ -49,7 +49,7 @@ internal static class Program
             if (args.Length == 0)
                 throw new ArgumentException("Open Windows Installed Apps and choose Uninstall.");
             var backend = Path.GetFullPath(args[0]);
-            var path = Environment.ProcessPath!;
+            var path = Path.GetFullPath(Environment.ProcessPath!);
             if (!File.Exists(backend) || !IsInnoUninstaller(backend))
                 throw new FileNotFoundException("The Inno Setup uninstaller is missing.", backend);
 

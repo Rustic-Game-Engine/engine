@@ -1108,18 +1108,26 @@ public sealed class UninstallerUi : Form {
             .output()
             .unwrap();
         assert!(registered.status.success());
-        assert!(
-            String::from_utf8_lossy(&registered.stdout).contains(&format!(
-                "\"{}\" \"{}\"",
-                custom.display(),
-                native.display()
-            ))
+        let registered = String::from_utf8_lossy(&registered.stdout);
+        let command = registered.split("REG_SZ").nth(1).unwrap().trim();
+        let (registered_custom, registered_native) = command
+            .strip_prefix('"')
+            .and_then(|command| command.strip_suffix('"'))
+            .and_then(|command| command.split_once("\" \""))
+            .expect("expected a quoted front end and a quoted Inno backend");
+        assert_eq!(
+            fs::canonicalize(registered_custom).unwrap(),
+            fs::canonicalize(&custom).unwrap()
+        );
+        assert_eq!(
+            fs::canonicalize(registered_native).unwrap(),
+            fs::canonicalize(&native).unwrap()
         );
         let saved = installed.join("player-save.txt");
         fs::write(&saved, "keep this").unwrap();
         run_command(
-            Command::new(&custom)
-                .arg(&native)
+            Command::new(registered_custom)
+                .arg(registered_native)
                 .env("RUSTIC_UNINSTALL_TEST_RESULT", &result),
         )
         .unwrap();
@@ -1127,9 +1135,12 @@ public sealed class UninstallerUi : Form {
         while (!result.is_file() || native.is_file()) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        let result = fs::read_to_string(&result).unwrap();
+        let (code, directory) = result.split_once('\n').unwrap();
+        assert_eq!(code, "0");
         assert_eq!(
-            fs::read_to_string(&result).unwrap(),
-            format!("0\n{}", installed.display())
+            fs::canonicalize(directory).unwrap(),
+            fs::canonicalize(&installed).unwrap()
         );
         assert!(!custom.exists());
         assert!(!native.exists());
