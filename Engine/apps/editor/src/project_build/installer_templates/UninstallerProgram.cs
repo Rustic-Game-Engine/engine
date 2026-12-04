@@ -65,6 +65,8 @@ internal static class Program
             using (var launcher = Process.GetProcessById(parentId))
             using (var ready = EventWaitHandle.OpenExisting("Local\\RusticUninstallReady-" + parentId))
             {
+                // Open the process handle while the launcher is still waiting.
+                _ = launcher.SafeHandle;
                 ready.Set();
                 launcher.WaitForExit();
             }
