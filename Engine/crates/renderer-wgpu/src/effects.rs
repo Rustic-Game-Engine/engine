@@ -645,6 +645,7 @@ mod gpu_tests {
     fn effects_frame_renders_particles_post_distortion_fog_and_cleanup() {
         let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
         let scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0., 0., 0.],
             view_projection: Mat4::IDENTITY.to_cols_array(),

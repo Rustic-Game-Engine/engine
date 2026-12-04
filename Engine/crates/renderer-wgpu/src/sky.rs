@@ -4,72 +4,23 @@ use super::{
 };
 use std::path::{Path, PathBuf};
 
-const SKY_SHADER: &str = r"
-struct Uniforms {
-    inverse_view_projection: mat4x4<f32>,
-    sky: vec4<f32>,
-    options: vec4<f32>,
-    haze: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> uniforms: Uniforms;
-@group(0) @binding(1) var panorama: texture_2d<f32>;
-struct Output {
-    @builtin(position) position: vec4<f32>,
-    @location(0) clip: vec2<f32>,
-};
-@vertex fn vs_main(@builtin(vertex_index) index: u32) -> Output {
-    let positions = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-    var output: Output;
-    output.clip = positions[index];
-    output.position = vec4<f32>(output.clip, 1.0, 1.0);
-    return output;
-}
-fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
-    return select(pow((color + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), color / 12.92, color <= vec3<f32>(0.04045));
-}
-fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
-    return select(1.055 * pow(color, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), color * 12.92, color <= vec3<f32>(0.0031308));
-}
-fn texel(p: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
-    let color = textureLoad(panorama, vec2<i32>(((p.x % size.x) + size.x) % size.x, clamp(p.y, 0, size.y - 1)), 0).rgb;
-    // HDR pixels are linear; ordinary panorama pixels need decoding before filtering.
-    if uniforms.options.w > 0.5 { return color; }
-    return srgb_to_linear(color);
-}
-@fragment fn fs_main(input: Output) -> @location(0) vec4<f32> {
-    let near = uniforms.inverse_view_projection * vec4<f32>(input.clip, 0.0, 1.0);
-    let far = uniforms.inverse_view_projection * vec4<f32>(input.clip, 0.99, 1.0);
-    let direction = normalize(far.xyz / far.w - near.xyz / near.w);
-    var color = uniforms.sky.rgb;
-    if uniforms.options.x > 0.5 {
-        let uv = vec2<f32>(atan2(direction.z, direction.x) / 6.2831853 + 0.5 + uniforms.options.y, acos(clamp(direction.y, -1.0, 1.0)) / 3.1415927);
-        let size = vec2<i32>(textureDimensions(panorama));
-        let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
-        let p = vec2<i32>(floor(position));
-        let f = fract(position);
-        color = mix(mix(texel(p, size), texel(p + vec2<i32>(1, 0), size), f.x), mix(texel(p + vec2<i32>(0, 1), size), texel(p + vec2<i32>(1, 1), size), f.x), f.y);
-        color *= exp2(uniforms.options.z);
-
-    }
-    let horizon = exp(-abs(direction.y) * 8.0) * (1.0 - exp(-uniforms.haze.w * 100.0));
-    if uniforms.options.w<0.5 {color=color/max(vec3<f32>(1.)-min(color,vec3<f32>(0.999)),vec3<f32>(0.00001));}
-    let haze=uniforms.haze.rgb/max(vec3<f32>(1.)-min(uniforms.haze.rgb,vec3<f32>(0.999)),vec3<f32>(0.00001));
-    color = mix(color, haze, horizon);
-    return vec4<f32>(color, 1.0);
-}
-";
+const SKY_SHADER: &str = include_str!("sky.wgsl");
+const SKY_UNIFORM_SIZE: usize = 160;
+const CLOUD_NOISE_SIZE: u32 = 32;
 
 pub(super) struct SkyRenderer {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
+    noise: wgpu::TextureView,
+    sampler: wgpu::Sampler,
     bind_group: Option<wgpu::BindGroup>,
     image_key: Option<(PathBuf, Option<std::time::SystemTime>, u64)>,
     hdr: bool,
 }
 
 impl SkyRenderer {
-    pub fn new(device: &wgpu::Device) -> Result<Self, RendererError> {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, RendererError> {
         validate_and_reflect_wgsl(SKY_SHADER)?;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rustic-sky-layout"),
@@ -94,19 +45,57 @@ impl SkyRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let pipeline = sky_pipeline(device, &layout);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rustic-sky-uniform"),
-            size: 112,
+            size: SKY_UNIFORM_SIZE as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let noise = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rustic-cloud-noise"),
+            size: cloud_noise_extent(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        upload_cloud_noise(queue, &noise);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rustic-cloud-noise-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
         Ok(Self {
             pipeline,
             layout,
             uniform,
+            noise: noise.create_view(&wgpu::TextureViewDescriptor::default()),
+            sampler,
             bind_group: None,
             image_key: None,
             hdr: false,
@@ -121,18 +110,72 @@ impl SkyRenderer {
         scene: &ViewportScene,
     ) -> Result<(), RendererError> {
         let env = &scene.environment;
-        if !env.enabled {
-            return Ok(());
+        let sky_image = if env.enabled {
+            env.sky_image.as_str()
+        } else {
+            ""
+        };
+        self.prepare_panorama(device, queue, root, sky_image)?;
+        let inverse = glam::Mat4::from_cols_array(&scene.view_projection).inverse();
+        if !inverse.is_finite() {
+            return Err(RendererError::InvalidMesh(
+                "sky camera matrix is singular".into(),
+            ));
         }
-        let image_path = if env.sky_image.is_empty() {
+        let mut values = inverse.to_cols_array().to_vec();
+        values.extend(env.sky_color);
+        values.push(if !env.enabled || env.sky_procedural {
+            1.0
+        } else {
+            0.0
+        });
+        values.extend([
+            if sky_image.is_empty() { 0.0 } else { 1.0 },
+            env.rotation_degrees.rem_euclid(360.0) / 360.0,
+            env.exposure,
+            if self.hdr { 1.0 } else { 0.0 },
+        ]);
+        values.extend(env.haze_color);
+        values.push(if env.enabled { env.haze_density } else { 0.0 });
+        values.extend(
+            glam::Vec3::from_array(env.sun_direction)
+                .normalize()
+                .to_array(),
+        );
+        values.push(0.0);
+        values.extend([
+            if env.clouds_enabled {
+                env.cloud_coverage
+            } else {
+                0.0
+            },
+            env.cloud_density,
+            env.cloud_altitude,
+            env.cloud_thickness,
+        ]);
+        values.extend([env.cloud_scale, 0.0, 0.0, 0.0]);
+        debug_assert_eq!(values.len() * size_of::<f32>(), SKY_UNIFORM_SIZE);
+        queue.write_buffer(&self.uniform, 0, &f32_bytes(&values));
+        Ok(())
+    }
+
+    fn prepare_panorama(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        root: &Path,
+        sky_image: &str,
+    ) -> Result<(), RendererError> {
+        let image_path = if sky_image.is_empty() {
             PathBuf::new()
         } else {
             let project = root
                 .canonicalize()
                 .map_err(|e| RendererError::InvalidMesh(format!("sky project root: {e}")))?;
-            let path = project.join(&env.sky_image).canonicalize().map_err(|e| {
-                RendererError::InvalidMesh(format!("sky image {}: {e}", env.sky_image))
-            })?;
+            let path = project
+                .join(sky_image)
+                .canonicalize()
+                .map_err(|e| RendererError::InvalidMesh(format!("sky image {sky_image}: {e}")))?;
             if !path.starts_with(&project) {
                 return Err(RendererError::InvalidMesh(
                     "sky image must stay inside the project".into(),
@@ -187,24 +230,6 @@ impl SkyRenderer {
             self.upload(device, queue, width, height, &pixels);
             self.image_key = Some(key);
         }
-        let inverse = glam::Mat4::from_cols_array(&scene.view_projection).inverse();
-        if !inverse.is_finite() {
-            return Err(RendererError::InvalidMesh(
-                "sky camera matrix is singular".into(),
-            ));
-        }
-        let mut values = inverse.to_cols_array().to_vec();
-        values.extend(env.sky_color);
-        values.push(1.0);
-        values.extend([
-            if env.sky_image.is_empty() { 0.0 } else { 1.0 },
-            env.rotation_degrees / 360.0,
-            env.exposure,
-            if self.hdr { 1.0 } else { 0.0 },
-        ]);
-        values.extend(env.haze_color);
-        values.push(env.haze_density);
-        queue.write_buffer(&self.uniform, 0, &f32_bytes(&values));
         Ok(())
     }
 
@@ -262,6 +287,14 @@ impl SkyRenderer {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.noise),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
             ],
         }));
     }
@@ -273,6 +306,41 @@ impl SkyRenderer {
             pass.draw(0..3, 0..1);
         }
     }
+}
+
+fn cloud_noise_extent() -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: CLOUD_NOISE_SIZE,
+        height: CLOUD_NOISE_SIZE,
+        depth_or_array_layers: CLOUD_NOISE_SIZE,
+    }
+}
+
+fn upload_cloud_noise(queue: &wgpu::Queue, texture: &wgpu::Texture) {
+    let mut state = 0x74de_37a9_u32;
+    let bytes: Vec<u8> = (0..CLOUD_NOISE_SIZE.pow(3))
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[3]
+        })
+        .collect();
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(CLOUD_NOISE_SIZE),
+            rows_per_image: Some(CLOUD_NOISE_SIZE),
+        },
+        cloud_noise_extent(),
+    );
 }
 
 fn sky_pipeline(
@@ -339,6 +407,7 @@ mod tests {
 
     fn scene(env: engine_world::SceneEnvironment) -> ViewportScene {
         ViewportScene {
+            default_sky: false,
             environment: env,
             camera_position: [0.0; 3],
             view_projection: glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 100.0)
@@ -354,6 +423,91 @@ mod tests {
     #[test]
     fn sky_shader_validates() {
         validate_and_reflect_wgsl(SKY_SHADER).unwrap();
+    }
+
+    #[test]
+    fn default_sky_uses_the_game_camera_and_skips_stock_2d_scenes() {
+        use engine_world::{
+            Camera, CameraProjection, EntitySnapshot, Primitive, SceneWorld, WorldCommand,
+        };
+
+        let mut world = SceneWorld::new();
+        assert!(!crate::game_scene(&world, 1.0).default_sky);
+        let camera = EntitySnapshot {
+            camera: Some(Camera {
+                projection: CameraProjection::Orthographic {
+                    vertical_size: 10.0,
+                    near: 0.01,
+                    far: 100.0,
+                },
+                ..Camera::default()
+            }),
+            ..EntitySnapshot::default()
+        };
+        world
+            .apply_commands(&[WorldCommand::Spawn(Box::new(camera))])
+            .unwrap();
+        world.propagate_transforms();
+        assert!(crate::game_scene(&world, 1.0).default_sky);
+
+        world
+            .apply_commands(&[WorldCommand::Spawn(Box::new(EntitySnapshot {
+                primitive: Some(Primitive::Rectangle2d { size: [2.0, 1.0] }),
+                ..EntitySnapshot::default()
+            }))])
+            .unwrap();
+        world.propagate_transforms();
+        assert!(!crate::game_scene(&world, 1.0).default_sky);
+    }
+
+    #[test]
+    fn volumetric_clouds_respond_to_settings_and_viewpoint() {
+        let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
+        let mut scene = scene(engine_world::SceneEnvironment::default());
+        scene.default_sky = true;
+        let mut pixels =
+            |scene: &ViewportScene| renderer.render(64, 64, scene).unwrap().unwrap().rgba8;
+        let clear = pixels(&scene);
+        assert_ne!(
+            &clear[..4],
+            &clear[63 * 64 * 4..][..4],
+            "daylight has a vertical gradient"
+        );
+
+        scene.environment.clouds_enabled = true;
+        let clouds = pixels(&scene);
+        assert_ne!(clouds, clear);
+        scene.environment.cloud_density = 0.0;
+        assert_eq!(pixels(&scene), clear);
+        scene.environment.cloud_density = 1.0;
+        scene.environment.cloud_coverage = 1.0;
+        assert_ne!(pixels(&scene), clouds);
+        scene.environment.cloud_coverage = 0.55;
+        for (altitude, thickness, scale) in [
+            (400.0, 90.0, 240.0),
+            (180.0, 25.0, 240.0),
+            (180.0, 90.0, 100.0),
+        ] {
+            scene.environment.cloud_altitude = altitude;
+            scene.environment.cloud_thickness = thickness;
+            scene.environment.cloud_scale = scale;
+            assert_ne!(pixels(&scene), clouds);
+        }
+        scene.environment.cloud_scale = 240.0;
+        scene.camera_position = [600.0, 0.0, 0.0];
+        scene.view_projection = (glam::Mat4::from_cols_array(&scene.view_projection)
+            * glam::Mat4::from_translation(-glam::Vec3::from_array(scene.camera_position)))
+        .to_cols_array();
+        assert_ne!(pixels(&scene), clouds);
+
+        scene.environment.sky_hidden = true;
+        assert!(
+            pixels(&scene)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [0, 0, 0, 255])
+        );
     }
 
     #[test]

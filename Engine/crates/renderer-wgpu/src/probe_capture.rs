@@ -685,6 +685,7 @@ mod tests {
             })
             .collect();
         ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0., 0., -8.],
             view_projection: (glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 100.0)

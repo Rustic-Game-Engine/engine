@@ -334,6 +334,7 @@ mod tests {
         let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
         renderer.set_environment_root(directory.path());
         let mut scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment {
                 enabled: true,
                 sun_intensity: 0.0,

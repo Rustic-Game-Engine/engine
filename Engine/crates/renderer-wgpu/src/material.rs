@@ -284,6 +284,7 @@ mod tests {
         let meta = AssetMeta::new("rustic.material", 1);
         save_meta(&sidecar_path(&path), &meta).unwrap();
         let mut scene = super::super::ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.0; 3],
             view_projection: glam::Mat4::IDENTITY.to_cols_array(),
@@ -667,6 +668,7 @@ mod boundary_tests {
     fn directional_boundary_emits_on_receiver_and_rewind_clears_particles() {
         let target = engine_world::EntityId::new();
         let mut scene = super::super::ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.0; 3],
             view_projection: glam::Mat4::IDENTITY.to_cols_array(),

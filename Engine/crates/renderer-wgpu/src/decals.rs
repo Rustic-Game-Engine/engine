@@ -241,6 +241,7 @@ mod tests {
             selected: false,
         };
         let scene = ViewportScene {
+            default_sky: false,
             environment: engine_world::SceneEnvironment::default(),
             camera_position: [0.; 3],
             view_projection: Mat4::IDENTITY.to_cols_array(),
