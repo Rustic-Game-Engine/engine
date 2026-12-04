@@ -494,7 +494,53 @@ mod smoke_test {
     #[ignore = "requires native graphics and the Python toolchain"]
     fn native_website_streams_rendered_frames_and_executes_python_input() {
         let package = tempfile::tempdir().unwrap();
-        let authoring = package.path().join("authoring");
+        prepare_game_package(package.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let path = package.path().to_owned();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            connection(stream, &path)
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut request = format!("ws://{address}/play")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", format!("http://{address}").parse().unwrap());
+        let (mut client, _) = tungstenite::client(request, stream).unwrap();
+        let initial = exchange_frame(&mut client, "{}");
+        assert_eq!((initial.width(), initial.height()), (WIDTH, HEIGHT));
+
+        let mouse = r#"{"mouse":[{"MouseButton":{"button":"right","down":true,"inside":true}},{"MouseButton":{"button":"right","down":false,"inside":true}},{"MouseWheel":{"x":0,"y":2}}]}"#;
+        let after_mouse = exchange_frame(&mut client, mouse);
+        assert_ne!(
+            initial.as_bytes(),
+            after_mouse.as_bytes(),
+            "Python mouse button and wheel input must change the rendered game"
+        );
+
+        let mut changed = false;
+        for _ in 0..5 {
+            let moved = exchange_frame(&mut client, r#"{"keys":["KeyD"]}"#);
+            changed |= after_mouse.as_bytes() != moved.as_bytes();
+        }
+        assert!(
+            changed,
+            "Python keyboard input must change the rendered game"
+        );
+        let resized = exchange_frame(&mut client, r#"{"viewport":[400,800]}"#);
+        assert_eq!((resized.width(), resized.height()), (320, 640));
+        client.close(None).unwrap();
+        assert!(server.join().unwrap().is_ok());
+    }
+
+    fn prepare_game_package(package: &Path) {
+        let authoring = package.join("authoring");
         std::fs::create_dir_all(authoring.join("scripts")).unwrap();
         let source = br"from rustic import Input,rustic,run
 def fixed_update(dt):
@@ -534,7 +580,7 @@ run(globals())
                 ..EntitySnapshot::default()
             },
         ];
-        let snapshot = SnapshotBuilder::new(package.path().join("stage"))
+        let snapshot = SnapshotBuilder::new(package.join("stage"))
             .stage(
                 PlayMode::Standalone,
                 SnapshotInput::new("scene/main.scene", scene.to_bytes().unwrap()),
@@ -547,75 +593,20 @@ run(globals())
                 ],
             )
             .unwrap();
-        copy_snapshot(snapshot.root(), &package.path().join("data")).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let path = package.path().to_owned();
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            connection(stream, &path)
-        });
-        let stream = TcpStream::connect(address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .unwrap();
-        let mut request = format!("ws://{address}/play")
-            .into_client_request()
-            .unwrap();
-        request
-            .headers_mut()
-            .insert("origin", format!("http://{address}").parse().unwrap());
-        let (mut client, _) = tungstenite::client(request, stream).unwrap();
-        client.send(Message::Text("{}".into())).unwrap();
-        let initial = client.read().unwrap();
-        let Message::Binary(initial) = initial else {
-            panic!("Expected frame, got {initial:?}")
-        };
-        let length = u32::from_le_bytes(initial[8..12].try_into().unwrap()) as usize;
-        let image = image::load_from_memory(&initial[16..16 + length]).unwrap();
-        assert_eq!((image.width(), image.height()), (WIDTH, HEIGHT));
-        let mouse = r#"{"mouse":[{"MouseButton":{"button":"right","down":true,"inside":true}},{"MouseButton":{"button":"right","down":false,"inside":true}},{"MouseWheel":{"x":0,"y":2}}]}"#;
-        client.send(Message::Text(mouse.into())).unwrap();
-        let Message::Binary(frame) = client.read().unwrap() else {
-            panic!("Expected frame")
-        };
-        let length = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
-        let moved = image::load_from_memory(&frame[16..16 + length]).unwrap();
-        assert_ne!(
-            image.as_bytes(),
-            moved.as_bytes(),
-            "Python mouse button and wheel input must change the rendered game"
-        );
+        copy_snapshot(snapshot.root(), &package.join("data")).unwrap();
+    }
 
-        let frame_after_mouse = moved;
-        let mut changed = false;
-        for _ in 0..5 {
-            client
-                .send(Message::Text(r#"{"keys":["KeyD"]}"#.into()))
-                .unwrap();
-            let Message::Binary(frame) = client.read().unwrap() else {
-                panic!("Expected frame")
-            };
-            let length = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
-            let moved = image::load_from_memory(&frame[16..16 + length]).unwrap();
-            changed |= frame_after_mouse.as_bytes() != moved.as_bytes();
-        }
-        assert!(
-            changed,
-            "Python keyboard input must change the rendered game"
-        );
-        client
-            .send(Message::Text(r#"{"viewport":[400,800]}"#.into()))
-            .unwrap();
-        let Message::Binary(frame) = client.read().unwrap() else {
-            panic!("Expected resized frame")
+    fn exchange_frame(client: &mut WebSocket<TcpStream>, input: &str) -> image::DynamicImage {
+        client.send(Message::Text(input.into())).unwrap();
+        let response = client.read().unwrap();
+        let Message::Binary(packet) = response else {
+            panic!("Expected frame, got {response:?}")
         };
-        assert_eq!(u32::from_le_bytes(frame[..4].try_into().unwrap()), 320);
-        assert_eq!(u32::from_le_bytes(frame[4..8].try_into().unwrap()), 640);
-        let length = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
-        let resized = image::load_from_memory(&frame[16..16 + length]).unwrap();
-        assert_eq!((resized.width(), resized.height()), (320, 640));
-        client.close(None).unwrap();
-        assert!(server.join().unwrap().is_ok());
+        let width = u32::from_le_bytes(packet[..4].try_into().unwrap());
+        let height = u32::from_le_bytes(packet[4..8].try_into().unwrap());
+        let length = u32::from_le_bytes(packet[8..12].try_into().unwrap()) as usize;
+        let frame = image::load_from_memory(&packet[16..16 + length]).unwrap();
+        assert_eq!((frame.width(), frame.height()), (width, height));
+        frame
     }
 }
