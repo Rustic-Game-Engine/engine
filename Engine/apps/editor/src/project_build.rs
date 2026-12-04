@@ -1043,6 +1043,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "requires Inno Setup and the .NET SDK on a Windows desktop"]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep the Windows install, registry and removal assertions together"
+    )]
     fn installed_apps_command_opens_the_custom_uninstaller() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("project");
