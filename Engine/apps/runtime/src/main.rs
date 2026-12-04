@@ -482,6 +482,7 @@ fn render_runtime(
     native_extent: Option<Arc<Mutex<[u32; 2]>>>,
 ) -> Result<(), String> {
     let snapshot_root = config.snapshot_root.clone();
+    let fixed_seconds = config.fixed_delta.as_secs_f64();
     let mut resources = None;
     let mut scene_builder = renderer_wgpu::GameSceneBuilder::default();
     run_runtime_server_with_viewport_renderer(config, move |world, tick, requested_extent| {
@@ -514,11 +515,16 @@ fn render_runtime(
             reason = "bounded render dimensions yield a representable projection aspect"
         )]
         let scene = scene_builder.build(world, aspect as f32, models);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "gameplay ticks stay within f64 precision for any realistic session"
+        )]
+        let elapsed_seconds = tick as f64 * fixed_seconds;
         renderer
             .set_effect_frame(world.effect_frame())
             .map_err(|error| error.to_string())?;
         let frame = renderer
-            .render(width, height, &scene)
+            .render_at_time(width, height, &scene, elapsed_seconds)
             .map_err(|e| e.to_string())?
             .ok_or("empty game frame")?;
         world.submit_gpu_particle_feedback(

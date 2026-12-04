@@ -7,7 +7,7 @@ pub mod effects;
 mod environment;
 pub use effects::EffectComponent;
 mod foundations;
-pub use environment::SceneEnvironment;
+pub use environment::{SceneEnvironment, SceneTimeSettings};
 mod ids;
 mod primitive;
 mod render;

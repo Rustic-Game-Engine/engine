@@ -1,6 +1,7 @@
 struct Uniforms {
     inverse_view_projection: mat4x4<f32>,
-    sky: vec4<f32>,
+    first_sky: vec4<f32>,
+    next_sky: vec4<f32>,
     options: vec4<f32>,
     haze: vec4<f32>,
     sun: vec4<f32>,
@@ -11,6 +12,7 @@ struct Uniforms {
 @group(0) @binding(1) var panorama: texture_2d<f32>;
 @group(0) @binding(2) var cloud_noise: texture_3d<f32>;
 @group(0) @binding(3) var cloud_sampler: sampler;
+@group(0) @binding(4) var next_panorama: texture_2d<f32>;
 struct Output {
     @builtin(position) position: vec4<f32>,
     @location(0) clip: vec2<f32>,
@@ -29,10 +31,10 @@ fn display_linear_to_radiance(color: vec3<f32>) -> vec3<f32> {
     // Undo the final pass's Reinhard curve for authored SDR colors.
     return color / (vec3<f32>(1.0) - min(color, vec3<f32>(0.999)));
 }
-fn texel(p: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
-    let color = textureLoad(panorama, vec2<i32>(((p.x % size.x) + size.x) % size.x, clamp(p.y, 0, size.y - 1)), 0).rgb;
+fn texel(panorama_texture: texture_2d<f32>, p: vec2<i32>, size: vec2<i32>, hdr: bool) -> vec3<f32> {
+    let color = textureLoad(panorama_texture, vec2<i32>(((p.x % size.x) + size.x) % size.x, clamp(p.y, 0, size.y - 1)), 0).rgb;
     // HDR pixels are linear; ordinary panorama pixels need decoding before filtering.
-    if uniforms.options.w > 0.5 { return color; }
+    if hdr { return color; }
     return srgb_to_linear(color);
 }
 fn daylight(direction: vec3<f32>) -> vec3<f32> {
@@ -99,7 +101,7 @@ fn apply_clouds(sky: vec3<f32>, origin: vec3<f32>, direction: vec3<f32>) -> vec3
             let light = mix(vec3<f32>(0.33, 0.45, 0.68), vec3<f32>(5.0, 4.6, 4.0), illumination);
             let fade = 1.0 - smoothstep(max_distance * 0.55, max_distance, distance);
             let opacity = 1.0 - exp(-5.0 * density * fade * uniforms.cloud_layer.y * stride / thickness);
-            scattered += transmittance * opacity * light;
+            scattered += transmittance * opacity * light * uniforms.options.w;
             transmittance *= 1.0 - opacity;
             if transmittance < 0.01 { break; }
         }
@@ -107,23 +109,35 @@ fn apply_clouds(sky: vec3<f32>, origin: vec3<f32>, direction: vec3<f32>) -> vec3
     return sky * transmittance + scattered;
 }
 
+fn sky_radiance(panorama_texture: texture_2d<f32>, source: vec4<f32>, direction: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    if source.w > 2.5 { return daylight(direction); }
+    if source.w < 0.5 { return display_linear_to_radiance(source.rgb); }
+    let hdr = source.w > 1.5;
+    let size = vec2<i32>(textureDimensions(panorama_texture));
+    let point = uv * vec2<f32>(size) - vec2<f32>(0.5);
+    let p = vec2<i32>(floor(point));
+    let f = fract(point);
+    let top = mix(texel(panorama_texture, p, size, hdr), texel(panorama_texture, p + vec2<i32>(1, 0), size, hdr), f.x);
+    let bottom = mix(texel(panorama_texture, p + vec2<i32>(0, 1), size, hdr), texel(panorama_texture, p + vec2<i32>(1, 1), size, hdr), f.x);
+    let color = mix(top, bottom, f.y) * exp2(uniforms.options.y);
+    if hdr { return color; }
+    return display_linear_to_radiance(color);
+}
+fn radiance_to_display_linear(color: vec3<f32>) -> vec3<f32> {
+    return color / (vec3<f32>(1.0) + color);
+}
 @fragment fn fs_main(input: Output) -> @location(0) vec4<f32> {
     let near = uniforms.inverse_view_projection * vec4<f32>(input.clip, 0.0, 1.0);
     let far = uniforms.inverse_view_projection * vec4<f32>(input.clip, 0.5, 1.0);
     // Difference in homogeneous coordinates avoids subtracting two distant world positions.
     let direction = normalize(far.xyz * near.w - near.xyz * far.w);
-    var color = display_linear_to_radiance(uniforms.sky.rgb);
-    if uniforms.options.x > 0.5 {
-        let uv = vec2<f32>(atan2(direction.z, direction.x) / 6.2831853 + 0.5 + uniforms.options.y, acos(clamp(direction.y, -1.0, 1.0)) / 3.1415927);
-        let size = vec2<i32>(textureDimensions(panorama));
-        let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
-        let p = vec2<i32>(floor(position));
-        let f = fract(position);
-        color = mix(mix(texel(p, size), texel(p + vec2<i32>(1, 0), size), f.x), mix(texel(p + vec2<i32>(0, 1), size), texel(p + vec2<i32>(1, 1), size), f.x), f.y);
-        color *= exp2(uniforms.options.z);
-        if uniforms.options.w < 0.5 { color = display_linear_to_radiance(color); }
-    } else if uniforms.sky.w > 0.5 {
-        color = daylight(direction);
+    let uv = vec2<f32>(atan2(direction.z, direction.x) / 6.2831853 + 0.5 + uniforms.options.x, acos(clamp(direction.y, -1.0, 1.0)) / 3.1415927);
+    var color = sky_radiance(panorama, uniforms.first_sky, direction, uv);
+    if uniforms.options.z > 0.0 {
+        let next = sky_radiance(next_panorama, uniforms.next_sky, direction, uv);
+        // Mix tone-mapped endpoints in linear light so bright panoramas fade evenly.
+        let blended = mix(radiance_to_display_linear(color), radiance_to_display_linear(next), uniforms.options.z);
+        color = blended / max(vec3<f32>(0.0000001), vec3<f32>(1.0) - blended);
     }
     if uniforms.cloud_layer.x > 0.0 && uniforms.cloud_layer.y > 0.0 {
         color = apply_clouds(color, near.xyz / near.w, direction);

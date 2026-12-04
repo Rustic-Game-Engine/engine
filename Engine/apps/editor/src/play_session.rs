@@ -264,31 +264,35 @@ impl EditorPlaySession {
     }
 }
 
-fn collect_sky_image(
+fn collect_sky_images(
     document: &AuthoringDocument,
     programming: &mut Vec<SnapshotInput>,
 ) -> Result<(), String> {
     let env = document.world().environment();
-    if env.enabled
-        && !env.sky_image.is_empty()
-        && !programming
+    if !env.enabled {
+        return Ok(());
+    }
+    for image in env.sky_images().into_iter().filter(|path| !path.is_empty()) {
+        if programming
             .iter()
-            .any(|file| file.relative_path == Path::new(&env.sky_image))
-    {
+            .any(|file| file.relative_path == Path::new(image))
+        {
+            continue;
+        }
         let root = document
             .project()
             .root()
             .canonicalize()
             .map_err(|e| e.to_string())?;
         let path = root
-            .join(&env.sky_image)
+            .join(image)
             .canonicalize()
-            .map_err(|e| format!("sky image: {e}"))?;
+            .map_err(|e| format!("sky image {image}: {e}"))?;
         if !path.starts_with(&root) {
             return Err("sky image must stay inside the project".into());
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("sky image: {e}"))?;
-        programming.push(SnapshotInput::new(&env.sky_image, bytes));
+        let bytes = std::fs::read(path).map_err(|e| format!("sky image {image}: {e}"))?;
+        programming.push(SnapshotInput::new(image, bytes));
     }
     Ok(())
 }
@@ -447,7 +451,7 @@ pub fn stage_snapshot(
         document.scene_path(),
         &mut programming,
     )?;
-    collect_sky_image(document, &mut programming)?;
+    collect_sky_images(document, &mut programming)?;
     SnapshotBuilder::new(destination)
         .stage(
             mode,

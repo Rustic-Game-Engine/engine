@@ -330,7 +330,7 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
         previous = now;
         let scene = game.render_world(|world| scene_builder.build(world, aspect, &models))?;
         let mut frame = renderer
-            .render(width, height, &scene)
+            .render_at_time(width, height, &scene, game.elapsed_seconds())
             .map_err(|e| e.to_string())?
             .ok_or("Game renderer did not produce a frame")?;
         ui.composite_rgba(width, height, &mut frame.rgba8)?;

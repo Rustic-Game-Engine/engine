@@ -97,7 +97,7 @@ pub extern "C" fn rustic_tick(width: u32, height: u32, seconds: f64) {
         }
         let Some(mut frame) = game
             .renderer
-            .render(width, height, &scene)
+            .render_at_time(width, height, &scene, game.session.elapsed_seconds())
             .map_err(|e| e.to_string())?
         else {
             return Ok(());

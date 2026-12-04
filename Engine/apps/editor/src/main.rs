@@ -3134,7 +3134,8 @@ impl EditorViewer<'_> {
                     .on_hover_text(
                         "Applies when the custom environment is enabled and no image is selected.",
                     );
-                self.sky_image_picker(ui, &mut env.sky_image);
+                self.sky_image_picker(ui, "Sky image (day)", &mut env.sky_image);
+                self.time_inspector(ui, &mut env);
                 ui.horizontal(|ui| {
                     ui.label("Sky color");
                     ui.color_edit_button_rgb(&mut env.sky_color);
@@ -3194,40 +3195,90 @@ impl EditorViewer<'_> {
         }
     }
 
-    fn sky_image_picker(&mut self, ui: &mut egui::Ui, sky_image: &mut String) {
-        ui.label("Sky image (2:1 panorama: HDR, PNG, JPEG, TGA)");
-        ui.label(if sky_image.is_empty() {
-            "No image selected"
-        } else {
-            sky_image.as_str()
-        });
-        ui.horizontal(|ui| {
-            if ui.button("Choose image…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_directory(self.document.project().root())
-                    .add_filter("Sky panorama", &["hdr", "png", "jpg", "jpeg", "tga"])
-                    .pick_file()
+    fn time_inspector(&mut self, ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
+        ui.collapsing("Time Settings", |ui| {
+            let time = &mut env.time;
+            if ui
+                .checkbox(&mut time.enabled, "Enable day/night cycle")
+                .changed()
+                && time.enabled
             {
-                let root = self.document.project().root().canonicalize();
-                let chosen = path.canonicalize();
-                match root.and_then(|root| chosen.map(|path| (root, path))) {
-                    Ok((root, path)) if path.starts_with(&root) => {
-                        *sky_image = path
-                            .strip_prefix(root)
-                            .unwrap()
-                            .to_string_lossy()
-                            .replace('\\', "/");
+                env.enabled = true;
+            }
+            ui.add_enabled_ui(time.enabled, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut time.start_hour, 0.0..=24.0)
+                        .text("Start hour")
+                        .step_by(1.0 / 60.0),
+                )
+                .on_hover_text("Scrub to preview the sky and lighting in the editor.");
+                ui.horizontal(|ui| {
+                    ui.label("Full day duration");
+                    ui.add(
+                        egui::DragValue::new(&mut time.cycle_seconds)
+                            .range(1.0..=86_400.0)
+                            .speed(1.0)
+                            .suffix(" s"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Sky turns per day");
+                    ui.add(egui::DragValue::new(&mut time.sky_turns_per_day).range(-8..=8));
+                });
+                self.sky_image_picker(ui, "Night sky (00:00)", &mut time.night_image);
+                self.sky_image_picker(ui, "Sunrise sky (06:00)", &mut time.sunrise_image);
+                self.sky_image_picker(ui, "Sunset sky (18:00)", &mut time.sunset_image);
+            });
+        });
+    }
+
+    fn sky_image_picker(&mut self, ui: &mut egui::Ui, label: &str, image: &mut String) {
+        ui.push_id(label, |ui| {
+            ui.label(label);
+            ui.label(if image.is_empty() {
+                "No image selected"
+            } else {
+                image.as_str()
+            });
+            ui.horizontal(|ui| {
+                let root = self.document.project().root();
+                if ui.button("Choose image…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_directory(root)
+                        .add_filter("2:1 sky panorama", &["hdr", "png", "jpg", "jpeg", "tga"])
+                        .pick_file()
+                {
+                    let selected = root.canonicalize().and_then(|root| {
+                        path.canonicalize().and_then(|path| {
+                            path.strip_prefix(root)
+                                .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+                                .map_err(std::io::Error::other)
+                        })
+                    });
+                    let result = selected
+                        .map_err(|_| {
+                            "Copy the sky image into your project folder first.".to_owned()
+                        })
+                        .and_then(|relative| {
+                            textures::validate_sky_panorama(&path)?;
+                            Ok(relative)
+                        });
+                    match result {
+                        Ok(relative) => *image = relative,
+                        Err(error) => self.console.push(simple_console(
+                            Severity::Error,
+                            "scene.environment",
+                            error,
+                        )),
                     }
-                    _ => self.console.push(simple_console(
-                        Severity::Error,
-                        "scene.environment",
-                        "Copy the sky image into your project folder first.",
-                    )),
                 }
-            }
-            if ui.button("Clear image").clicked() {
-                sky_image.clear();
-            }
+                if ui
+                    .add_enabled(!image.is_empty(), egui::Button::new("Clear image"))
+                    .clicked()
+                {
+                    image.clear();
+                }
+            });
         });
     }
 
