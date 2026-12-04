@@ -1,6 +1,6 @@
 # Surface textures and PBR maps
 
-Surface maps work on built-in primitives and imported mesh objects in the 3D editor and native Play renderer. Every map is optional. PNG, JPEG, TGA and Radiance HDR (`.hdr`) files are supported. A surface HDR map is sampled using the object's UVs; select **Environment** in **Scene Explorer** to set a panoramic sky.
+Surface maps work on built-in primitives and imported mesh objects in the 3D editor and native Play renderer. Every map is optional. PNG, JPEG, TGA and Radiance HDR (`.hdr`) files are supported. A surface HDR map is sampled using the object's UVs; select **Sky** under **Environment** in **Scene Explorer** to set a panoramic sky.
 
 ## Browse for maps
 

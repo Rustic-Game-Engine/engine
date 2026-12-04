@@ -36,6 +36,9 @@ pub struct SceneEnvironment {
     pub sky_procedural: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub clouds_enabled: bool,
+    /// Retains the Clouds entry in the editor while the cloud layer is disabled.
+    #[serde(skip_serializing_if = "is_false")]
+    pub clouds_added: bool,
     #[serde(skip_serializing_if = "is_default_coverage")]
     pub cloud_coverage: f32,
     #[serde(skip_serializing_if = "is_default_density")]
@@ -161,6 +164,7 @@ impl Default for SceneEnvironment {
             sky_hidden: false,
             sky_procedural: false,
             clouds_enabled: false,
+            clouds_added: false,
             cloud_coverage: CLOUD_COVERAGE,
             cloud_density: CLOUD_DENSITY,
             cloud_altitude: CLOUD_ALTITUDE,
@@ -176,6 +180,17 @@ impl SceneEnvironment {
         self == &Self::default()
     }
 
+    /// Whether the scene has a Clouds entry, including cloud settings saved by older editors.
+    pub fn has_clouds(&self) -> bool {
+        self.clouds_added
+            || self.clouds_enabled
+            || !is_default_coverage(&self.cloud_coverage)
+            || !is_default_density(&self.cloud_density)
+            || !is_default_altitude(&self.cloud_altitude)
+            || !is_default_thickness(&self.cloud_thickness)
+            || !is_default_scale(&self.cloud_scale)
+    }
+
     /// The editor and runtime APIs expose every setting, even when the scene file omits defaults.
     ///
     /// # Errors
@@ -183,6 +198,9 @@ impl SceneEnvironment {
     /// Returns an error if the settings cannot be serialized to a JSON value.
     pub fn settings_json(&self) -> serde_json::Result<serde_json::Value> {
         let mut settings = serde_json::to_value(self)?;
+        if let Some(settings) = settings.as_object_mut() {
+            settings.remove("clouds_added");
+        }
         settings["sky_hidden"] = self.sky_hidden.into();
         settings["sky_procedural"] = self.sky_procedural.into();
         settings["clouds_enabled"] = self.clouds_enabled.into();
@@ -223,8 +241,10 @@ impl SceneEnvironment {
                 *slot = setting.clone();
             }
         }
-        let environment: Self = serde_json::from_value(value)
+        let mut environment: Self = serde_json::from_value(value)
             .map_err(|e| format!("invalid environment settings: {e}"))?;
+        environment.clouds_added =
+            self.clouds_added || (self.has_clouds() && !environment.has_clouds());
         if !environment.is_valid() {
             return Err("invalid environment settings".into());
         }
@@ -287,6 +307,38 @@ impl SceneEnvironment {
 mod tests {
     use super::*;
     use crate::{SceneDocument, SceneEdit, SceneWorld, UndoStack, WorldCommand, load_scene};
+
+    #[test]
+    fn optional_cloud_entry_survives_saving_and_api_updates() {
+        assert!(!SceneEnvironment::default().has_clouds());
+        let legacy = SceneEnvironment {
+            clouds_enabled: true,
+            ..SceneEnvironment::default()
+        };
+        assert!(legacy.has_clouds());
+        let disabled = legacy
+            .patched_settings(&serde_json::json!({"clouds_enabled": false}))
+            .unwrap();
+        assert!(!disabled.clouds_enabled);
+        assert!(disabled.has_clouds());
+
+        let stored = ron::to_string(&disabled).unwrap();
+        let loaded: SceneEnvironment = ron::from_str(&stored).unwrap();
+        assert_eq!(loaded, disabled);
+        assert!(
+            loaded
+                .settings_json()
+                .unwrap()
+                .get("clouds_added")
+                .is_none()
+        );
+        assert!(
+            loaded
+                .patched_settings(&serde_json::json!({"ambient_intensity": 0.5}))
+                .unwrap()
+                .has_clouds()
+        );
+    }
 
     #[test]
     fn environment_survives_save_load_world_capture_and_undo() {
