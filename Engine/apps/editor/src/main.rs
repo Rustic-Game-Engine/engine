@@ -5537,11 +5537,18 @@ fn delete_document_project_entry(
     let project = document.project();
     let absolute = checked_project_path(project.root(), source, false)?;
     if let Some(loading) = project.loading_scene_path().map_err(|e| e.to_string())?
-        && loading == document.scene_path()
+        && let Ok(loading) = loading.canonicalize()
         && loading.starts_with(&absolute)
+        && document
+            .scene_path()
+            .canonicalize()
+            .is_ok_and(|active| active == loading)
     {
         let start = project.start_scene_path().map_err(|e| e.to_string())?;
-        if start.starts_with(&absolute) {
+        if start
+            .canonicalize()
+            .is_ok_and(|start| start.starts_with(&absolute))
+        {
             return Err(
                 "The selection includes the active loading scene and the start scene".into(),
             );
