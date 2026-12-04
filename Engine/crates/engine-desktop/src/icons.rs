@@ -23,6 +23,47 @@ pub enum Icon {
     Map,
     Image,
     Box,
+    Boxes,
+    Cuboid,
+    Layers2,
+    Cylinder,
+    Pill,
+    Cone,
+    Donut,
+    RectangleHorizontal,
+    Triangle,
+    Video,
+    Lightbulb,
+    Flashlight,
+    SwatchBook,
+    Crosshair,
+    Volleyball,
+    SunDim,
+    Group,
+    Route,
+    Sparkles,
+    Zap,
+    Radio,
+    Component,
+    Ribbon,
+    Magnet,
+    Scan,
+    MoveRight,
+    Sticker,
+    CloudRain,
+    Droplet,
+    ThermometerSun,
+    LampCeiling,
+    Trees,
+    Eraser,
+    PanelsTopLeft,
+    Aperture,
+    Activity,
+    SlidersHorizontal,
+    SquareDashed,
+    VideoOff,
+    MonitorUp,
+    ScanEye,
     FileMusic,
     FileCog,
     FileText,
@@ -55,6 +96,61 @@ impl Icon {
             Self::Map => egui::include_image!("../../../assets/icons/lucide/map.svg"),
             Self::Image => egui::include_image!("../../../assets/icons/lucide/image.svg"),
             Self::Box => egui::include_image!("../../../assets/icons/lucide/box.svg"),
+            Self::Boxes => egui::include_image!("../../../assets/icons/lucide/boxes.svg"),
+            Self::Cuboid => egui::include_image!("../../../assets/icons/lucide/cuboid.svg"),
+            Self::Layers2 => egui::include_image!("../../../assets/icons/lucide/layers-2.svg"),
+            Self::Cylinder => egui::include_image!("../../../assets/icons/lucide/cylinder.svg"),
+            Self::Pill => egui::include_image!("../../../assets/icons/lucide/pill.svg"),
+            Self::Cone => egui::include_image!("../../../assets/icons/lucide/cone.svg"),
+            Self::Donut => egui::include_image!("../../../assets/icons/lucide/donut.svg"),
+            Self::RectangleHorizontal => {
+                egui::include_image!("../../../assets/icons/lucide/rectangle-horizontal.svg")
+            }
+            Self::Triangle => egui::include_image!("../../../assets/icons/lucide/triangle.svg"),
+            Self::Video => egui::include_image!("../../../assets/icons/lucide/video.svg"),
+            Self::Lightbulb => egui::include_image!("../../../assets/icons/lucide/lightbulb.svg"),
+            Self::Flashlight => egui::include_image!("../../../assets/icons/lucide/flashlight.svg"),
+            Self::SwatchBook => {
+                egui::include_image!("../../../assets/icons/lucide/swatch-book.svg")
+            }
+            Self::Crosshair => egui::include_image!("../../../assets/icons/lucide/crosshair.svg"),
+            Self::Volleyball => egui::include_image!("../../../assets/icons/lucide/volleyball.svg"),
+            Self::SunDim => egui::include_image!("../../../assets/icons/lucide/sun-dim.svg"),
+            Self::Group => egui::include_image!("../../../assets/icons/lucide/group.svg"),
+            Self::Route => egui::include_image!("../../../assets/icons/lucide/route.svg"),
+            Self::Sparkles => egui::include_image!("../../../assets/icons/lucide/sparkles.svg"),
+            Self::Zap => egui::include_image!("../../../assets/icons/lucide/zap.svg"),
+            Self::Radio => egui::include_image!("../../../assets/icons/lucide/radio.svg"),
+            Self::Component => egui::include_image!("../../../assets/icons/lucide/component.svg"),
+            Self::Ribbon => egui::include_image!("../../../assets/icons/lucide/ribbon.svg"),
+            Self::Magnet => egui::include_image!("../../../assets/icons/lucide/magnet.svg"),
+            Self::Scan => egui::include_image!("../../../assets/icons/lucide/scan.svg"),
+            Self::MoveRight => egui::include_image!("../../../assets/icons/lucide/move-right.svg"),
+            Self::Sticker => egui::include_image!("../../../assets/icons/lucide/sticker.svg"),
+            Self::CloudRain => egui::include_image!("../../../assets/icons/lucide/cloud-rain.svg"),
+            Self::Droplet => egui::include_image!("../../../assets/icons/lucide/droplet.svg"),
+            Self::ThermometerSun => {
+                egui::include_image!("../../../assets/icons/lucide/thermometer-sun.svg")
+            }
+            Self::LampCeiling => {
+                egui::include_image!("../../../assets/icons/lucide/lamp-ceiling.svg")
+            }
+            Self::Trees => egui::include_image!("../../../assets/icons/lucide/trees.svg"),
+            Self::Eraser => egui::include_image!("../../../assets/icons/lucide/eraser.svg"),
+            Self::PanelsTopLeft => {
+                egui::include_image!("../../../assets/icons/lucide/panels-top-left.svg")
+            }
+            Self::Aperture => egui::include_image!("../../../assets/icons/lucide/aperture.svg"),
+            Self::Activity => egui::include_image!("../../../assets/icons/lucide/activity.svg"),
+            Self::SlidersHorizontal => {
+                egui::include_image!("../../../assets/icons/lucide/sliders-horizontal.svg")
+            }
+            Self::SquareDashed => {
+                egui::include_image!("../../../assets/icons/lucide/square-dashed.svg")
+            }
+            Self::VideoOff => egui::include_image!("../../../assets/icons/lucide/video-off.svg"),
+            Self::MonitorUp => egui::include_image!("../../../assets/icons/lucide/monitor-up.svg"),
+            Self::ScanEye => egui::include_image!("../../../assets/icons/lucide/scan-eye.svg"),
             Self::FileMusic => egui::include_image!("../../../assets/icons/lucide/file-music.svg"),
             Self::FileCog => egui::include_image!("../../../assets/icons/lucide/file-cog.svg"),
             Self::FileText => egui::include_image!("../../../assets/icons/lucide/file-text.svg"),

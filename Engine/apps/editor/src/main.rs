@@ -2486,7 +2486,7 @@ impl EditorViewer<'_> {
                     self.add_effect_menu(ui, selected_folder);
                     expand_environment = self.add_environment_menu(ui);
                     if ui
-                        .add_enabled(!self.document.is_read_only(), egui::Button::new("Folder"))
+                        .add_enabled(!self.document.is_read_only(), Icon::Folder.button("Folder"))
                         .clicked()
                     {
                         match self.document.add_folder(selected_folder) {
@@ -2509,7 +2509,7 @@ impl EditorViewer<'_> {
                                         .snapshot(id)
                                         .is_ok_and(|s| s.mesh.is_some() || s.primitive.is_some())
                                 }),
-                            egui::Button::new("Texture (child of selected object)"),
+                            Icon::SwatchBook.button("Texture (child of selected object)"),
                         )
                         .clicked()
                     {
@@ -2526,8 +2526,11 @@ impl EditorViewer<'_> {
                         ui.close();
                     }
                     ui.separator();
-                    for (label, is_camera) in [("Camera", true), ("Light", false)] {
-                        if ui.button(label).clicked() {
+                    for (label, icon, is_camera) in [
+                        ("Camera", Icon::Video, true),
+                        ("Light", Icon::SunDim, false),
+                    ] {
+                        if ui.add(icon.button(label)).clicked() {
                             let transform = if is_camera {
                                 camera_placement(*self.camera)
                             } else {
@@ -2550,7 +2553,10 @@ impl EditorViewer<'_> {
                     }
                     for (name, primitive) in primitive_palette() {
                         if ui
-                            .add_enabled(!self.document.is_read_only(), egui::Button::new(name))
+                            .add_enabled(
+                                !self.document.is_read_only(),
+                                primitive_icon(&primitive).button(name),
+                            )
                             .clicked()
                         {
                             match self
@@ -4464,6 +4470,22 @@ fn hash_value(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
+fn primitive_icon(primitive: &Primitive) -> Icon {
+    match primitive {
+        Primitive::Cube { .. } => Icon::Box,
+        Primitive::RectangularPrism { .. } => Icon::Cuboid,
+        Primitive::Plane { .. } => Icon::Layers2,
+        Primitive::Sphere { .. } => Icon::Volleyball,
+        Primitive::Cylinder { .. } => Icon::Cylinder,
+        Primitive::Capsule { .. } => Icon::Pill,
+        Primitive::Cone { .. } => Icon::Cone,
+        Primitive::Torus { .. } => Icon::Donut,
+        Primitive::Rectangle2d { .. } => Icon::RectangleHorizontal,
+        Primitive::Circle2d { .. } => Icon::Circle,
+        Primitive::Polygon2d { .. } => Icon::Triangle,
+    }
+}
+
 fn primitive_palette() -> Vec<(&'static str, Primitive)> {
     vec![
         ("Cube", Primitive::Cube { size: 1.0 }),
@@ -4721,6 +4743,34 @@ struct SceneTreeResponse {
     action: Option<SceneTreeAction>,
 }
 
+fn scene_object_icon(snapshot: &engine_world::EntitySnapshot) -> Icon {
+    use engine_world::LightKind;
+
+    if snapshot.folder {
+        Icon::Folder
+    } else if let Some(primitive) = &snapshot.primitive {
+        primitive_icon(primitive)
+    } else if snapshot.mesh.is_some() {
+        Icon::Boxes
+    } else if snapshot.camera.is_some() {
+        Icon::Video
+    } else if let Some(light) = snapshot.light {
+        match light.kind {
+            LightKind::Directional => Icon::SunDim,
+            LightKind::Point => Icon::Lightbulb,
+            LightKind::Spot => Icon::Flashlight,
+        }
+    } else if snapshot.effect_group.is_some() {
+        Icon::Group
+    } else if let Some(effect) = &snapshot.effect {
+        effects::effect_icon(&effect.kind)
+    } else if snapshot.textures.is_some() {
+        Icon::SwatchBook
+    } else {
+        Icon::Crosshair
+    }
+}
+
 fn render_scene_hierarchy(
     ui: &mut egui::Ui,
     snapshots: &[engine_world::EntitySnapshot],
@@ -4731,10 +4781,6 @@ fn render_scene_hierarchy(
 ) -> SceneTreeResponse {
     let mut result = SceneTreeResponse::default();
     for snapshot in snapshots.iter().filter(|item| item.parent == parent) {
-        let label = snapshot
-            .name
-            .clone()
-            .unwrap_or_else(|| snapshot.id.to_string());
         let has_children = snapshots
             .iter()
             .any(|item| item.parent == Some(snapshot.id));
@@ -4746,18 +4792,7 @@ fn render_scene_hierarchy(
                     snapshot.folder,
                 )
                 .show_header(ui, |ui| {
-                    if snapshot.folder {
-                        ui.add(Icon::Folder.image(ui.visuals().text_color(), 18.0));
-                    }
-                    scene_entry_row(
-                        ui,
-                        snapshot.id,
-                        &label,
-                        selected,
-                        can_edit,
-                        space,
-                        &mut result,
-                    );
+                    scene_entry_row(ui, snapshot, selected, can_edit, space, &mut result);
                 })
                 .body(|ui| {
                     let child = render_scene_hierarchy(
@@ -4779,15 +4814,7 @@ fn render_scene_hierarchy(
                     }
                 });
             } else {
-                scene_entry_row(
-                    ui,
-                    snapshot.id,
-                    &label,
-                    selected,
-                    can_edit,
-                    space,
-                    &mut result,
-                );
+                scene_entry_row(ui, snapshot, selected, can_edit, space, &mut result);
             }
         });
         let _ = drop;
@@ -4803,17 +4830,24 @@ fn render_scene_hierarchy(
 
 fn scene_entry_row(
     ui: &mut egui::Ui,
-    entity: EntityId,
-    label: &str,
+    snapshot: &engine_world::EntitySnapshot,
     selected: Option<EntityId>,
     can_edit: bool,
     space: GizmoSpace,
     result: &mut SceneTreeResponse,
 ) {
+    let entity = snapshot.id;
+    let label = snapshot.name.clone().unwrap_or_else(|| entity.to_string());
+    let icon = scene_object_icon(snapshot);
     let rename_id = ui.make_persistent_id(("scene-rename", entity));
     let editing = ui.ctx().data_mut(|data| data.get_temp::<String>(rename_id));
     if let Some(mut text) = editing {
-        let response = ui.add(egui::TextEdit::singleline(&mut text).id(rename_id));
+        let response = ui
+            .horizontal(|ui| {
+                ui.add(icon.image(ui.visuals().text_color(), 16.0));
+                ui.add(egui::TextEdit::singleline(&mut text).id(rename_id))
+            })
+            .inner;
         let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
         if escape || response.lost_focus() || ui.input(|input| input.key_pressed(egui::Key::Enter))
         {
@@ -4826,9 +4860,14 @@ fn scene_entry_row(
         }
         return;
     }
-    let response = ui
-        .selectable_label(selected == Some(entity), label)
-        .interact(egui::Sense::click_and_drag());
+    let is_selected = selected == Some(entity);
+    let response = ui.add(
+        icon.button(&label)
+            .selected(is_selected)
+            .frame_when_inactive(is_selected)
+            .frame(true)
+            .sense(egui::Sense::click_and_drag()),
+    );
     if can_edit && response.drag_started_by(egui::PointerButton::Primary) {
         response.dnd_set_drag_payload(SceneTreeDrag { entity });
     }
@@ -4860,47 +4899,54 @@ fn scene_entry_row(
     if response.clicked() {
         result.clicked = Some(entity);
         if can_edit {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(rename_id, label.to_owned()));
+            ui.ctx().data_mut(|data| data.insert_temp(rename_id, label));
             ui.memory_mut(|memory| memory.request_focus(rename_id));
         }
     }
     if response.secondary_clicked() {
         result.clicked = Some(entity);
     }
-    response.context_menu(|ui| {
-        for (label, action) in [
-            ("Copy", SceneTreeAction::Copy(entity)),
-            ("Cut", SceneTreeAction::Cut(entity)),
-            ("Delete", SceneTreeAction::Delete(entity)),
-        ] {
-            if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
-                result.action = Some(action);
-                ui.close();
-            }
-        }
-        let has_clipboard = ui.ctx().data_mut(|data| {
-            data.get_temp::<SceneClipboard>(egui::Id::new("scene-clipboard"))
-                .is_some()
-        });
-        if ui
-            .add_enabled(can_edit && has_clipboard, egui::Button::new("Paste"))
-            .clicked()
-        {
-            result.action = Some(SceneTreeAction::Paste(Some(entity)));
+    response.context_menu(|ui| scene_entry_menu(ui, entity, can_edit, space, result));
+}
+
+fn scene_entry_menu(
+    ui: &mut egui::Ui,
+    entity: EntityId,
+    can_edit: bool,
+    space: GizmoSpace,
+    result: &mut SceneTreeResponse,
+) {
+    for (label, action) in [
+        ("Copy", SceneTreeAction::Copy(entity)),
+        ("Cut", SceneTreeAction::Cut(entity)),
+        ("Delete", SceneTreeAction::Delete(entity)),
+    ] {
+        if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
+            result.action = Some(action);
             ui.close();
         }
-        ui.separator();
-        for (label, value) in [
-            ("Use World Space", GizmoSpace::World),
-            ("Use Local Space", GizmoSpace::Local),
-        ] {
-            if ui.selectable_label(space == value, label).clicked() {
-                result.action = Some(SceneTreeAction::Space(entity, value));
-                ui.close();
-            }
-        }
+    }
+    let has_clipboard = ui.ctx().data_mut(|data| {
+        data.get_temp::<SceneClipboard>(egui::Id::new("scene-clipboard"))
+            .is_some()
     });
+    if ui
+        .add_enabled(can_edit && has_clipboard, egui::Button::new("Paste"))
+        .clicked()
+    {
+        result.action = Some(SceneTreeAction::Paste(Some(entity)));
+        ui.close();
+    }
+    ui.separator();
+    for (label, value) in [
+        ("Use World Space", GizmoSpace::World),
+        ("Use Local Space", GizmoSpace::Local),
+    ] {
+        if ui.selectable_label(space == value, label).clicked() {
+            result.action = Some(SceneTreeAction::Space(entity, value));
+            ui.close();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -5828,6 +5874,9 @@ fn copy_project_entry(root: &Path, source: &Path, destination: &Path) -> Result<
 }
 
 fn project_file_icon(path: &Path) -> egui::ImageSource<'static> {
+    if is_model_asset(path) {
+        return Icon::Boxes.source();
+    }
     match path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -5864,7 +5913,6 @@ fn project_file_icon(path: &Path) -> egui::ImageSource<'static> {
         }
         Some("rscene") => Icon::Map.source(),
         Some("png" | "jpg" | "jpeg" | "tga" | "hdr") => Icon::Image.source(),
-        Some("glb" | "gltf" | "obj") => Icon::Box.source(),
         Some("wav" | "ogg" | "oga" | "opus" | "mp3" | "aac" | "m4a" | "flac") => {
             Icon::FileMusic.source()
         }
@@ -6307,6 +6355,30 @@ fn edit_light(ui: &mut egui::Ui, light: &mut engine_world::Light) -> bool {
 #[cfg(test)]
 mod explorer_tests {
     use super::*;
+
+    #[test]
+    fn model_files_and_imported_meshes_have_an_icon_distinct_from_builtin_shapes() {
+        let mesh = engine_world::EntitySnapshot {
+            mesh: Some(engine_world::Mesh {
+                asset: AssetId::new(),
+            }),
+            ..Default::default()
+        };
+        let model_icon = scene_object_icon(&mesh).source();
+        for name in ["model.obj", "model.gltf", "model.glb", "model.FBX"] {
+            assert_eq!(project_file_icon(Path::new(name)).uri(), model_icon.uri());
+        }
+
+        let mut icons = BTreeSet::from([model_icon.uri().unwrap().to_owned()]);
+        for (name, primitive) in primitive_palette() {
+            let object = engine_world::EntitySnapshot {
+                primitive: Some(primitive),
+                ..Default::default()
+            };
+            let source = scene_object_icon(&object).source();
+            assert!(icons.insert(source.uri().unwrap().to_owned()), "{name}");
+        }
+    }
 
     #[test]
     #[allow(
