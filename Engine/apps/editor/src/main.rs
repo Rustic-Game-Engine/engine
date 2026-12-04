@@ -774,7 +774,7 @@ impl EditorApp {
             Some(ProjectFileAction::ChangeScene(path)) => self.change_scene(&path, context),
             Some(ProjectFileAction::SetStartScene(path)) => self.set_start_scene(&path),
             Some(ProjectFileAction::SetLoadingScene(path)) => {
-                self.set_loading_scene(path.as_deref())
+                self.set_loading_scene(path.as_deref());
             }
             Some(ProjectFileAction::RenameScene(path)) => {
                 if !self.document.is_read_only()
@@ -2407,22 +2407,24 @@ impl EditorViewer<'_> {
                         if self.project_tree.is_none() {
                             ui.label("Scanning project scenes…");
                         }
-                        let loading = self.document.project().loading_scene_path().ok().flatten();
+                        let project = self.document.project();
+                        let loading = project.loading_scene_path().ok().flatten();
+                        let start = project.start_scene_path().ok();
                         for path in paths {
                             let selected = active.as_ref() == Some(&path);
-                            let is_start = self
-                                .document
-                                .project()
-                                .start_scene_path()
-                                .is_ok_and(|start| start == scenes.join(&path));
+                            let full_path = scenes.join(&path);
+                            let role = if start.as_ref() == Some(&full_path) {
+                                Some(StartupSceneRole::Start)
+                            } else if loading.as_ref() == Some(&full_path) {
+                                Some(StartupSceneRole::Loading)
+                            } else {
+                                None
+                            };
                             if let Some(action) = scene_picker_entry(
                                 ui,
                                 &path,
                                 selected,
-                                is_start,
-                                loading
-                                    .as_ref()
-                                    .is_some_and(|loading| loading == &scenes.join(&path)),
+                                role,
                                 !self.document.is_read_only(),
                             ) {
                                 *self.project_file_action = Some(action);
@@ -4720,14 +4722,21 @@ struct SceneRename {
     focus: bool,
 }
 
+#[derive(PartialEq, Eq)]
+enum StartupSceneRole {
+    Start,
+    Loading,
+}
+
 fn scene_picker_entry(
     ui: &mut egui::Ui,
     path: &Path,
     selected: bool,
-    is_start: bool,
-    is_loading: bool,
+    role: Option<StartupSceneRole>,
     can_edit: bool,
 ) -> Option<ProjectFileAction> {
+    let is_start = role == Some(StartupSceneRole::Start);
+    let is_loading = role == Some(StartupSceneRole::Loading);
     let mut action = None;
     let row = ui
         .horizontal(|ui| {
@@ -6560,14 +6569,8 @@ mod explorer_tests {
             |ui| {
                 ui.menu_button("Settings", |ui| {
                     ui.menu_button("Change scene", |ui| {
-                        action = scene_picker_entry(
-                            ui,
-                            Path::new("night.scene"),
-                            false,
-                            false,
-                            false,
-                            can_edit,
-                        );
+                        action =
+                            scene_picker_entry(ui, Path::new("night.scene"), false, None, can_edit);
                     });
                 });
             },

@@ -249,14 +249,14 @@ end }
             vec![("info".into(), "loading ready".into())]
         );
         for _ in 0..2 {
-            session.step(0.1, vec![], vec![], false).unwrap();
+            session.step(0.1, GameInput::default()).unwrap();
             assert!(
                 !session
                     .render_world(|world| world.contains(start_id))
                     .unwrap()
             );
         }
-        session.step(0.1, vec![], vec![], false).unwrap();
+        session.step(0.1, GameInput::default()).unwrap();
         assert!(
             session
                 .render_world(|world| world.contains(start_id))

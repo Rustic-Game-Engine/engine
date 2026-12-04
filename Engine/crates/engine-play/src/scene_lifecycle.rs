@@ -58,6 +58,7 @@ impl LoadedScene {
 struct StartupLoading {
     start_scene: PathBuf,
     remaining: Option<f64>,
+    initial_frame_pending: bool,
 }
 
 #[derive(Default)]
@@ -142,6 +143,10 @@ impl SceneRegistry {
         let Some(loading) = &mut self.startup_loading else {
             return Ok(());
         };
+        // Embedded players step before rendering their first frame.
+        if std::mem::take(&mut loading.initial_frame_pending) {
+            return Ok(());
+        }
         let Some(remaining) = &mut loading.remaining else {
             return Ok(());
         };
@@ -361,6 +366,7 @@ impl RuntimeScripts {
                 Some(StartupLoading {
                     start_scene: manifest.source_scene.clone(),
                     remaining: None,
+                    initial_frame_pending: true,
                 }),
             );
         }
