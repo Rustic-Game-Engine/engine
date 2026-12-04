@@ -16,6 +16,8 @@ use thiserror::Error;
 pub enum WorldError {
     #[error("invalid friction for {0}: expected a finite coefficient between 0 and 10")]
     InvalidFriction(EntityId),
+    #[error("invalid wind drag for {0}: expected a finite coefficient between 0 and 10")]
+    InvalidWindDrag(EntityId),
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
     #[error("invalid scene environment settings")]
@@ -509,6 +511,9 @@ impl SceneWorld {
                 WorldCommand::SetPartAttributes { entity, value } => {
                     if !value.friction.is_finite() || !(0.0..=10.0).contains(&value.friction) {
                         return Err(WorldError::InvalidFriction(*entity));
+                    }
+                    if !(0.0..=10.0).contains(&value.wind_drag) {
+                        return Err(WorldError::InvalidWindDrag(*entity));
                     }
                 }
                 WorldCommand::SetLocalTransform { entity, value } => {
@@ -2259,6 +2264,7 @@ mod tests {
             double_sided: false,
             friction: 0.5,
             visibility_layers: u32::MAX,
+            wind_drag: 0.0,
         };
         world
             .apply_commands(&[WorldCommand::SetPartAttributes {

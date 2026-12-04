@@ -57,15 +57,48 @@ fn noise_at(point: vec3<f32>) -> f32 {
     return textureSampleLevel(cloud_noise, cloud_sampler, uvw, 0.0).r;
 }
 
-fn cloud_density(point: vec3<f32>, base: f32, thickness: f32) -> f32 {
+fn cloud_density(point: vec3<f32>, base: f32, thickness: f32, detailed: bool) -> f32 {
     let height = (point.y - base) / thickness;
-    let envelope = smoothstep(0.0, 0.22, height) * (1.0 - smoothstep(0.6, 1.0, height));
-    let p = point / uniforms.cloud_shape.x;
+    if height <= 0.0 || height >= 1.0 { return 0.0; }
+    let p = point / uniforms.cloud_shape.x
+        + vec3<f32>(-uniforms.cloud_shape.y, height * 1.65, -uniforms.cloud_shape.z);
+    // Regional coverage breaks up the layer into large formations. Rising lobes
+    // form above a relatively flat base, with small turbulent edges.
+    let weather = noise_at(vec3<f32>(p.x * 0.25 + 11.0, 18.0, p.z * 0.25 + 7.0));
     let body = noise_at(p + vec3<f32>(9.3, 2.7, 4.5));
-    let detail = noise_at(p * 3.0 + vec3<f32>(4.1, 7.9, 3.2));
-    let shape = body * 0.8 + detail * 0.2;
-    let threshold = mix(0.84, 0.30, uniforms.cloud_layer.x);
-    return smoothstep(threshold, threshold + 0.24, shape) * envelope;
+    let cloud_top = mix(0.52, 1.0, 0.55 * weather + 0.45 * body);
+    let profile = smoothstep(0.0, 0.13, height) * (1.0 - smoothstep(cloud_top * 0.7, cloud_top, height));
+    var vapor = mix(body, weather, 0.10);
+    if detailed {
+        let lobes = noise_at(p * 2.0 + vec3<f32>(4.1, 7.9, 3.2));
+        let billows = noise_at(p * 4.0 + vec3<f32>(21.0, 9.0, 2.0));
+        vapor = 0.58 * body + 0.24 * lobes + 0.13 * billows + 0.05 * weather;
+    }
+    let threshold = mix(0.85, 0.25, uniforms.cloud_layer.x) + (0.5 - weather) * 0.28;
+    var density = smoothstep(threshold, threshold + 0.23, vapor) * profile;
+    if detailed && density > 0.001 {
+        let eddies = noise_at(p * 8.0 + vec3<f32>(13.0, 5.0, 17.0));
+        let wisps = noise_at(p * 16.0 + vec3<f32>(25.0, 12.0, 3.0));
+        let erosion = (0.7 * eddies + 0.3 * wisps) * 0.34;
+        density = max(0.0, density - erosion * (1.0 - density));
+    }
+    return density;
+}
+
+fn cloud_sun_visibility(point: vec3<f32>, sun: vec3<f32>, base: f32, thickness: f32, extinction: f32) -> f32 {
+    let step_size = min(thickness * 0.27, uniforms.cloud_shape.x * 0.3);
+    var depth = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        let sample_point = point + sun * (f32(i) + 0.6) * step_size;
+        depth += cloud_density(sample_point, base, thickness, false) * step_size;
+    }
+    return exp(-depth * extinction);
+}
+
+fn scattering_phase(cosine: f32) -> f32 {
+    // Henyey-Greenstein forward scattering gives sun-facing edges a silver lining.
+    let g = 0.55;
+    return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosine, 0.01), 1.5);
 }
 
 fn apply_clouds(sky: vec3<f32>, origin: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
@@ -85,23 +118,29 @@ fn apply_clouds(sky: vec3<f32>, origin: vec3<f32>, direction: vec3<f32>) -> vec3
     }
     if exit <= entry { return sky; }
 
-    // Integrate optical depth and single scattering front to back through the layer.
-    let stride = (exit - entry) / 24.0;
-    let light_direction = uniforms.sun.xyz;
-    let light_step = min(thickness * 0.18, uniforms.cloud_shape.x * 0.17);
+    // Integrate Beer-Lambert extinction and single scattering along the viewing ray.
+    let stride = (exit - entry) / 32.0;
+    let sun = uniforms.sun.xyz;
+    let phase = scattering_phase(dot(direction, sun));
+    let daylight = smoothstep(-0.10, 0.19, sun.y);
+    let extinction = 6.0 * uniforms.cloud_layer.y / thickness;
     var scattered = vec3<f32>(0.0);
     var transmittance = 1.0;
-    for (var i = 0u; i < 24u; i++) {
+    for (var i = 0u; i < 32u; i++) {
         let distance = entry + (f32(i) + 0.5) * stride;
         let point = origin + distance * direction;
-        let density = cloud_density(point, base, thickness);
+        let density = cloud_density(point, base, thickness, true);
         if density > 0.001 {
-            let shadow = cloud_density(point + light_direction * light_step, base, thickness);
-            let illumination = exp(-2.5 * shadow * uniforms.cloud_layer.y);
-            let light = mix(vec3<f32>(0.33, 0.45, 0.68), vec3<f32>(5.0, 4.6, 4.0), illumination);
+            let height = clamp((point.y - base) / thickness, 0.0, 1.0);
+            let ambient = mix(vec3<f32>(0.34, 0.42, 0.57), vec3<f32>(0.92, 1.12, 1.42), height) * uniforms.options.w;
+            var direct = vec3<f32>(0.0);
+            if daylight > 0.001 {
+                let visibility = cloud_sun_visibility(point, sun, base, thickness, extinction);
+                direct = vec3<f32>(1.0, 0.90, 0.76) * (1.9 * daylight * visibility * phase);
+            }
             let fade = 1.0 - smoothstep(max_distance * 0.55, max_distance, distance);
-            let opacity = 1.0 - exp(-5.0 * density * fade * uniforms.cloud_layer.y * stride / thickness);
-            scattered += transmittance * opacity * light * uniforms.options.w;
+            let opacity = 1.0 - exp(-density * fade * extinction * stride);
+            scattered += transmittance * opacity * (ambient + direct);
             transmittance *= 1.0 - opacity;
             if transmittance < 0.01 { break; }
         }

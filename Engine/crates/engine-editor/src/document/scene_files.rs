@@ -22,6 +22,13 @@ impl AuthoringDocument {
     pub fn set_start_scene(&mut self, relative: &Path) -> Result<(), AuthoringError> {
         self.ensure_writable()?;
         let path = self.scene_file_path(relative)?;
+        if self
+            .project
+            .loading_scene_path()?
+            .is_some_and(|loading| same_file(&path, &loading))
+        {
+            return Err(engine_project::ProjectError::ConflictingStartupScenes.into());
+        }
         if same_file(&path, &self.scene_path) && (!path.is_file() || self.is_modified()) {
             self.save()?;
         }

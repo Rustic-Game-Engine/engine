@@ -91,6 +91,17 @@ pub struct PartAttributes {
     /// Scene visibility and receiver layers, independent of collision filtering.
     #[serde(default = "default_visibility_layers")]
     pub visibility_layers: u32,
+    /// Aerodynamic drag coefficient. Zero opts the primitive out of wind physics.
+    #[serde(default, skip_serializing_if = "zero_wind_drag")]
+    pub wind_drag: f32,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes predicates a reference"
+)]
+fn zero_wind_drag(value: &f32) -> bool {
+    value.abs().to_bits() == 0
 }
 
 fn default_friction() -> f32 {
@@ -111,6 +122,7 @@ impl Default for PartAttributes {
             double_sided: false,
             friction: default_friction(),
             visibility_layers: u32::MAX,
+            wind_drag: 0.0,
         }
     }
 }

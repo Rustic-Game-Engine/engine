@@ -188,7 +188,8 @@ static const char *r_scene_getActive(void);
 static RusticValue r_environment_get(const char *field);
 static void r_environment_set(const char *field,RusticValue value);
 static void r_environment_sky(const char *path);
-static const struct {struct {const char *(*load)(const char *scene);void (*unload)(const char *scene);void (*switchTo)(const char *scene);bool (*isLoaded)(const char *scene);RusticList (*getLoaded)(void);const char *(*getActive)(void);RusticValue (*getEnvironment)(const char*);void (*setEnvironment)(const char*,RusticValue);void (*setSkyTexture)(const char*);const char *(*Find)(const char*);RusticList (*List)(const char*);} scene;void (*setCurrentCamera)(const char*);
+static void r_environment_wind(bool enabled,double minimum,double maximum,double start,double end);
+static const struct {struct {const char *(*load)(const char *scene);void (*unload)(const char *scene);void (*switchTo)(const char *scene);bool (*isLoaded)(const char *scene);RusticList (*getLoaded)(void);const char *(*getActive)(void);RusticValue (*getEnvironment)(const char*);void (*setEnvironment)(const char*,RusticValue);void (*setSkyTexture)(const char*);const char *(*Find)(const char*);RusticList (*List)(const char*);void (*setWind)(bool,double,double,double,double);} scene;void (*setCurrentCamera)(const char*);
 RusticCaptureHandle (*startRecording)(const char*,const char*);void (*stopRecording)(const RusticCaptureHandle*);
 RusticCaptureHandle (*startHotMic)(void);void (*stopHotMic)(const RusticCaptureHandle*);
 struct {
@@ -197,7 +198,7 @@ struct {
     bool (*loadScript)(const char*);
     bool (*loadAsset)(const char*);
     bool (*finish)(double);
-} loading;} Game={{r_scene_load,r_scene_unload,r_scene_switchTo,r_scene_isLoaded,r_scene_getLoaded,r_scene_getActive,r_environment_get,r_environment_set,r_environment_sky,r_find,r_list},r_camera,r_recording_start,r_recording_stop,r_mic_start,r_mic_stop,
+} loading;} Game={{r_scene_load,r_scene_unload,r_scene_switchTo,r_scene_isLoaded,r_scene_getLoaded,r_scene_getActive,r_environment_get,r_environment_set,r_environment_sky,r_find,r_list,r_environment_wind},r_camera,r_recording_start,r_recording_stop,r_mic_start,r_mic_stop,
     {r_loading_time_left,r_loading_load_scene,r_loading_load_script,r_loading_load_asset,r_loading_finish}};
 
 /* Queries preserve the lifecycle snapshot while flushing earlier writes in order. */
@@ -375,6 +376,13 @@ static const char *r_scene_getActive(void){RQuerySave saved=r_query_begin("scene
 static RusticValue r_environment_get(const char *field){RQuerySave s=r_query_begin("scene_environment_field");r_q_string("field",field);return r_query_end(s).value;}
 static void r_environment_set(const char *field,RusticValue value){RQuerySave s=r_query_begin("scene_environment");r_append(",\"settings\":{");r_quote(field);r_append(":");r_write_value(value);r_append("}");(void)r_query_end(s);}
 static void r_environment_sky(const char *path){r_environment_set("sky_image",(RusticValue){.type=RUSTIC_STRING,.string=path});}
+static void r_environment_wind(bool enabled,double minimum,double maximum,double start,double end){
+    RQuerySave saved=r_query_begin("scene_environment");
+    r_append(",\"settings\":{\"wind\":{\"enabled\":");r_append(enabled?"true":"false");
+    r_append(",\"strength\":[");r_double(minimum);r_append(",");r_double(maximum);
+    r_append("],\"direction\":[");r_double(start);r_append(",");r_double(end);
+    r_append("]}}");(void)r_query_end(saved);
+}
 static RusticValue r_smooth_lerp(RusticValue a,RusticValue b,double progress,const char *easing){RQuerySave s=r_query_begin("lerp");r_q_value("from",a);r_q_value("to",b);r_q_number("progress",progress);r_q_string("easing",easing?easing:"Linear");return r_query_end(s).value;}
 static RusticValue r_smooth_slerp(RusticValue a,RusticValue b,double progress,const char *easing){RQuerySave s=r_query_begin("slerp");r_q_value("from",a);r_q_value("to",b);r_q_number("progress",progress);r_q_string("easing",easing?easing:"Linear");return r_query_end(s).value;}
 static double r_inverse_lerp(double a,double b,double v){RQuerySave s=r_query_begin("inverse_lerp");r_q_number("from",a);r_q_number("to",b);r_q_number("value",v);RusticValue result=r_query_end(s).value;return result.type==RUSTIC_INTEGER?(double)result.integer:result.number;}

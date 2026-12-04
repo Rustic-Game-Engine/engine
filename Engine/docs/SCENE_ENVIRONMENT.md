@@ -1,13 +1,13 @@
 # Scene sky and atmosphere
 
-3D scenes use a built-in daylight sky by default. Each scene can save a custom sky, ambient light, sun light, haze and volumetric clouds. The settings affect the 3D editor viewport and the game renderer in Play, Play Solo and Run. They are scene settings, so you do not attach a sky to an entity. Inserted scene instances use the containing scene's environment.
+3D scenes use a built-in daylight sky by default. Each scene can save a custom sky, ambient light, sun light, haze and volumetric clouds. The settings affect the 3D editor viewport and the game renderer in Play, Play Solo and Run. Select the sun-icon **Environment** row in **Scene Explorer** to edit ambient light, sun and time settings in **Properties**. **Sky** and **Fog** are separate entries under **Environment**. Add **Clouds** or **Wind** from the **+ Add** menu. Inserted scene instances use the containing scene's environment.
 
 ## Change scenes
 
 1. Keep your scene files in the project's scenes folder: `scene/` for new projects, or the configured `scenes/` folder in older projects. Both `.scene` and legacy `.rscene` files are supported, including files in subfolders. To try a second scene, save the current scene, then copy `scene/main.scene` to `scene/night.scene` using your file manager.
 2. In the **Project** panel, click the **settings gear** at the top right, open **Change scene**, and select a scene. The list shows paths relative to the scenes folder and highlights the current scene. New files appear after the background project scan, normally within a few seconds.
 3. The editor saves pending changes to the scene you are leaving, even when autosave is off. It then replaces the hierarchy and viewport with the selected scene's objects, cameras, lights, script attachments and environment. Selection and undo history start fresh. Check Console for `Loaded scene`.
-4. Edit **Scene sky & atmosphere** in Inspector and save. Switch back and forth to verify that each scene retains its own sky, ambient light, sun, haze and cloud settings. Play, Play Solo and Run use the scene currently selected in the editor.
+4. Select **Environment** in **Scene Explorer**, edit its settings in **Properties**, and save. Switch back and forth to verify that each scene retains its own sky, ambient light, sun, haze and cloud settings. Play, Play Solo and Run use the scene currently selected in the editor.
 
 Stop play and resolve **Review runtime changes** before switching; **Change scene** is disabled until then. Read-only projects can switch scenes for inspection, but cannot save edits. Scene switching keeps the project writer lock. A valid external text edit with a stale checksum opens for editing with a `scene.load` warning, rather than becoming read-only or loading an older backup. Save refreshes the checksum and preserves the prior file as `.bak`. A valid scene with a stale checksum is now marked as needing a save even when you have made no local edits. Autosave repairs it when enabled; starting Play, New Window, or Standalone also saves the pending repair before launching, including when autosave is off. A successful save clears the resolved load diagnostic and keeps the externally edited file as `.bak`. If saving fails, the editor reports the write failure and keeps the repair pending; fix the destination or permissions and try again. Read-only projects do not rewrite the source scene; their play snapshots still receive a fresh checksum. Invalid components/environment settings and unsupported future formats are not repaired this way. If invalid scene data still requires read-only access, Console shows the file path and validation diagnostics. If loading the target or saving local edits fails, the current scene stays open with its edits intact; inspect Console for `Could not change scene` and fix the reported path, scene data or write-permission issue. Scene files outside the configured scenes folder are not listed. Reopening the project loads its saved start scene. Projects without an explicit choice use `main.scene`, then legacy `main.rscene`. If neither exists, the top scene in the sorted **Change scene** list opens, including scenes in subfolders. If the project has no scenes, an editable empty Main scene opens; its first save creates `main.scene`.
 
@@ -23,19 +23,19 @@ Editing startup roles requires writable access and are unavailable during play o
 ## Set up a sky
 
 1. Copy a **2:1 equirectangular panorama** into your project, for example `assets/sky/sunset.hdr`. Supported formats are Radiance HDR (`.hdr`), PNG, JPEG and TGA. A 4096 × 2048 image is a typical choice; each dimension must be at most 8192 pixels. Six separate cubemap faces, EXR and model files are not supported.
-2. Open the Inspector and expand **Scene sky & atmosphere**, above the selected entity's properties. You can also use it with nothing selected.
-3. Turn on **Enable custom environment** and click **Choose image…** under **Sky image (day)**. Select a file inside the project folder. The scene stores its project-relative path. Keep the file at that path when moving the project.
+2. Select **Environment** in **Scene Explorer** and turn on **Enable custom environment** in **Properties**.
+3. Select **Sky** under **Environment**, then click **Choose image…** under **Sky image (day)**. Select a file inside the project folder. The scene stores its project-relative path. Keep the file at that path when moving the project.
 4. Adjust **Sky rotation** to turn the panorama and **Sky exposure (stops)** to brighten or darken it. HDR images use simple Reinhard tone mapping after exposure, then sRGB display encoding. PNG, JPEG and TGA colors are decoded before filtering and exposure, then encoded for display; at zero exposure their image colors are preserved. With no image selected, **Sky color** supplies a solid background. Select **Use daylight sky without an image** to use daylight with custom lighting and haze.
 5. Save the scene. Undo and redo work for environment changes. The image is included in the immutable snapshot when starting Play, including unsaved environment changes.
 
-The panorama surrounds the camera at infinity: rotating the camera changes the view of the sky; moving it does not move the sky closer. **Clear image** switches to the selected solid or daylight background. **Reset environment** restores the built-in 3D sky with clouds off. Turning off the custom environment restores the built-in sky and default object lighting. Use **Show sky** to hide the sky and clouds.
+The panorama surrounds the camera at infinity: rotating the camera changes the view of the sky; moving it does not move the sky closer. **Clear image** switches to the selected solid or daylight background. **Reset environment** restores the built-in 3D sky and removes the Clouds entry. Turning off the custom environment restores the built-in sky and default object lighting. Use **Show sky** to hide the sky and clouds.
 
 ## Add volumetric clouds
 
-1. In the 3D editor, open **Inspector → Scene sky & atmosphere → Volumetric clouds**.
-2. Keep **Show sky** on, then turn on **Enable clouds**. Look slightly above the horizon. A cloud layer appears over the daylight sky, the solid color, or your panorama. Clouds work with the built-in sky without enabling the custom environment.
+1. In **Scene Explorer**, choose **+ Add → Clouds**. The editor adds and selects **Clouds** under **Environment** with the cloud layer enabled.
+2. Keep **Show sky** enabled in **Sky** properties. Look slightly above the horizon. A cloud layer appears over the daylight sky, the solid color, or your panorama. Clouds work with the built-in sky without enabling the custom environment.
 3. Start with **Coverage** for the amount of sky filled and **Density** for opacity. **Base altitude** sets the bottom of the layer on the world Y axis, **Thickness** sets its depth, and **Cloud size** sets the size of its features. The last three controls use world units.
-4. Save the scene. Undo and redo apply to cloud edits. Start Play with an active camera to see the same settings in game.
+4. Save the scene. Turn off **Enable clouds** in **Clouds** properties to hide the layer while keeping the entry and its settings. Undo and redo apply to adding Clouds and editing its settings. Start Play with an active camera to see the same settings in game.
 
 For a scripted weather change, attach a Lua script as a **Scene Startup Script** or as an object component, then start Play.
 
@@ -53,23 +53,55 @@ return {
 
 Use `Game.scene.getEnvironment()` to read the live settings. To make the sky clear during a later callback, call `Game.scene.setEnvironment({clouds_enabled = false})`. Runtime changes last for the play session. Save changes from the Inspector if you want them to persist.
 
-The renderer samples a static, world-space cloud volume in the sky pass. Moving the camera changes the view through the volume. Scene geometry renders in front of the layer, and the clouds cast no shadows on objects. If you cannot see them, check **Show sky**, **Enable clouds**, and that both coverage and density are above zero. Aim toward the altitude of the layer or try **Reset environment** and enable clouds again.
+The renderer samples a world-space cloud volume with regional coverage, eroded edges, and sunlight filtered through the layer. Moving the camera changes the view through the volume. Scene geometry renders in front of the layer, and the clouds cast no shadows on objects. If you cannot see them, check **Show sky**, **Enable clouds**, and that both coverage and density are above zero. Aim toward the altitude of the layer or choose **Reset environment**, then add **Clouds** again.
+
+## Add wind
+
+1. In **Scene Explorer**, choose **+ Add → Wind**. The new entry appears under **Environment**. New scenes start with Sky and Fog.
+2. In **Wind** properties, set the two **Strength** values in metres per second. Equal values give a steady speed. Enter a lower and upper value from 0 to 100 for smoothly varying gusts.
+3. Set the two **Direction** bearings from 0° to 360°. Bearings describe where the air travels. 0° points toward world −Z and 90° toward +X. Equal bearings give a fixed direction. A range of 350° to 10° crosses north.
+4. Add **Clouds** to see the layer move during Play. To move a primitive, give it **Wind drag** above zero in **Properties** and clear **Anchored**. Start with a drag coefficient of 1 and a wind speed of 20 m/s for a simple test. Play should show the primitive drifting downwind.
+
+Wind applies quadratic drag based on the air velocity relative to the body, its projected area, and a mass estimate from its collision bounds. The engine assumes one world unit is one metre and uses a uniform material density for that estimate. It simulates translational drag for unanchored primitives with a positive coefficient. Imported meshes can read and react to wind using scripts. Cloud lighting uses sunward density samples so bright edges and shadowed interiors change with sun direction.
+
+### Read and change wind from scripts
+
+Attach an object component script to a primitive. This Lua example configures a gusting wind, enables drag on the attached primitive, and reads the current world-space velocity in metres per second.
+
+```lua
+return {
+  Start = function()
+    Game.scene.setEnvironment({
+      wind = { enabled = true, strength = { 5, 12 }, direction = { 350, 10 } }
+    })
+    rustic.EditAttribute("WindDrag", 1)
+  end,
+  FixedUpdate = function()
+    local velocity = Game.scene.getEnvironment("wind_velocity")
+    -- velocity[1], velocity[2], velocity[3] are world X, Y, and Z.
+  end
+}
+```
+
+Use `Game.scene.getEnvironment("wind")` to read the configured wind or get a null value when there is no Wind entry. Use `Game.scene.setEnvironment({wind: {strength: [8, 8]}})` in JavaScript to update just the speed. `Game.scene.getEnvironment("wind_velocity")` returns zero when wind is absent or disabled. Use `wind: null` in a settings object to remove Wind. In C, configure wind with `Game.scene.setWind(true, 5, 12, 350, 10)` and read the velocity with `Game.scene.getEnvironment("wind_velocity")`. Apply settings in the editor and save to persist them across Play sessions.
 
 ## Set up a day/night cycle
 
-1. In **Inspector → Scene sky & atmosphere**, turn on **Enable custom environment**. Assign your noon panorama under **Sky image (day)**.
-2. Expand **Time Settings** and turn on **Enable day/night cycle**. Choose a custom panorama for **Night sky (00:00)**, **Sunrise sky (06:00)** and **Sunset sky (18:00)**. Each slot accepts a 2:1 HDR, PNG, JPEG or TGA panorama. Keep the panoramas in your project's `assets` folder so they're available when switching scenes during Play and in exported builds.
-3. Drag **Start hour** to preview any point in the cycle in the 3D viewport. Set **Full day duration** to the number of gameplay seconds in 24 in-game hours. For a quick check, start at 18 and set a duration of 24 seconds. The sunset sky reaches the night sky after six seconds.
-4. Adjust **Sky turns per day** for the panorama's motion. The default is one full turn per day. Zero holds the panorama orientation and negative values reverse the direction. Use **Sky rotation** to align all panoramas together.
+1. Select **Environment** in **Scene Explorer**. In **Properties**, expand **Time Settings** and turn on **Enable day/night cycle**. This also enables the custom environment.
+2. Select **Sky** under **Environment**. Assign your noon panorama under **Sky image (day)** and choose panoramas for **Night sky (00:00)**, **Sunrise sky (06:00)** and **Sunset sky (18:00)**. Each slot accepts a 2:1 HDR, PNG, JPEG or TGA panorama. Keep the panoramas in your project's `assets` folder so they're available when switching scenes during Play and in exported builds.
+3. Return to **Environment → Time Settings** and drag **Start hour** to preview any point in the cycle in the 3D viewport. Set **Full day duration** to the number of gameplay seconds in 24 in-game hours. For a quick check, start at 18 and set a duration of 24 seconds. The sunset sky reaches the night sky after six seconds.
+4. In **Sky** properties, adjust **Sky turns per day** for the panorama's motion. The default is one full turn per day. Zero holds the panorama orientation and negative values reverse the direction. Use **Sky rotation** to align all panoramas together.
 5. Save and start Play. The sky fades between the four panoramas and wraps at midnight. Pausing native Play freezes the cycle. Starting a new session uses the saved start hour.
 
 Clear any phase image to use its solid fallback color. For the day slot, **Use daylight sky without an image** selects the built-in daylight sky. Otherwise the day slot uses **Sky color**. The cycle also moves the scene sun and dims ambient light to 20% of its daytime value at night. **Sun intensity** sets the peak at noon. The horizontal X/Z components of **Direction towards sun** set the sunrise direction. A vertical direction uses +X for sunrise.
 
-## Lighting and haze
+## Lighting and fog
+
+Use **Environment** properties for ambient light and sun. Use the **Fog** entry for distance fog.
 
 - **Ambient color / intensity** illuminate every surface uniformly. A value of zero removes ambient light.
 - **Sun color / intensity** add directional light independently of entity lights. The **Direction towards sun (X, Y, Z)** vector points from a surface towards the sun; it must be nonzero. For example, `(0.3, 0.8, 0.4)` lights upward-facing surfaces. Raising sun intensity from `0` to `1` makes it visible on geometry. Sky rotation does not rotate this direction.
-- **Haze color / density** blend distant geometry towards the haze color. **Haze starts at** sets the distance from the camera before that blend begins, in world units. Density zero disables haze. The factor is `1 - exp(-density * max(distance - start, 0))`.
+- **Fog color / density** blend distant geometry towards the haze color. **Fog starts at** sets the distance from the camera before that blend begins, in world units. Density zero disables haze. The factor is `1 - exp(-density * max(distance - start, 0))`.
 - Haze also tints the sky near the horizon. This horizon tint depends on density; the start distance controls geometry only.
 
 Inspector color values and imported material factors are linear. Lighting stays linear, lit highlights are compressed with Reinhard tone mapping, and the sky, lit surfaces and haze are encoded to sRGB for display. This preserves ambient detail and avoids immediate white clipping when ambient or sun intensity is high.
