@@ -184,6 +184,9 @@ impl ProjectBuild {
                                     });
                                     ui.small("Text preview. Inno Setup renders your icon and wizard image in the compiled installer. Installation is per user and includes an uninstaller.");
                                 });
+                                ui.collapsing("Design uninstaller", |ui| {
+                                    ui.label("Add scripts/uninstall/uninstaller.json to use a custom C# or HTML/CSS/JavaScript UI from Windows Installed Apps.");
+                                });
                             }
                         }
                         Target::Website => {
@@ -481,6 +484,11 @@ fn readiness(root: &Path, settings: &Settings) -> Vec<String> {
             {
                 missing.push(error);
             }
+            if settings.installer
+                && let Err(error) = installer_ui::validate_uninstaller(root)
+            {
+                missing.push(error);
+            }
         }
         Target::Website => {
             if settings.website_mode == WebsiteMode::Hosted
@@ -626,8 +634,12 @@ fn build(root: &Path, output: &Path, settings: &Settings, runtime: &Path) -> Res
                         fs::copy(path, output.join(target)).map_err(|e| e.to_string())?;
                     }
                 }
-                fs::write(output.join("installer.iss"), installer_script(settings))
-                    .map_err(|e| e.to_string())?;
+                let custom_uninstaller = installer_ui::export_uninstaller(root, output, settings)?;
+                fs::write(
+                    output.join("installer.iss"),
+                    installer_script(settings, custom_uninstaller),
+                )
+                .map_err(|e| e.to_string())?;
                 // ISCC exits with code 1 after printing help. Check the compile itself.
                 run_command(
                     Command::new(compiler)
@@ -860,7 +872,7 @@ fn export_custom_installer(root: &Path, output: &Path, settings: &Settings) -> R
     Ok(())
 }
 
-fn installer_script(settings: &Settings) -> String {
+fn installer_script(settings: &Settings, custom_uninstaller: bool) -> String {
     let name = settings.name.trim();
     let style = if settings.modern { "modern" } else { "classic" };
     let mut script = format!(
@@ -899,10 +911,21 @@ UninstallFilesDir={{app}}\uninstall
 WelcomeLabel2={welcome}
 [Files]
 Source: "game\*"; DestDir: "{{app}}"; Flags: ignoreversion recursesubdirs createallsubdirs
-[Icons]
-Name: "{{group}}\{name}"; Filename: "{{app}}\{name}.exe"
 "#,
         welcome = settings.welcome
+    );
+    if custom_uninstaller {
+        script.push_str(
+            r#"Source: "uninstall-ui.exe"; DestDir: "{app}\uninstall"; Flags: ignoreversion
+"#,
+        );
+    }
+    let _ = write!(
+        script,
+        r#"
+[Icons]
+Name: "{{group}}\{name}"; Filename: "{{app}}\{name}.exe"
+"#
     );
     if settings.desktop_shortcut {
         let _ = write!(
@@ -912,6 +935,11 @@ Name: "{{group}}\{name}"; Filename: "{{app}}\{name}.exe"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 "#
         );
+    }
+    if custom_uninstaller {
+        script.push_str(include_str!(
+            "project_build/installer_templates/RegisterUninstaller.iss"
+        ));
     }
     script
 }
@@ -997,13 +1025,123 @@ mod tests {
             banner: "image.bmp".into(),
             ..Settings::default()
         };
-        let script = installer_script(&settings);
+        let script = installer_script(&settings, false);
         assert!(script.contains("LicenseFile=license.txt"));
         assert!(script.contains("SetupIconFile=setup.ico"));
         assert!(script.contains("WizardImageFile=wizard.bmp"));
         assert!(script.contains("PrivilegesRequired=lowest"));
         assert!(script.contains("{app}\\My Game.exe"));
         assert!(script.contains("WelcomeLabel2=Welcome"));
+        assert!(!script.contains("UninstallString"));
+        let custom = installer_script(&settings, true);
+        assert!(custom.contains(r#"Source: "uninstall-ui.exe"; DestDir: "{app}\uninstall""#));
+        assert!(custom.contains("ExpandConstant('{uninstallexe}')"));
+        assert!(custom.contains("'UninstallString', Command"));
+        assert!(!custom.contains("QuietUninstallString"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Inno Setup and the .NET SDK on a Windows desktop"]
+    fn installed_apps_command_opens_the_custom_uninstaller() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let source = root.join("scripts/uninstall");
+        let output = temp.path().join("build");
+        let installed = temp.path().join("Test install with spaces");
+        let result = temp.path().join("result.txt");
+        let name = format!("Rustic Uninstaller Smoke {}", std::process::id());
+        let settings = Settings {
+            name: name.clone(),
+            desktop_shortcut: false,
+            ..Settings::default()
+        };
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(output.join("game")).unwrap();
+        fs::write(output.join("game").join(format!("{name}.exe")), "fixture").unwrap();
+        fs::write(
+            source.join("uninstaller.json"),
+            r#"{"kind":"csharp","entry":"UninstallerUi.cs"}"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("UninstallerUi.cs"),
+            r#"
+public sealed class UninstallerUi : Form {
+    public UninstallerUi(UninstallerContext context) {
+        Shown += async (_, _) => {
+            var code = await context.UninstallAsync();
+            var result = Environment.GetEnvironmentVariable("RUSTIC_UNINSTALL_TEST_RESULT")!;
+            File.WriteAllText(result + ".tmp", code + "\n" + context.InstallDirectory);
+            File.Move(result + ".tmp", result);
+            Close();
+        };
+    }
+}"#,
+        )
+        .unwrap();
+        assert!(installer_ui::export_uninstaller(&root, &output, &settings).unwrap());
+        fs::write(
+            output.join("installer.iss"),
+            installer_script(&settings, true),
+        )
+        .unwrap();
+        let compiler =
+            std::env::var_os("RUSTIC_TEST_ISCC").expect("set RUSTIC_TEST_ISCC to ISCC.exe");
+        run_command(
+            Command::new(compiler)
+                .current_dir(&output)
+                .arg("installer.iss"),
+        )
+        .unwrap();
+        run_command(
+            Command::new(output.join("setup.exe"))
+                .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
+                .arg(format!("/DIR={}", installed.display())),
+        )
+        .unwrap();
+        let key = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{name}_is1");
+        let native = installed.join("uninstall").join("unins000.exe");
+        let custom = installed.join("uninstall").join("uninstall-ui.exe");
+        let registered = Command::new("reg.exe")
+            .args(["query", &key, "/v", "UninstallString"])
+            .output()
+            .unwrap();
+        assert!(registered.status.success());
+        assert!(
+            String::from_utf8_lossy(&registered.stdout).contains(&format!(
+                "\"{}\" \"{}\"",
+                custom.display(),
+                native.display()
+            ))
+        );
+        let saved = installed.join("player-save.txt");
+        fs::write(&saved, "keep this").unwrap();
+        run_command(
+            Command::new(&custom)
+                .arg(&native)
+                .env("RUSTIC_UNINSTALL_TEST_RESULT", &result),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while (!result.is_file() || native.is_file()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(
+            fs::read_to_string(&result).unwrap(),
+            format!("0\n{}", installed.display())
+        );
+        assert!(!custom.exists());
+        assert!(!native.exists());
+        assert!(!installed.join(format!("{name}.exe")).exists());
+        assert_eq!(fs::read_to_string(saved).unwrap(), "keep this");
+        assert!(
+            !Command::new("reg.exe")
+                .args(["query", &key])
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     #[test]
     fn export_rejects_output_nested_in_source() {
