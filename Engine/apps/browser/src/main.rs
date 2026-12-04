@@ -1,7 +1,5 @@
-use engine_play::game_session::GameSession;
-use engine_play::pointer_input::PointerEvent;
+use engine_play::game_session::{GameInput, GameSession};
 use renderer_wgpu::{BackendRequest, SceneViewportRenderer};
-use serde::Deserialize;
 use std::cell::RefCell;
 use std::path::Path;
 #[path = "../../runtime/src/game_ui.rs"]
@@ -15,14 +13,6 @@ struct BrowserGame {
     ui: game_ui::GameUi,
 }
 thread_local! { static GAME: RefCell<Option<BrowserGame>> = const { RefCell::new(None) }; }
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Input {
-    keys: Vec<String>,
-    pointers: Vec<PointerEvent>,
-    reset: bool,
-}
 
 fn initialize() -> Result<(), String> {
     let root = Path::new("/game");
@@ -70,14 +60,13 @@ pub extern "C" fn rustic_tick(width: u32, height: u32, seconds: f64) {
     let result = GAME.with(|slot| {
         let mut slot = slot.borrow_mut();
         let game = slot.as_mut().ok_or("Game did not initialize")?;
-        let input: Input =
+        let input: GameInput =
             serde_json::from_slice(&std::fs::read("/input.json").map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
         game.session.render_world(|world| {
             world.submit_gpu_particle_feedback(game.renderer.gpu_particle_context(), &[]);
         })?;
-        game.session
-            .step(seconds, input.keys, input.pointers, input.reset)?;
+        game.session.step(seconds, input)?;
         let [width, height] = engine_play::game_view_extent([width, height]);
         let (scene, effects) = game.session.render_world(|world| {
             (

@@ -1,9 +1,11 @@
 //! A hosted website runs the native language adapters; the browser transports input,
 //! pixels and audio. Each WebSocket owns a disposable snapshot and game session.
-use engine_play::{game_session::GameSession, pointer_input::PointerEvent};
+use engine_play::{
+    game_session::{GameInput, GameSession},
+    window_input::WindowInputEvent,
+};
 use image::ImageEncoder as _;
 use renderer_wgpu::{BackendRequest, SceneViewportRenderer};
-use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -20,13 +22,10 @@ const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
 const MAX_INPUT: usize = 64 * 1024;
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Input {
-    keys: Vec<String>,
-    pointers: Vec<PointerEvent>,
-    reset: bool,
-}
+const PLAYER_JS: &str = concat!(
+    include_str!("website/player-input.js"),
+    include_str!("website/player.js"),
+);
 
 pub(super) fn run(package: &Path, address: &str) -> Result<(), String> {
     let data = package.join("data");
@@ -180,7 +179,7 @@ fn connection(mut stream: TcpStream, package: &Path) -> Result<(), String> {
                 &mut stream,
                 "200 OK",
                 "text/javascript; charset=utf-8",
-                include_bytes!("website/player.js"),
+                PLAYER_JS.as_bytes(),
             );
         }
         "/game-info.json" => {
@@ -252,16 +251,27 @@ fn copy_snapshot(source: &Path, destination: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-fn parse_input(text: &str) -> Result<Input, String> {
+fn parse_input(text: &str) -> Result<GameInput, String> {
     if text.len() > MAX_INPUT {
         return Err("Input exceeds 64 KiB".into());
     }
-    let input: Input = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let input: GameInput = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if input.keys.len() > 128
         || input.keys.iter().any(|key| key.len() > 64)
         || input.pointers.len() > 1024
+        || input.mouse.len() > 1024
     {
         return Err("Too many input events".into());
+    }
+    if input.mouse.iter().any(|event| {
+        !matches!(
+            event,
+            WindowInputEvent::MouseButton { .. }
+                | WindowInputEvent::MouseWheel { .. }
+                | WindowInputEvent::CancelMouse
+        )
+    }) {
+        return Err("Invalid mouse input event".into());
     }
     Ok(input)
 }
@@ -300,12 +310,7 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
             std::thread::sleep(wait);
         }
         let now = Instant::now();
-        game.step(
-            now.duration_since(previous).as_secs_f64(),
-            input.keys,
-            input.pointers,
-            input.reset,
-        )?;
+        game.step(now.duration_since(previous).as_secs_f64(), input)?;
         previous = now;
         let scene = game.render_world(|world| scene_builder.build(world, 16.0 / 9.0, &models))?;
         let mut frame = renderer
@@ -386,6 +391,16 @@ mod tests {
                 .unwrap()
                 .reset
         );
+        assert!(parse_input(r#"{"mouse":["FocusLost"]}"#).is_err());
+        assert_eq!(
+            parse_input(r#"{"mouse":[{"MouseWheel":{"x":1,"y":2}},"CancelMouse"]}"#)
+                .unwrap()
+                .mouse,
+            vec![
+                WindowInputEvent::MouseWheel { x: 1.0, y: 2.0 },
+                WindowInputEvent::CancelMouse,
+            ],
+        );
         assert!(parse_input(r#"{"seconds":10000}"#).is_err());
         assert!(parse_input(&serde_json::json!({"keys": vec!["KeyD"; 129]}).to_string()).is_err());
         assert!(parse_input(&serde_json::json!({"keys": ["x".repeat(65)]}).to_string()).is_err());
@@ -456,7 +471,17 @@ mod smoke_test {
         let package = tempfile::tempdir().unwrap();
         let authoring = package.path().join("authoring");
         std::fs::create_dir_all(authoring.join("scripts")).unwrap();
-        let source = b"from rustic import rustic,run\ndef fixed_update(dt):\n    if rustic.key('KeyD')['held']:\n        x,y,z=rustic.get_translation()\n        rustic.set_translation(x+dt*5,y,z)\nrun(globals())\n";
+        let source = br"from rustic import Input,rustic,run
+def fixed_update(dt):
+    if rustic.key('KeyD')['held']:
+        x,y,z=rustic.get_translation()
+        rustic.set_translation(x+dt*5,y,z)
+def update(dt):
+    if Input.mouseButton('right')['clicked'] and Input.mouseWheel()['y'] == 2:
+        x,y,z=rustic.get_translation()
+        rustic.set_translation(x,y+1,z)
+run(globals())
+";
         std::fs::write(authoring.join("scripts/move.py"), source).unwrap();
         let script =
             engine_scripting::register_script_asset(&authoring, "scripts/move.py").unwrap();
@@ -524,6 +549,20 @@ mod smoke_test {
         let length = u32::from_le_bytes(initial[8..12].try_into().unwrap()) as usize;
         let image = image::load_from_memory(&initial[16..16 + length]).unwrap();
         assert_eq!((image.width(), image.height()), (WIDTH, HEIGHT));
+        let mouse = r#"{"mouse":[{"MouseButton":{"button":"right","down":true,"inside":true}},{"MouseButton":{"button":"right","down":false,"inside":true}},{"MouseWheel":{"x":0,"y":2}}]}"#;
+        client.send(Message::Text(mouse.into())).unwrap();
+        let Message::Binary(frame) = client.read().unwrap() else {
+            panic!("Expected frame")
+        };
+        let length = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
+        let moved = image::load_from_memory(&frame[16..16 + length]).unwrap();
+        assert_ne!(
+            image.as_bytes(),
+            moved.as_bytes(),
+            "Python mouse button and wheel input must change the rendered game"
+        );
+
+        let frame_after_mouse = moved;
         let mut changed = false;
         for _ in 0..5 {
             client
@@ -534,7 +573,7 @@ mod smoke_test {
             };
             let length = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
             let moved = image::load_from_memory(&frame[16..16 + length]).unwrap();
-            changed |= image.as_bytes() != moved.as_bytes();
+            changed |= frame_after_mouse.as_bytes() != moved.as_bytes();
         }
         assert!(
             changed,

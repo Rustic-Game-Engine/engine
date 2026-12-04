@@ -38,7 +38,10 @@ pub(super) fn export(
         ),
         (
             "player.js",
-            include_str!("../../../runtime/src/website/player.js"),
+            concat!(
+                include_str!("../../../runtime/src/website/player-input.js"),
+                include_str!("../../../runtime/src/website/player.js"),
+            ),
         ),
         ("readme.md", include_str!("hosted-readme.md")),
         (

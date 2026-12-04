@@ -201,6 +201,10 @@ silently omitted. Existing saved build settings retain static mode. Do not creat
 a separate web/ project or attach export helpers as gameplay scripts. See the
 project builds guide for host requirements and troubleshooting. There is no
 agent export tool; use the editor's build dialog.
+Both website modes deliver `Input.mouseButton` and `Input.mouseWheel` in
+`Update`. Test them over the displayed game image. Use `Input.onClick` for
+primary mouse or touch picking on CanTouch-enabled primitives. Re-export
+existing website builds to include updated browser input handling.
 
 ## Physics authoring
 

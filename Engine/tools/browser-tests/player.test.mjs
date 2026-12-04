@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import { chromium } from "playwright";
 
 const source = new URL("../../apps/editor/src/project_build/", import.meta.url);
+const playerInput = await readFile(new URL("../../apps/runtime/src/website/player-input.js", import.meta.url), "utf8");
 let browser;
 before(async () => {
   browser = await chromium.launch({ executablePath: process.env.RUSTIC_CHROMIUM || undefined, headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
@@ -23,7 +24,7 @@ async function openPlayer(t, { missingRuntime = false, badManifest = false, sequ
     if (path === "/" || path === "/player.js") {
       await route.fulfill({
         contentType: path === "/" ? "text/html" : "text/javascript",
-        body: await readFile(new URL(path === "/" ? "player.html" : "player.js", source)),
+        body: path === "/" ? await readFile(new URL("player.html", source)) : playerInput + await readFile(new URL("player.js", source), "utf8"),
       });
     } else if (path === "/game-info.json") {
       await route.fulfill({ json: { name: "Test Game" } });
@@ -38,11 +39,17 @@ async function openPlayer(t, { missingRuntime = false, badManifest = false, sequ
           writeFile(path, bytes) { files.set(path, bytes); },
         };
         window.mockTicks = 0;
+        window.mockInputs = [];
         window.mockSequence = 1;
         Module._rustic_tick = () => {
           window.mockTicks++;
-          files.set('/frame.json', JSON.stringify(${sequenced} ? [1, 1, mockSequence] : [1, 1]));
-          files.set('/frame.rgba', new Uint8Array(mockSequence === 1 ? [255,0,0,255] : [0,255,0,255]));
+          const input = JSON.parse(files.get('/input.json'));
+          if (input.mouse?.length || input.pointers.length || input.reset) mockInputs.push(input);
+          files.set('/frame.json', JSON.stringify(${sequenced} ? [16, 9, mockSequence] : [16, 9]));
+          const pixels = new Uint8Array(16 * 9 * 4);
+          const color = mockSequence === 1 ? [255,0,0,255] : [0,255,0,255];
+          for (let i = 0; i < pixels.length; i += 4) pixels.set(color, i);
+          files.set('/frame.rgba', pixels);
         };
         Module.addRunDependency = () => {};
         Module.removeRunDependency = () => Module.onRuntimeInitialized();
@@ -100,4 +107,53 @@ test("only presents a frame when the runtime advances its sequence", async t => 
   await page.waitForFunction(() => document.getElementById("game").dataset.frame === "2");
   assert.deepEqual(await page.locator("#game").evaluate(canvas =>
     [...canvas.getContext("2d").getImageData(0, 0, 1, 1).data]), [0, 255, 0, 255]);
+});
+
+test("forwards mouse buttons, wheel, and primary drag events to the WASM runtime", async t => {
+  const page = await openPlayer(t);
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.waitForFunction(() => document.getElementById("game").dataset.frame);
+
+  await page.mouse.click(320, 20);
+  await page.mouse.move(320, 240);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.down({ button: "left" });
+  await page.mouse.move(320, 20);
+  await page.mouse.up({ button: "left" });
+  await page.mouse.up({ button: "right" });
+  await page.mouse.move(320, 240);
+  await page.mouse.wheel(-40, 80);
+  await page.waitForFunction(() => mockInputs.some(input => input.mouse.some(event => event.MouseWheel)));
+
+  const inputs = await page.evaluate(() => mockInputs.splice(0));
+  const mouse = inputs.flatMap(input => input.mouse);
+  assert.deepEqual(
+    mouse.flatMap(event => event.MouseButton ? [event.MouseButton] : []),
+    [
+      { button: "left", down: true, inside: false },
+      { button: "left", down: false, inside: false },
+      { button: "right", down: true, inside: true },
+      { button: "left", down: true, inside: true },
+      { button: "left", down: false, inside: false },
+      { button: "right", down: false, inside: false },
+    ],
+  );
+  assert.deepEqual(mouse.find(event => event.MouseWheel).MouseWheel, { x: -1, y: -2 });
+  const pointers = inputs.flatMap(input => input.pointers);
+  assert.deepEqual(pointers.map(event => event.phase), ["start", "move", "end"]);
+  assert.deepEqual(pointers[0].position, [0.5, 0.5]);
+  assert.ok(pointers[2].position[1] < 0);
+
+  await page.mouse.down();
+  await page.waitForFunction(() => mockInputs.some(input =>
+    input.mouse.some(event => event.MouseButton?.down)));
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await page.waitForFunction(() => mockInputs.some(input => input.reset));
+  await page.mouse.up();
+  await page.touchscreen.tap(320, 240);
+  await page.waitForFunction(() => mockInputs.some(input =>
+    input.pointers.some(event => event.device === "touch" && event.phase === "end")));
+  const afterBlur = await page.evaluate(() => mockInputs.slice(mockInputs.findIndex(input => input.reset)));
+  assert.ok(afterBlur.flatMap(input => input.pointers).every(event => event.device === "touch"));
+  assert.ok(afterBlur.flatMap(input => input.mouse).every(event => !event.MouseButton?.down));
 });

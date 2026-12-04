@@ -52,6 +52,14 @@ try {
   assert.ok(logs.some(line => line.includes("touch-started")), logs.join("\n"));
   assert.ok(logs.some(line => line.includes("object-clicked")), logs.join("\n"));
   assert.equal(await page.evaluate(() => audio?.state), "running", "Game interaction did not enable audio");
+  await Promise.all([
+    page.waitForEvent("console", { predicate: message => message.text().includes("mouse-clicked"), timeout: 15000 }),
+    page.mouse.click(320, 180, { button: "right" }),
+  ]);
+  await Promise.all([
+    page.waitForEvent("console", { predicate: message => message.text().includes("wheel-scrolled"), timeout: 15000 }),
+    page.mouse.wheel(0, -80),
+  ]);
   const before = await page.locator("#game").evaluate(canvas => canvas.toDataURL());
   await Promise.all([
     page.waitForEvent("console", { predicate: message => message.text().includes("key-moved"), timeout: 15000 }),
@@ -73,7 +81,7 @@ try {
   assert.match(await corrupt.locator("#status").textContent(), /integrity/i);
   assert.equal(await corrupt.locator("#status").isVisible(), true);
   await writeFile(source, original);
-  console.log("PASS: direct WASM game rendering, Lua/JS, keyboard, touch/object clicks, and snapshot integrity");
+  console.log("PASS: direct WASM game rendering, Lua/JS, keyboard, mouse wheel/buttons, touch/object clicks, and snapshot integrity");
 } finally {
   if (browser) await browser.close();
   if (server) await new Promise(done => server.close(done));

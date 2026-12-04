@@ -355,7 +355,7 @@ loopback. To bind a server interface pass `--website-address 0.0.0.0:8080`.
 Static hosting alone cannot run this mode. No player-side language installation
 is needed.
 
-Keyboard, primary mouse, touch, native game UI (including PHP pages), and game
+Keyboard, mouse buttons and wheel, touch, native game UI (including PHP pages), and game
 audio use the native simulation. Click/tap or press a key on the canvas to enable
 sound. The host streams PNG-compressed 640 × 360 frames at up to 30 fps and
 stereo 48 kHz audio. Bandwidth varies with scene complexity; network latency
@@ -380,7 +380,9 @@ The output's `website/` directory contains `index.html`, `player.js`, `rustic-br
 python -m http.server 8080 --directory <output>/website
 ```
 
-Open `http://localhost:8080`. The game starts automatically with no engine-added menu, Play button, or loading overlay; only startup failures display an error. The browser runs the shared Rustic game simulation, physics, scene loading, renderer, Lua/JavaScript behaviors and audio locally. Keyboard input goes to the focused game canvas; mouse and touch input are mapped to the letterboxed game image. Click, tap, or press a key in the game to enable audio; browsers require a player interaction before sound can start. Opening `index.html` directly through `file://` does not work because browsers restrict file fetches.
+Open `http://localhost:8080`. The game starts automatically with no engine-added menu, Play button, or loading overlay; only startup failures display an error. The browser runs the shared Rustic game simulation, physics, scene loading, renderer, Lua/JavaScript behaviors and audio locally. Keyboard input goes to the focused game canvas. Mouse and touch input are mapped to the displayed game image. Click, tap, or press a key in the game to enable audio; browsers require a player interaction before sound can start. Opening `index.html` directly through `file://` does not work because browsers restrict file fetches.
+
+Both website modes forward mouse buttons and wheel scrolling to `Input.mouseButton(button)` and `Input.mouseWheel()` during `Update`. For a scene-object click, use the primary button or touch and subscribe with `Input.onClick`. Press and release in the game image to register a mouse click. Wheel input is captured over the image, and changing tabs or losing focus releases held buttons. Re-export existing website builds with the updated editor to get this input support.
 
 Use a recent browser with WebAssembly exception handling and WebGL 2. The generated player reports missing/corrupted files, unsupported graphics and runtime initialization failures. Game files are verified before scripts execute. Browser file writes use the runtime's in-memory filesystem and disappear on reload. Native microphone capture and native audio-device selection are unavailable; ordinary game audio uses Web Audio.
 

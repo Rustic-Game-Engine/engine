@@ -4,6 +4,7 @@ import { after, before, test } from "node:test";
 import { chromium } from "playwright";
 
 const source = new URL("../../apps/runtime/src/website/", import.meta.url);
+const playerInput = await readFile(new URL("../../apps/runtime/src/website/player-input.js", import.meta.url), "utf8");
 let browser, png;
 before(async () => {
   browser = await chromium.launch({ executablePath: process.env.RUSTIC_CHROMIUM || undefined, headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
@@ -29,7 +30,7 @@ async function openPlayer(t, { error, invalidFrame = false } = {}) {
   await page.route("http://game.test/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/" || path === "/player.js") {
-      await route.fulfill({ contentType: path === "/" ? "text/html" : "text/javascript", body: await readFile(new URL(path === "/" ? "player.html" : "player.js", source)) });
+      await route.fulfill({ contentType: path === "/" ? "text/html" : "text/javascript", body: path === "/" ? await readFile(new URL("player.html", source)) : playerInput + await readFile(new URL("player.js", source), "utf8") });
     } else if (path === "/game-info.json") await route.fulfill({ json: { name: "Hosted Game" } });
     else await route.fulfill({ status: 404 });
   });
@@ -60,6 +61,15 @@ test("hosted game renders PNG frames, forwards input and starts audio on a gestu
   await page.waitForTimeout(100);
   await page.keyboard.up("KeyD");
   assert.ok(inputs.some(input => input.keys.includes("KeyD")));
+  await page.mouse.click(300, 200, { button: "right" });
+  await page.mouse.wheel(40, -80);
+  await page.waitForTimeout(100);
+  const mouse = inputs.flatMap(input => input.mouse);
+  assert.deepEqual(mouse.filter(event => event.MouseButton), [
+    { MouseButton: { button: "right", down: true, inside: true } },
+    { MouseButton: { button: "right", down: false, inside: true } },
+  ]);
+  assert.ok(mouse.some(event => event.MouseWheel?.x === 1 && event.MouseWheel?.y === 2));
   await page.touchscreen.tap(300, 200);
   await page.waitForTimeout(100);
   assert.ok(inputs.some(input => input.pointers.some(pointer => pointer.device === "touch" && pointer.phase === "start")));
