@@ -437,7 +437,8 @@ impl SceneRuntime {
                     warn_ui_script_scope(entry, "an object component", &logs, &dropped_logs);
                     continue;
                 }
-                let Some(source) = read_script_source(snapshot_root, entry, &logs, &dropped_logs)?
+                let Some(source) =
+                    read_script_source(snapshot_root, entry, &logs, &dropped_logs, scenes)?
                 else {
                     continue;
                 };
@@ -866,7 +867,8 @@ fn load_startup_references(
             warn_ui_script_scope(entry, "a global startup script", logs, dropped_logs);
             continue;
         }
-        let Some(source) = read_script_source(snapshot_root, entry, logs, dropped_logs)? else {
+        let Some(source) = read_script_source(snapshot_root, entry, logs, dropped_logs, scenes)?
+        else {
             continue;
         };
         let host = RuntimeHost {
@@ -920,7 +922,16 @@ fn read_script_source(
     entry: &engine_scripting::ScriptManifestEntry,
     logs: &Arc<Mutex<VecDeque<(String, String)>>>,
     dropped_logs: &Arc<Mutex<u64>>,
-) -> Result<Option<Vec<u8>>, String> {
+    scenes: &Arc<Mutex<SceneRegistry>>,
+) -> Result<Option<Arc<[u8]>>, String> {
+    if let Some(source) = scenes
+        .lock()
+        .map_err(|_| "scene lock poisoned")?
+        .preloaded_scripts
+        .get(&entry.relative_path)
+    {
+        return Ok(Some(Arc::clone(source)));
+    }
     let source_path = snapshot_root.join(&entry.relative_path);
     let source = match std::fs::read(&source_path) {
         Ok(source) => source,
@@ -951,9 +962,9 @@ fn read_script_source(
             logs,
             dropped_logs,
         )
-        .map(Some)
+        .map(|source| Some(source.into()))
     } else {
-        Ok(Some(source))
+        Ok(Some(source.into()))
     }
 }
 
@@ -1180,6 +1191,9 @@ impl GameplayHost for RuntimeHost {
             .get("op")
             .and_then(serde_json::Value::as_str)
             .ok_or("query operation is missing")?;
+        if op.starts_with("loading_") {
+            return self.loading_query(op, &query);
+        }
         if op.starts_with("input_") {
             let context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
             return match op {
@@ -2397,9 +2411,74 @@ impl RuntimeHost {
         world.find_path(source).map_err(|error| error.to_string())
     }
 
+    fn loading_query(
+        &self,
+        op: &str,
+        query: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let mut registry = self.scenes.lock().map_err(|_| "scene lock poisoned")?;
+        if !matches!(op, "loading_load_script" | "loading_load_asset") {
+            return registry.loading_query(&self.snapshot_root, &self.scene_name, query);
+        }
+        if !registry.is_startup_loading(&self.scene_name) {
+            return Err("loading tools require the active startup loading scene".into());
+        }
+        let path = query["path"]
+            .as_str()
+            .ok_or("expected a project-relative path")?;
+        if op == "loading_load_asset" {
+            if !registry.preloaded_assets.contains_key(path) {
+                drop(registry);
+                let result = self.import_source(path)?;
+                self.scenes
+                    .lock()
+                    .map_err(|_| "scene lock poisoned")?
+                    .preloaded_assets
+                    .insert(path.into(), Arc::new(result));
+            }
+        } else if !registry.preloaded_scripts.contains_key(Path::new(path)) {
+            drop(registry);
+            let manifest_path = self.snapshot_root.join("config/scripts.ron");
+            let bytes = std::fs::read(manifest_path).map_err(|e| e.to_string())?;
+            let manifest = load_manifest(&bytes).map_err(|e| e.to_string())?;
+            let entry = manifest
+                .manifest
+                .scripts
+                .into_iter()
+                .find(|entry| entry.relative_path == Path::new(path))
+                .ok_or("the script must be registered and present in the play snapshot")?;
+            let source = read_script_source(
+                &self.snapshot_root,
+                &entry,
+                &self.logs,
+                &self.dropped_logs,
+                &self.scenes,
+            )?
+            .ok_or("the script is missing from the play snapshot")?;
+            self.scenes
+                .lock()
+                .map_err(|_| "scene lock poisoned")?
+                .preloaded_scripts
+                .insert(entry.relative_path, source);
+        }
+        Ok(serde_json::json!(true))
+    }
+
     fn import_source(&self, source: &str) -> Result<engine_assets::DerivedArtifact, String> {
+        if let Some(asset) = self
+            .scenes
+            .lock()
+            .map_err(|_| "scene lock poisoned")?
+            .preloaded_assets
+            .get(source)
+            .cloned()
+        {
+            return Ok((*asset).clone());
+        }
+
         let relative = Path::new(source);
-        if relative.is_absolute()
+        if source.contains('\\')
+            || relative.is_absolute()
             || relative
                 .components()
                 .any(|p| !matches!(p, Component::Normal(_)))

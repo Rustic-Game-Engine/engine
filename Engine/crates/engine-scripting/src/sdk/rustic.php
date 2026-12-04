@@ -63,13 +63,24 @@ final class SceneApi {
     public function Find(string $path): ?string { return $this->state[$path] ?? null; }
     public function List(string $path="Game.scene"): array { return array_values(array_filter($this->state, fn($id,$name)=>str_starts_with($name,($path===""?"Game.scene":$path)."."), ARRAY_FILTER_USE_BOTH)); }
 }
+final class LoadingApi {
+    public function timeLeft(): ?float { global $rustic; return $rustic->query(["op"=>"loading_time_left"]); }
+    public function loadScene(string $path): string { global $rustic; return $rustic->query(["op"=>"loading_load_scene","path"=>$path]); }
+    public function loadScript(string $path): bool { global $rustic; return $rustic->query(["op"=>"loading_load_script","path"=>$path]); }
+    public function loadAsset(string $path): bool { global $rustic; return $rustic->query(["op"=>"loading_load_asset","path"=>$path]); }
+    public function finish(float $delay=0): bool { global $rustic; return $rustic->query(["op"=>"loading_finish","delay"=>$delay]); }
+}
 final class GameApi {
     function startRecording(?string $path=null,array $options=[]):CaptureHandle{global $rustic;return new CaptureHandle($rustic->query(["op"=>"capture_recording_start","path"=>$path,"source"=>$options["source"]??"game"]),true);}
     function stopRecording(?CaptureHandle $handle=null):void{global $rustic;$rustic->query(["op"=>"capture_recording_stop","id"=>$handle?->id]);}
     function startHotMic():CaptureHandle{global $rustic;return new CaptureHandle($rustic->query(["op"=>"capture_mic_start"]),false);}
     function stopHotMic(?CaptureHandle $handle=null):void{global $rustic;$rustic->query(["op"=>"capture_mic_stop","id"=>$handle?->id]);}
     public SceneApi $scene;
-    public function __construct(private InstanceApi $instance){ $this->scene=new SceneApi(); }
+    public LoadingApi $loading;
+    public function __construct(private InstanceApi $instance){
+        $this->scene=new SceneApi();
+        $this->loading=new LoadingApi();
+    }
     public function setCurrentCamera(string $source): void { $this->instance->commands[]=["op"=>"set_current_camera","source"=>$source]; }
 }
 $instance = new InstanceApi();

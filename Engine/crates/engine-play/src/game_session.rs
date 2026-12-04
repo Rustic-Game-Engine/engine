@@ -30,9 +30,8 @@ impl GameSession {
     /// Returns snapshot, scene, settings or script initialization errors.
     pub fn load(root: &Path) -> Result<Self, String> {
         let snapshot = PlaySnapshot::open(root).map_err(|e| e.to_string())?;
-        let source = snapshot.scene_bytes().map_err(|e| e.to_string())?;
         Ok(Self {
-            scripts: RuntimeScripts::load(root, &source)?,
+            scripts: RuntimeScripts::load_snapshot(&snapshot)?,
             accumulator: 0.0,
             elapsed_seconds: 0.0,
             stream_audio: None,
@@ -136,6 +135,148 @@ mod tests {
         ScriptReference,
     };
     use engine_world::{EntitySnapshot, SceneDocument, ScriptComponent};
+
+    const LOADING_CONTROLLER: &[u8] = br"
+local frames = 0
+return {
+    Start = function()
+        assert(Game.loading.timeLeft() == nil)
+        assert(Game.loading.loadScene('scenes/next.scene') == 'Next')
+        assert(Game.loading.loadScript('scripts/global.lua'))
+        assert(Game.loading.loadAsset('assets/silence.wav'))
+        assert(not pcall(Game.scene.load, 'scenes/main.scene'))
+        assert(not pcall(Game.scene.switchTo, 'Next'))
+        print('loading ready')
+    end,
+    Update = function()
+        frames = frames + 1
+        if frames == 2 then
+            assert(Game.loading.finish(0.2))
+            assert(Game.loading.timeLeft() == 0.2)
+            assert(not Game.loading.finish())
+        end
+    end,
+    OnDestroy = function() print('loading destroyed') end,
+}
+";
+
+    const GLOBAL_STARTUP: &[u8] = br"
+return { Start = function()
+    assert(Game.scene.getActive() == 'Main')
+    assert(Game.scene.isLoaded('Next'))
+    assert(not Game.scene.isLoaded('Loading'))
+    assert(Game.loading.timeLeft() == nil)
+    assert(not Game.loading.finish())
+    print('global started')
+end }
+";
+
+    fn silence_wave() -> Vec<u8> {
+        let mut wave = std::io::Cursor::new(Vec::new());
+        let mut writer = hound::WavWriter::new(
+            &mut wave,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        writer.write_sample(0_i16).unwrap();
+        writer.finalize().unwrap();
+        wave.into_inner()
+    }
+
+    #[test]
+    fn startup_loading_waits_for_finish_and_preserves_preloaded_resources() {
+        let temp = tempfile::tempdir().unwrap();
+        let loading_script = ScriptId::new();
+        let global_script = ScriptId::new();
+        let mut loading = SceneDocument::new("Loading");
+        loading
+            .startup_scripts
+            .push(engine_scripting::ScriptReference::new(loading_script));
+        let mut start = SceneDocument::new("Main");
+        let start_entity = EntitySnapshot::default();
+        let start_id = start_entity.id;
+        start.entities.push(start_entity);
+        let manifest = ScriptManifest {
+            format_version: engine_scripting::CURRENT_SCRIPT_MANIFEST_VERSION,
+            scripts: [
+                (loading_script, "scripts/loading.lua"),
+                (global_script, "scripts/global.lua"),
+            ]
+            .into_iter()
+            .map(|(id, path)| ScriptManifestEntry {
+                id,
+                language: ScriptLanguage::Lua54,
+                relative_path: path.into(),
+                api_version: ScriptApiVersion::CURRENT,
+                public_properties: vec![],
+            })
+            .collect(),
+        };
+        let settings = engine_scripting::GameSettings {
+            global_scripts: vec![engine_scripting::ScriptReference::new(global_script)],
+            ..Default::default()
+        };
+        settings.save(temp.path()).unwrap();
+        let loading_path = Path::new("scenes/loading.scene");
+        let snapshot = SnapshotBuilder::new(temp.path().join("snapshots"))
+            .stage_with_loading_scene(
+                PlayMode::Standalone,
+                SnapshotInput::new("scenes/main.scene", start.to_bytes().unwrap()),
+                &[
+                    SnapshotInput::new(loading_path, loading.to_bytes().unwrap()),
+                    SnapshotInput::new(
+                        "scenes/next.scene",
+                        SceneDocument::new("Next").to_bytes().unwrap(),
+                    ),
+                    SnapshotInput::new("assets/silence.wav", silence_wave()),
+                    SnapshotInput::new(
+                        engine_scripting::GAME_SETTINGS_FILE,
+                        std::fs::read(temp.path().join(engine_scripting::GAME_SETTINGS_FILE))
+                            .unwrap(),
+                    ),
+                    SnapshotInput::new(
+                        "config/scripts.ron",
+                        ron::to_string(&manifest).unwrap().into_bytes(),
+                    ),
+                    SnapshotInput::new("scripts/loading.lua", LOADING_CONTROLLER.to_vec()),
+                    SnapshotInput::new("scripts/global.lua", GLOBAL_STARTUP.to_vec()),
+                ],
+                Some(loading_path),
+            )
+            .unwrap();
+        let mut session = GameSession::load(snapshot.root()).unwrap();
+        assert_eq!(
+            session.drain_logs(),
+            vec![("info".into(), "loading ready".into())]
+        );
+        for _ in 0..2 {
+            session.step(0.1, GameInput::default()).unwrap();
+            assert!(
+                !session
+                    .render_world(|world| world.contains(start_id))
+                    .unwrap()
+            );
+        }
+        session.step(0.1, GameInput::default()).unwrap();
+        assert!(
+            session
+                .render_world(|world| world.contains(start_id))
+                .unwrap()
+        );
+        assert_eq!(
+            session.drain_logs(),
+            vec![
+                ("info".into(), "loading destroyed".into()),
+                ("info".into(), "global started".into()),
+            ]
+        );
+        snapshot.remove().unwrap();
+    }
 
     #[test]
     fn streamed_sessions_execute_available_native_language_adapters() {

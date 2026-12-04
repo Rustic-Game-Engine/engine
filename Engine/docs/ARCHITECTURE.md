@@ -513,6 +513,10 @@ extensions). If there are no scenes, it opens an editable empty Main scene whose
 first save creates `main.scene`. An explicit start scene takes priority over all
 fallbacks; a missing explicit scene is reported as an error so it can be restored.
 The template manifest records the initial project seed and does not override this choice.
+The optional `loading_scene` field uses the same path convention. The editor opens the start scene
+for editing and stages the loading scene as a separate verified snapshot file. The runtime
+instantiates the loading scene first and defers the start scene and its global scripts until
+`Game.loading.finish`. A missing loading scene skips that phase.
 
 Rendering defaults, input maps, logging defaults, and other evolving settings are
 versioned resources below `config/`, referenced by asset/resource ID as
