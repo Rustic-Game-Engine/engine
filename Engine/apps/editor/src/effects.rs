@@ -4,9 +4,42 @@
 //! before they enter the document's undo history.
 
 use eframe::egui;
+use engine_desktop::icons::Icon;
+use engine_world::effects::EffectKind;
 use num_traits::ToPrimitive as _;
 use serde_json::Value;
 use std::path::Path;
+
+pub(super) fn effect_icon(kind: &EffectKind) -> Icon {
+    match kind {
+        EffectKind::Trail(_) => Icon::Route,
+        EffectKind::Particle(_) => Icon::Sparkles,
+        EffectKind::Beam(_) => Icon::Zap,
+        EffectKind::Shockwave(_) => Icon::Radio,
+        EffectKind::MeshParticle(_) => Icon::Component,
+        EffectKind::Ribbon(_) => Icon::Ribbon,
+        EffectKind::ForceField(_) => Icon::Magnet,
+        EffectKind::CollisionVolume(_) => Icon::Scan,
+        EffectKind::ProjectileTracer(_) => Icon::MoveRight,
+        EffectKind::Fog(_) => Icon::CloudFog,
+        EffectKind::Decal(_) => Icon::Sticker,
+        EffectKind::Weather(_) => Icon::CloudRain,
+        EffectKind::WaterRipple(_) => Icon::Droplet,
+        EffectKind::Wind(_) => Icon::Wind,
+        EffectKind::HeatHaze(_) => Icon::ThermometerSun,
+        EffectKind::LightShaft(_) => Icon::LampCeiling,
+        EffectKind::FoliageScatter(_) => Icon::Trees,
+        EffectKind::Dissolve(_) => Icon::Eraser,
+        EffectKind::AnimatedSurface(_) => Icon::PanelsTopLeft,
+        EffectKind::LensFlare(_) => Icon::Aperture,
+        EffectKind::LightPulse(_) => Icon::Activity,
+        EffectKind::PostProcess(_) => Icon::SlidersHorizontal,
+        EffectKind::Outline(_) => Icon::SquareDashed,
+        EffectKind::CameraShake(_) => Icon::VideoOff,
+        EffectKind::ScreenFlash(_) => Icon::MonitorUp,
+        EffectKind::ReflectionProbe(_) => Icon::ScanEye,
+    }
+}
 
 fn label(name: &str) -> String {
     let mut text = name.replace('_', " ");
@@ -1241,8 +1274,8 @@ impl crate::EditorViewer<'_> {
                     .max_height(320.0)
                     .id_salt("scene-effect-types")
                     .show(ui, |ui| {
-                        for kind in engine_world::effects::EffectKind::all_defaults() {
-                            if ui.button(kind.name()).clicked() {
+                        for kind in EffectKind::all_defaults() {
+                            if ui.add(effect_icon(&kind).button(kind.name())).clicked() {
                                 match self.document.add_effect(kind, parent) {
                                     Ok(_) => self.request_preview = true,
                                     Err(error) => self.effect_error(error.to_string()),
