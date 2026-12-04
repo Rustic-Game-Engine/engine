@@ -11,6 +11,10 @@
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <DebugType>embedded</DebugType>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CustomUninstaller)' == 'true'">
+    <AssemblyName>uninstall-ui</AssemblyName>
+    <DefineConstants>$(DefineConstants);CUSTOM_UNINSTALLER</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Remove="bundle/**/*" />
     <EmbeddedResource Remove="bundle/**/*" />

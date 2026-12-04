@@ -1,4 +1,4 @@
-//! Optional project-authored Windows installer front ends.
+//! Optional project-authored Windows setup and removal front ends.
 use super::{Settings, copy_tree, project_path, run_command};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -95,26 +95,28 @@ impl Manifest {
     }
 }
 
-fn configuration(root: &Path) -> Result<Option<(Manifest, PathBuf)>, String> {
-    let directory = root.join("scripts/install");
-    let manifest_path = directory.join("installer.json");
+const INSTALLER: &str = "scripts/install/installer.json";
+const UNINSTALLER: &str = "scripts/uninstall/uninstaller.json";
+
+fn configuration(root: &Path, name: &str) -> Result<Option<(Manifest, PathBuf)>, String> {
+    let manifest_path = root.join(name);
     if !manifest_path.try_exists().map_err(|e| e.to_string())? {
         return Ok(None);
     }
-    let manifest_path = project_path(root, "scripts/install/installer.json")?;
+    let directory = manifest_path.parent().expect("manifest has a parent");
+    let manifest_path = project_path(root, name)?;
     let value: serde_json::Value =
         serde_json::from_slice(&fs::read(manifest_path).map_err(|e| e.to_string())?)
-            .map_err(|e| format!("scripts/install/installer.json: {e}"))?;
+            .map_err(|e| format!("{name}: {e}"))?;
     let object = value
         .as_object()
-        .ok_or("scripts/install/installer.json must be a JSON object.")?;
+        .ok_or_else(|| format!("{name} must be a JSON object."))?;
     // The companion HTTP installer uses the same filename with a different schema.
     // Only an explicit kind opts into a compiled front end.
-    if !object.contains_key("kind") {
+    if name == INSTALLER && !object.contains_key("kind") {
         return Ok(None);
     }
-    let manifest: Manifest = serde_json::from_value(value)
-        .map_err(|e| format!("scripts/install/installer.json: {e}"))?;
+    let manifest: Manifest = serde_json::from_value(value).map_err(|e| format!("{name}: {e}"))?;
     if let Some(window) = manifest.window() {
         window.validate()?;
     }
@@ -122,44 +124,95 @@ fn configuration(root: &Path) -> Result<Option<(Manifest, PathBuf)>, String> {
         Manifest::Web { entry, .. } => (entry, "html"),
         Manifest::Csharp { entry, .. } => (entry, "cs"),
     };
-    let path = project_path(&directory, entry)?;
+    let path = project_path(directory, entry).map_err(|e| format!("{name}: {e}"))?;
     if !path.is_file()
         || !path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(extension))
     {
         return Err(format!(
-            "Installer entry must be an existing .{extension} file inside scripts/install."
+            "{name}: entry must be an existing .{extension} file beside or below the manifest."
         ));
     }
     Ok(Some((manifest, path)))
 }
 
 pub(super) fn validate(root: &Path) -> Result<(), String> {
-    configuration(root).map(|_| ())
+    configuration(root, INSTALLER).map(|_| ())
+}
+
+pub(super) fn validate_uninstaller(root: &Path) -> Result<(), String> {
+    configuration(root, UNINSTALLER).map(|_| ())
 }
 
 pub(super) fn enabled(root: &Path) -> Result<bool, String> {
-    configuration(root).map(|configuration| configuration.is_some())
+    configuration(root, INSTALLER).map(|configuration| configuration.is_some())
 }
 
 pub(super) fn export(root: &Path, output: &Path, settings: &Settings) -> Result<(), String> {
-    let Some((manifest, entry)) = configuration(root)? else {
+    let Some((manifest, entry)) = configuration(root, INSTALLER)? else {
         return Ok(());
     };
-    let (dotnet, _) = engine_scripting::find_dotnet_sdk(8)
-        .ok_or("Install .NET SDK 8 or newer to build a custom installer. For a custom SDK location, set DOTNET_ROOT to the folder containing dotnet.exe.")?;
-    let sources = tempfile::tempdir().map_err(|e| e.to_string())?;
     let destination = output.join("install");
-    let bundle = sources.path().join("bundle");
-    copy_tree(
-        &root.join("scripts/install"),
-        &bundle.join("ui"),
-        &["bin", "obj"],
-    )?;
-    fs::create_dir(bundle.join("payload")).map_err(|e| e.to_string())?;
     let backend = output.join("setup.exe");
-    fs::copy(&backend, bundle.join("payload/setup.exe")).map_err(|e| e.to_string())?;
+    publish(
+        root,
+        settings,
+        manifest,
+        &entry,
+        &destination,
+        Some(&backend),
+    )?;
+    fs::remove_file(backend).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(super) fn export_uninstaller(
+    root: &Path,
+    output: &Path,
+    settings: &Settings,
+) -> Result<bool, String> {
+    let Some((manifest, entry)) = configuration(root, UNINSTALLER)? else {
+        return Ok(false);
+    };
+    let destination = tempfile::tempdir().map_err(|e| e.to_string())?;
+    publish(root, settings, manifest, &entry, destination.path(), None)?;
+    fs::copy(
+        destination.path().join("uninstall-ui.exe"),
+        output.join("uninstall-ui.exe"),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn publish(
+    root: &Path,
+    settings: &Settings,
+    manifest: Manifest,
+    entry: &Path,
+    destination: &Path,
+    backend: Option<&Path>,
+) -> Result<(), String> {
+    let (dotnet, _) = engine_scripting::find_dotnet_sdk(8)
+        .ok_or("Install .NET SDK 8 or newer to build a custom installer or uninstaller. For a custom SDK location, set DOTNET_ROOT to the folder containing dotnet.exe.")?;
+    let sources = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let bundle = sources.path().join("bundle");
+    let (folder, program, executable) = if let Some(backend) = backend {
+        fs::create_dir_all(bundle.join("payload")).map_err(|e| e.to_string())?;
+        fs::copy(backend, bundle.join("payload/setup.exe")).map_err(|e| e.to_string())?;
+        (
+            "scripts/install",
+            include_str!("installer_templates/Program.cs"),
+            "setup",
+        )
+    } else {
+        (
+            "scripts/uninstall",
+            include_str!("installer_templates/UninstallerProgram.cs"),
+            "uninstall-ui",
+        )
+    };
+    copy_tree(&root.join(folder), &bundle.join("ui"), &["bin", "obj"])?;
     fs::write(
         bundle.join("game-name.json"),
         serde_json::to_vec(settings.name.trim()).map_err(|e| e.to_string())?,
@@ -175,7 +228,7 @@ pub(super) fn export(root: &Path, output: &Path, settings: &Settings) -> Result<
             "Installer.csproj",
             include_str!("installer_templates/Installer.csproj"),
         ),
-        ("Program.cs", include_str!("installer_templates/Program.cs")),
+        ("Program.cs", program),
         (
             "WindowOptions.cs",
             include_str!("installer_templates/WindowOptions.cs"),
@@ -200,11 +253,14 @@ pub(super) fn export(root: &Path, output: &Path, settings: &Settings) -> Result<
             fs::copy(entry, sources.path().join("InstallerUi.cs")).map_err(|e| e.to_string())?;
         }
     }
-    // The publish bundles the .NET runtime, authored files and Inno Setup payload.
+    let mut command = Command::new(dotnet);
+    command.arg("publish");
+    if backend.is_none() {
+        command.arg("-p:CustomUninstaller=true");
+    }
     run_command(
-        Command::new(dotnet)
+        command
             .current_dir(sources.path())
-            .arg("publish")
             .arg(sources.path().join("Installer.csproj"))
             .args([
                 "-c",
@@ -215,20 +271,26 @@ pub(super) fn export(root: &Path, output: &Path, settings: &Settings) -> Result<
                 "true",
                 "-o",
             ])
-            .arg(&destination),
+            .arg(destination),
     )
-    .map_err(|e| format!("Could not publish the custom installer UI. Check NuGet access and the compiler output: {e}"))?;
-    if !destination.join("setup.exe").is_file() {
-        return Err("Custom installer publish did not produce install/setup.exe.".into());
+    .map_err(|e| {
+        format!(
+            "Could not publish {executable}.exe. Check NuGet access and the compiler output: {e}"
+        )
+    })?;
+    let filename = format!("{executable}.exe");
+    if !destination.join(&filename).is_file() {
+        return Err(format!("Custom UI publish did not produce {filename}."));
     }
-    if fs::read_dir(&destination)
+    if fs::read_dir(destination)
         .map_err(|e| e.to_string())?
         .count()
         != 1
     {
-        return Err("Custom installer publish produced files beside install/setup.exe.".into());
+        return Err(format!(
+            "Custom UI publish produced files beside {filename}."
+        ));
     }
-    fs::remove_file(backend).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -282,7 +344,7 @@ mod tests {
             let manifest = serde_json::json!({"kind": kind, "entry": entry});
             fs::write(install.join("installer.json"), manifest.to_string()).unwrap();
             assert!(
-                configuration(root.path())
+                configuration(root.path(), INSTALLER)
                     .unwrap()
                     .unwrap()
                     .0
@@ -347,7 +409,7 @@ mod tests {
     #[test]
     fn optional_manifest_and_both_languages() {
         let root = tempfile::tempdir().unwrap();
-        assert!(configuration(root.path()).unwrap().is_none());
+        assert!(configuration(root.path(), INSTALLER).unwrap().is_none());
         let install = root.path().join("scripts/install");
         fs::create_dir_all(&install).unwrap();
         for (kind, entry) in [("web", "index.html"), ("csharp", "InstallerUi.cs")] {
@@ -357,11 +419,38 @@ mod tests {
                 format!(r#"{{"kind":"{kind}","entry":"{entry}"}}"#),
             )
             .unwrap();
-            assert!(configuration(root.path()).unwrap().is_some());
+            assert!(configuration(root.path(), INSTALLER).unwrap().is_some());
             let output = tempfile::tempdir().unwrap();
             super::super::export_custom_installer(root.path(), output.path(), &Settings::default())
                 .unwrap();
             assert!(!output.path().join("scripts/install").exists());
+        }
+    }
+
+    #[test]
+    fn uninstaller_manifest_is_independent_and_requires_a_compiled_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let uninstall = root.path().join("scripts/uninstall");
+        assert!(configuration(root.path(), UNINSTALLER).unwrap().is_none());
+        fs::create_dir_all(&uninstall).unwrap();
+        fs::write(uninstall.join("index.html"), "source").unwrap();
+        fs::write(uninstall.join("UninstallerUi.cs"), "source").unwrap();
+        for (kind, entry) in [("web", "index.html"), ("csharp", "UninstallerUi.cs")] {
+            fs::write(
+                root.path().join(UNINSTALLER),
+                serde_json::json!({"kind":kind,"entry":entry}).to_string(),
+            )
+            .unwrap();
+            validate_uninstaller(root.path()).unwrap();
+            assert!(!enabled(root.path()).unwrap());
+        }
+        for invalid in [
+            r#"{"entry":"index.html"}"#,
+            r#"{"kind":"web","entry":"../install/index.html"}"#,
+            r#"{"kind":"csharp","entry":"index.html"}"#,
+        ] {
+            fs::write(root.path().join(UNINSTALLER), invalid).unwrap();
+            assert!(validate_uninstaller(root.path()).is_err());
         }
     }
     #[test]
@@ -394,7 +483,7 @@ mod tests {
             "null",
         ] {
             fs::write(install.join("installer.json"), manifest).unwrap();
-            assert!(configuration(root.path()).is_err());
+            assert!(configuration(root.path(), INSTALLER).is_err());
         }
     }
 }
