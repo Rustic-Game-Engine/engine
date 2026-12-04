@@ -130,6 +130,58 @@ mod tests {
     };
     use engine_world::{EntitySnapshot, SceneDocument, ScriptComponent};
 
+    const LOADING_CONTROLLER: &[u8] = br"
+local frames = 0
+return {
+    Start = function()
+        assert(Game.loading.timeLeft() == nil)
+        assert(Game.loading.loadScene('scenes/next.scene') == 'Next')
+        assert(Game.loading.loadScript('scripts/global.lua'))
+        assert(Game.loading.loadAsset('assets/silence.wav'))
+        assert(not pcall(Game.scene.load, 'scenes/main.scene'))
+        assert(not pcall(Game.scene.switchTo, 'Next'))
+        print('loading ready')
+    end,
+    Update = function()
+        frames = frames + 1
+        if frames == 2 then
+            assert(Game.loading.finish(0.2))
+            assert(Game.loading.timeLeft() == 0.2)
+            assert(not Game.loading.finish())
+        end
+    end,
+    OnDestroy = function() print('loading destroyed') end,
+}
+";
+
+    const GLOBAL_STARTUP: &[u8] = br"
+return { Start = function()
+    assert(Game.scene.getActive() == 'Main')
+    assert(Game.scene.isLoaded('Next'))
+    assert(not Game.scene.isLoaded('Loading'))
+    assert(Game.loading.timeLeft() == nil)
+    assert(not Game.loading.finish())
+    print('global started')
+end }
+";
+
+    fn silence_wave() -> Vec<u8> {
+        let mut wave = std::io::Cursor::new(Vec::new());
+        let mut writer = hound::WavWriter::new(
+            &mut wave,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        writer.write_sample(0_i16).unwrap();
+        writer.finalize().unwrap();
+        wave.into_inner()
+    }
+
     #[test]
     fn startup_loading_waits_for_finish_and_preserves_preloaded_resources() {
         let temp = tempfile::tempdir().unwrap();
@@ -164,19 +216,6 @@ mod tests {
             ..Default::default()
         };
         settings.save(temp.path()).unwrap();
-        let mut wave = std::io::Cursor::new(Vec::new());
-        let mut writer = hound::WavWriter::new(
-            &mut wave,
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: 48_000,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-        )
-        .unwrap();
-        writer.write_sample(0_i16).unwrap();
-        writer.finalize().unwrap();
         let loading_path = Path::new("scenes/loading.scene");
         let snapshot = SnapshotBuilder::new(temp.path().join("snapshots"))
             .stage_with_loading_scene(
@@ -188,7 +227,7 @@ mod tests {
                         "scenes/next.scene",
                         SceneDocument::new("Next").to_bytes().unwrap(),
                     ),
-                    SnapshotInput::new("assets/silence.wav", wave.into_inner()),
+                    SnapshotInput::new("assets/silence.wav", silence_wave()),
                     SnapshotInput::new(
                         engine_scripting::GAME_SETTINGS_FILE,
                         std::fs::read(temp.path().join(engine_scripting::GAME_SETTINGS_FILE))
@@ -198,47 +237,8 @@ mod tests {
                         "config/scripts.ron",
                         ron::to_string(&manifest).unwrap().into_bytes(),
                     ),
-                    SnapshotInput::new(
-                        "scripts/loading.lua",
-                        br"
-local frames = 0
-return {
-    Start = function()
-        assert(Game.loading.timeLeft() == nil)
-        assert(Game.loading.loadScene('scenes/next.scene') == 'Next')
-        assert(Game.loading.loadScript('scripts/global.lua'))
-        assert(Game.loading.loadAsset('assets/silence.wav'))
-        assert(not pcall(Game.scene.load, 'scenes/main.scene'))
-        assert(not pcall(Game.scene.switchTo, 'Next'))
-        print('loading ready')
-    end,
-    Update = function()
-        frames = frames + 1
-        if frames == 2 then
-            assert(Game.loading.finish(0.2))
-            assert(Game.loading.timeLeft() == 0.2)
-            assert(not Game.loading.finish())
-        end
-    end,
-    OnDestroy = function() print('loading destroyed') end,
-}
-"
-                        .to_vec(),
-                    ),
-                    SnapshotInput::new(
-                        "scripts/global.lua",
-                        br"
-return { Start = function()
-    assert(Game.scene.getActive() == 'Main')
-    assert(Game.scene.isLoaded('Next'))
-    assert(not Game.scene.isLoaded('Loading'))
-    assert(Game.loading.timeLeft() == nil)
-    assert(not Game.loading.finish())
-    print('global started')
-end }
-"
-                        .to_vec(),
-                    ),
+                    SnapshotInput::new("scripts/loading.lua", LOADING_CONTROLLER.to_vec()),
+                    SnapshotInput::new("scripts/global.lua", GLOBAL_STARTUP.to_vec()),
                 ],
                 Some(loading_path),
             )

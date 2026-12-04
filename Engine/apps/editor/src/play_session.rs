@@ -322,10 +322,13 @@ fn collect_snapshot_scenes(
                 pending.push(path);
             } else if kind.is_file()
                 && !excluded.contains(&path.as_path())
-                && matches!(
-                    path.extension().and_then(|s| s.to_str()),
-                    Some("scene" | "rscene")
-                )
+                && path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|extension| {
+                        extension.eq_ignore_ascii_case("scene")
+                            || extension.eq_ignore_ascii_case("rscene")
+                    })
             {
                 let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
                 if !output.iter().any(|input| input.relative_path == relative) {
