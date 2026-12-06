@@ -303,13 +303,9 @@ fn svg_options() -> usvg::Options<'static> {
     let mut fonts = usvg::fontdb::Database::new();
     #[cfg(not(target_os = "emscripten"))]
     fonts.load_system_fonts();
-    #[cfg(target_os = "emscripten")]
-    {
-        fonts.load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
-        fonts.set_serif_family("Ubuntu");
-        fonts.set_sans_serif_family("Ubuntu");
-        options.font_family = "Ubuntu".into();
-    }
+    fonts.load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
+    fonts.set_sans_serif_family("Ubuntu");
+    options.font_family = "Ubuntu".into();
     options.fontdb = std::sync::Arc::new(fonts);
     options
 }

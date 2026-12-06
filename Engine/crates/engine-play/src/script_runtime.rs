@@ -5803,14 +5803,8 @@ rustic_run(["on_start"=>"on_start"]);"#),
             scripts: vec![ScriptComponent::new(script_id)],
             ..EntitySnapshot::default()
         };
-        let mut scene = SceneDocument {
-            environment: engine_world::SceneEnvironment::default(),
-            id: engine_core::SceneId::new(),
-            name: "Linked web script".into(),
-            startup_scripts: Vec::new(),
-            entities: vec![actor.clone()],
-            instances: Vec::new(),
-        };
+        let mut scene = SceneDocument::new("Linked web script");
+        scene.entities.push(actor.clone());
         save_manifest_atomic(
             &temp.path().join("config/scripts.ron"),
             &ScriptManifest {

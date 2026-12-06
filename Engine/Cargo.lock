@@ -4054,6 +4054,7 @@ dependencies = [
  "engine-play",
  "engine-scripting",
  "engine-world",
+ "epaint_default_fonts",
  "glam 0.33.6",
  "image",
  "kuchikiki",
