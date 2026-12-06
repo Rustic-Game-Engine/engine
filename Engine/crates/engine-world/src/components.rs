@@ -127,6 +127,45 @@ impl Default for PartAttributes {
     }
 }
 
+/// Appearance of a Highlight entity applied to its immediate mesh or primitive parent.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Highlight {
+    pub outline_enabled: bool,
+    pub outline_color: [f32; 3],
+    pub outline_transparency: f32,
+    pub outline_thickness: f32,
+    pub fill_enabled: bool,
+    pub fill_color: [f32; 3],
+    pub fill_transparency: f32,
+}
+
+impl Default for Highlight {
+    fn default() -> Self {
+        Self {
+            outline_enabled: true,
+            outline_color: [1.0, 1.0, 1.0],
+            outline_transparency: 0.0,
+            outline_thickness: 3.0,
+            fill_enabled: true,
+            fill_color: [1.0, 0.75, 0.15],
+            fill_transparency: 0.5,
+        }
+    }
+}
+
+impl Highlight {
+    pub const MAX_OUTLINE_THICKNESS: f32 = 32.0;
+
+    pub fn is_valid(self) -> bool {
+        self.outline_color
+            .into_iter()
+            .chain(self.fill_color)
+            .chain([self.outline_transparency, self.fill_transparency])
+            .all(|value| (0.0..=1.0).contains(&value))
+            && (0.0..=Self::MAX_OUTLINE_THICKNESS).contains(&self.outline_thickness)
+    }
+}
+
 /// Static mesh asset attached to an entity.
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mesh {

@@ -101,7 +101,7 @@ impl EditorApp {
                 let objects = self.document.entity_snapshots().map_err(|e| e.to_string())?.iter().map(|s| json!({
                     "entity_id":s.id,"name":s.name,"folder":s.folder,"parent":s.parent,"translation":s.local_transform.translation.to_array(),
                     "rotation":s.local_transform.rotation.to_array(),"scale":s.local_transform.scale.to_array(),
-                    "part_attributes":s.part_attributes,"camera":s.camera,"light":s.light,"effect":s.effect,"effect_group":s.effect_group,"scripts":s.scripts,
+                    "part_attributes":s.part_attributes,"camera":s.camera,"light":s.light,"highlight":s.highlight,"effect":s.effect,"effect_group":s.effect_group,"scripts":s.scripts,
                     "mesh_asset":s.mesh.map(|m| m.asset),"material_asset":s.material.map(|m| m.asset),"primitive":s.primitive,
                     "textures":s.textures,"resolved_textures":self.document.world().resolved_textures(s.id)
                 })).collect::<Vec<_>>();
@@ -258,6 +258,24 @@ impl EditorApp {
                             before: before.light,
                             after: decode(value)?,
                         }),
+                        "highlight" => {
+                            let before = before.highlight.ok_or("object is not a Highlight")?;
+                            let mut merged =
+                                serde_json::to_value(before).map_err(|e| e.to_string())?;
+                            for (key, value) in
+                                value.as_object().ok_or("highlight must be an object")?
+                            {
+                                let target = merged
+                                    .get_mut(key)
+                                    .ok_or_else(|| format!("unknown Highlight property: {key}"))?;
+                                *target = value.clone();
+                            }
+                            edits.push(engine_world::SceneEdit::Highlight {
+                                entity: id,
+                                before: Some(before),
+                                after: Some(decode(&merged)?),
+                            });
+                        }
                         "effect" => {
                             let after: Option<engine_world::EffectComponent> = decode(value)?;
                             if let Some(effect) = &after {
@@ -352,10 +370,30 @@ impl EditorApp {
                     "folder" => object.folder = true,
                     "camera" => object.camera = Some(engine_world::Camera::default()),
                     "light" => object.light = Some(engine_world::Light::default()),
+                    "highlight" => {
+                        let owner = self
+                            .document
+                            .world()
+                            .snapshot(
+                                object
+                                    .parent
+                                    .ok_or("Highlight requires a mesh or primitive parent")?,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        if owner.mesh.is_none() && owner.primitive.is_none() {
+                            return Err("Highlight requires a mesh or primitive parent".into());
+                        }
+                        object.highlight = Some(engine_world::Highlight::default());
+                    }
                     "blockout" => {
                         object.primitive = Some(engine_world::Primitive::Cube { size: 1.0 });
                     }
-                    _ => return Err("kind must be empty, folder, camera, light or blockout".into()),
+                    _ => {
+                        return Err(
+                            "kind must be empty, folder, camera, light, highlight or blockout"
+                                .into(),
+                        );
+                    }
                 }
                 if let Some(value) = args.get("effect") {
                     object.effect = decode(value)?;
@@ -743,6 +781,7 @@ impl EditorApp {
                 model: Mat4::IDENTITY.to_cols_array(),
                 color: [0.65, 0.65, 0.65, 1.0],
                 selected: false,
+                highlight: None,
             })
             .collect();
         let scene = ViewportScene {
@@ -913,7 +952,7 @@ mod authoring_flow_tests {
     use super::*;
     use engine_project::Project;
     #[test]
-    fn agent_ui_script_attachments_require_a_scene() {
+    fn agent_ui_script_attachments_support_html_and_js_on_objects() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("game");
         let project = Project::create(&root, "UI", engine_project::ProjectTemplate::Blank).unwrap();
@@ -929,26 +968,35 @@ mod authoring_flow_tests {
         let entity_id = &object["entity_id"];
 
         std::fs::create_dir_all(root.join("ui")).unwrap();
-        for path in ["ui/hud.html", "ui/hud.php", "ui/hud.js"] {
+        for (path, object_allowed) in [
+            ("ui/hud.html", true),
+            ("ui/hud.php", false),
+            ("ui/hud.js", true),
+        ] {
             std::fs::write(root.join(path), "").unwrap();
-            for scope in ["global", "object"] {
-                let error = app
-                    .agent_script(&json!({"path":path,"scope":scope,"entity_id":entity_id}))
-                    .unwrap_err();
-                assert!(error.contains("UI scripts must be attached to a scene"));
-            }
+            assert!(
+                app.agent_script(&json!({"path":path,"scope":"global"}))
+                    .is_err()
+            );
             let attachment = app
                 .agent_script(&json!({"path":path,"scope":"scene"}))
                 .unwrap();
-            let script = ScriptComponent::new(decode(&attachment["script_id"]).unwrap());
-            let error = app
-                .agent_tool(
+            assert_eq!(
+                app.agent_script(&json!({"path":path,"scope":"object","entity_id":entity_id}))
+                    .is_ok(),
+                object_allowed,
+            );
+            let mut script = ScriptComponent::new(decode(&attachment["script_id"]).unwrap());
+            script.enabled = false;
+            assert_eq!(
+                app.agent_tool(
                     "object_update",
                     &json!({"entity_id":entity_id,"properties":{"scripts":[script]}}),
                     &context,
                 )
-                .unwrap_err();
-            assert!(error.contains("UI scripts must be attached to a scene"));
+                .is_ok(),
+                object_allowed,
+            );
         }
         assert_eq!(app.document.scene_startup_scripts().len(), 3);
         assert!(app.game_settings.global_scripts.is_empty());

@@ -136,7 +136,21 @@ impl ScriptLanguage {
     }
 
     pub fn supports_scope(self, scope: ScriptScope, path: &std::path::Path) -> bool {
-        matches!(scope, ScriptScope::Scene) || !(self.is_ui() || path.starts_with("ui"))
+        if matches!(scope, ScriptScope::Scene) || !(self.is_ui() || path.starts_with("ui")) {
+            return true;
+        }
+        matches!(scope, ScriptScope::Component)
+            && (self == Self::JavaScript
+                || (self == Self::Web
+                    && (path.as_os_str().is_empty()
+                        || path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| {
+                                ["html", "htm", "js", "mjs"]
+                                    .iter()
+                                    .any(|supported| ext.eq_ignore_ascii_case(supported))
+                            }))))
     }
 
     pub const fn display_name(self) -> &'static str {

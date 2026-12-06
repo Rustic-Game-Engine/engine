@@ -437,6 +437,21 @@ impl UiDesigner {
             ui.label(error);
         }
         let parsed = parse(&document.source);
+        if let Ok(body) = parsed.select_first("body") {
+            let mut scene_space =
+                body.attributes.borrow().get("data-rustic-ui-space") == Some("scene");
+            if ui.add_enabled(editable, egui::Checkbox::new(&mut scene_space, "Scene Space"))
+                .on_hover_text("Display this page as a camera-facing billboard in Play. Object attachments follow their owner.")
+                .changed()
+            {
+                if scene_space {
+                    body.attributes.borrow_mut().insert("data-rustic-ui-space", "scene".into());
+                } else {
+                    body.attributes.borrow_mut().remove("data-rustic-ui-space");
+                }
+                document.change(parsed.to_string());
+            }
+        }
         let nodes = elements(&parsed);
         let preview = preview_tree(document);
         let preview_nodes = elements(&preview);

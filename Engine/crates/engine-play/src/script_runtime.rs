@@ -5794,7 +5794,7 @@ rustic_run(["on_start"=>"on_start"]);"#),
     }
 
     #[test]
-    fn linked_web_script_requires_an_enabled_scene_attachment() {
+    fn linked_web_script_supports_enabled_object_and_scene_attachments() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(temp.path().join("config")).unwrap();
         std::fs::create_dir_all(temp.path().join("ui")).unwrap();
@@ -5845,11 +5845,21 @@ rustic_run(["on_start"=>"on_start"]);"#),
         let runtime = RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
         assert!(runtime.web_ui_paths().is_empty());
         let logs = runtime.drain_logs();
-        assert_eq!(logs.len(), 2);
         assert!(
-            logs.iter().all(|(severity, message)| severity == "warn"
-                && message.contains("attach it to a scene"))
+            logs.iter()
+                .any(|(_, message)| message.contains("attach it to a scene"))
         );
+        assert!(
+            logs.iter()
+                .any(|(_, message)| message.contains("missing.js"))
+        );
+        assert!(logs.contains(&("info".into(), "inline ran".into())));
+        runtime
+            .render_world(|world| {
+                let translation = world.world_transform(actor.id).unwrap().0.w_axis.truncate();
+                assert_eq!(translation, glam::Vec3::new(9.0, 0.0, 0.0));
+            })
+            .unwrap();
 
         GameSettings::default().save(temp.path()).unwrap();
         scene.entities[0].scripts.clear();

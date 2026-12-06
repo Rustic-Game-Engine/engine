@@ -19,9 +19,9 @@ mod undo;
 mod world;
 
 pub use components::{
-    Camera, CameraProjection, Children, Folder, Light, LightKind, LocalTransform, Material, Mesh,
-    Name, Parent, PartAttributes, ScriptComponent, ScriptComponents, ScriptReference, StableEntity,
-    WorldTransform,
+    Camera, CameraProjection, Children, Folder, Highlight, Light, LightKind, LocalTransform,
+    Material, Mesh, Name, Parent, PartAttributes, ScriptComponent, ScriptComponents,
+    ScriptReference, StableEntity, WorldTransform,
 };
 pub use ids::{AssetId, EntityId, RuntimeEntityRef, SceneId, SceneInstanceId, WorldId};
 pub use primitive::{Primitive, PrimitiveError, PrimitiveMesh};

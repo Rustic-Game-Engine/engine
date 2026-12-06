@@ -2734,7 +2734,7 @@ impl crate::EditorViewer<'_> {
     pub(super) fn effect_handle_gizmo(
         &mut self,
         ui: &mut egui::Ui,
-        rect: egui::Rect,
+        response: &egui::Response,
         snapshot: &engine_world::EntitySnapshot,
         world: glam::Mat4,
     ) -> bool {
@@ -2825,7 +2825,7 @@ impl crate::EditorViewer<'_> {
         settings.operation = engine_editor::GizmoOperation::Translate;
         if let Some(after) = self.gizmo_widget.interact(
             ui,
-            rect,
+            response,
             *self.camera,
             crate::transform_widget::Target {
                 entity: snapshot.id,

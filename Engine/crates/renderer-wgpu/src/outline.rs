@@ -275,7 +275,7 @@ impl ThroughWallOutlines {
         scene: &ViewportScene,
         frame: &EffectFrame,
         meshes: &HashMap<u64, CachedViewportMesh>,
-        instances: &HashMap<u64, CachedViewportInstance>,
+        instances: &HashMap<(u64, u32), CachedViewportInstance>,
         output: &wgpu::TextureView,
     ) {
         let Some((_, _, mask)) = &self.mask else {
@@ -318,7 +318,7 @@ impl ThroughWallOutlines {
                     }
                     if let (Some(gpu), Some(instance)) = (
                         meshes.get(&mesh.mesh_key),
-                        instances.get(&mesh.instance_key),
+                        instances.get(&(mesh.instance_key, 0)),
                     ) {
                         pass.set_bind_group(0, &instance.bind_group, &[]);
                         pass.set_vertex_buffer(0, gpu.vertices.slice(..));

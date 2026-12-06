@@ -43,6 +43,28 @@ and `OnDestroy`; snake-case spellings remain compatible. Collision callbacks are
 currently bound by the embedded Web/JavaScript adapter. Only methods actually present
 on `globalThis.behavior` run.
 
+
+## Scene-space UI
+
+Use a billboard for a world label that stays upright and faces the active game camera. Open an HTML file under `ui/` in **Explorer → Edit UI Visually**, enable **Scene Space**, then click **Save UI**. In source, the switch is the `data-rustic-ui-space="scene"` attribute on `<body>`. Set `data-rustic-ui-position` to three space-separated coordinates to place the panel in the world. The default position is the scene origin.
+
+Save this example as `ui/waypoint.html`. Right-click it in **Explorer** and choose **Set As → Scene Startup Script**. Save the scene and start Play with an active camera pointed toward `(0, 2, 0)` to see the label at that location.
+
+```html
+<!doctype html>
+<html>
+  <body data-rustic-ui-space="scene" data-rustic-ui-position="0 2 0">
+    <p>Waypoint</p>
+  </body>
+</html>
+```
+
+To make the label follow an object, select the object in the Scene viewport or Hierarchy. Right-click the HTML file in **Explorer**, then choose **Set As → Object Component Script**. This creates one billboard for each enabled attachment, even with **Scene Space** unchecked. In this mode the three coordinates are a world-axis offset from the owner's position. The default offset is `0 1.5 0`. If the same page is also linked as a scene startup script, remove that link when you want only the object billboard. Save the scene and restart Play after changing the page or attachment.
+
+Billboards have a 240 × 120 reference canvas scaled to the game viewport. They render over scene geometry and behind the screen HUD. They hide when their anchor is behind the camera or outside its near and far planes. Web behavior JavaScript in inline or linked `<script>` tags can move the owner or camera using the gameplay API. A standalone `.js` or `.mjs` object script runs behavior. Use an attached HTML page for visible content. The game UI renderer displays basic HTML text, button shapes and stylesheet colors. It provides no browser DOM or pointer interaction for controls.
+
+If a billboard is missing, check the active camera, the HTML body's content, the position or offset, and the attachment's **Enabled** setting. Check the Console for a page-load error if the position does not contain three finite numbers.
+
 ## Available inline JavaScript API
 
 Inline code receives `rustic`, `Game`, and `instance` exactly as described in
@@ -81,8 +103,7 @@ Inline code has no DOM, filesystem, network, Node APIs, processes, environment
 variables, package loading, or editor/backend access. Source must be UTF-8 and no
 larger than 1 MiB. Syntax/structure is validated before Play or reload. A validation
 failure leaves the previous good instance running; a callback failure disables only
-the failing behavior. Use Web assets for lifecycle-driven UI logic or future-facing
-content organization, not for browser rendering in the current release.
+the failing behavior. Use Web assets for lifecycle-driven JavaScript and basic screen or scene-space UI.
 
 ## Target another scene object
 
@@ -185,8 +206,7 @@ then inline styles. Text color and font size inherit from parents unless overrid
 full CSS specificity, `!important`, other CSS inheritance, flex/grid,
 percentage sizing, media queries, image rendering, DOM events and script execution
 are not supported by the preview. Image source and alt text can still be authored.
-Use positioned containers for nested layouts. This feature does not add browser UI
-rendering during Play.
+Use positioned containers for nested layouts. Use Play to check the game's simplified rendering and billboard placement.
 
 If the action is absent, check the extension and that the file is inside `ui/`.
 If CSS has no document choices, add a relative `<link rel="stylesheet" href="...">`

@@ -1,6 +1,6 @@
 use crate::components::{
-    Camera, Children, Folder, Light, LocalTransform, Material, Mesh, Name, Parent, PartAttributes,
-    ScriptComponents, StableEntity, WorldTransform,
+    Camera, Children, Folder, Highlight, Light, LocalTransform, Material, Mesh, Name, Parent,
+    PartAttributes, ScriptComponents, StableEntity, WorldTransform,
 };
 use crate::primitive::Primitive;
 use crate::scene::{EntitySnapshot, SceneDocument, SceneInstance};
@@ -44,6 +44,8 @@ pub enum WorldError {
     InvalidScript { entity: EntityId, message: String },
     #[error("entity {0} has invalid camera or light attributes")]
     InvalidViewComponent(EntityId),
+    #[error("entity {0} has invalid highlight attributes")]
+    InvalidHighlight(EntityId),
     #[error("system `{system}` failed: {message}")]
     System { system: String, message: String },
 }
@@ -81,6 +83,10 @@ pub enum WorldCommand {
     SetCamera {
         entity: EntityId,
         value: Option<Camera>,
+    },
+    SetHighlight {
+        entity: EntityId,
+        value: Option<Highlight>,
     },
     SetLight {
         entity: EntityId,
@@ -508,6 +514,11 @@ impl SceneWorld {
                 WorldCommand::SetParent { child, parent } => {
                     parents.insert(*child, *parent);
                 }
+                WorldCommand::SetHighlight { entity, value } => {
+                    if value.is_some_and(|highlight| !highlight.is_valid()) {
+                        return Err(WorldError::InvalidHighlight(*entity));
+                    }
+                }
                 WorldCommand::SetPartAttributes { entity, value } => {
                     if !value.friction.is_finite() || !(0.0..=10.0).contains(&value.friction) {
                         return Err(WorldError::InvalidFriction(*entity));
@@ -563,6 +574,7 @@ impl SceneWorld {
                 | WorldCommand::SetMaterial { entity, .. }
                 | WorldCommand::SetCamera { entity, .. }
                 | WorldCommand::SetLight { entity, .. }
+                | WorldCommand::SetHighlight { entity, .. }
                 | WorldCommand::SetPrimitive { entity, .. }
                 | WorldCommand::SetEffect { entity, .. }
                 | WorldCommand::SetEffectGroup { entity, .. }
@@ -691,6 +703,9 @@ impl SceneWorld {
                     self.insert_or_remove(*entity, *value);
                 }
                 WorldCommand::SetLight { entity, value } => self.insert_or_remove(*entity, *value),
+                WorldCommand::SetHighlight { entity, value } => {
+                    self.insert_or_remove(*entity, *value);
+                }
                 WorldCommand::SetPrimitive { entity, value } => {
                     self.insert_or_remove(*entity, value.clone());
                 }
@@ -832,6 +847,27 @@ impl SceneWorld {
         Ok(self.ecs.get::<Name>(entity).map(|name| name.0.as_str()))
     }
 
+    /// Returns the authored behavior attachments on this entity.
+    ///
+    /// # Errors
+    /// Returns an error if the entity is absent.
+    pub fn script_components(&self, id: EntityId) -> Result<&[crate::ScriptComponent], WorldError> {
+        let entity = self.ecs_entity(id)?;
+        Ok(self
+            .ecs
+            .get::<ScriptComponents>(entity)
+            .map_or(&[], |scripts| scripts.0.as_slice()))
+    }
+
+    /// Finds the first Highlight child in stable entity order.
+    pub fn resolved_highlight(&self, id: EntityId) -> Option<Highlight> {
+        self.children(id).ok()?.iter().find_map(|child| {
+            self.ecs
+                .get::<Highlight>(self.ecs_entity(*child).ok()?)
+                .copied()
+        })
+    }
+
     /// Captures an entity's authored components.
     ///
     /// # Errors
@@ -854,6 +890,7 @@ impl SceneWorld {
             textures: self.ecs.get::<crate::SurfaceTextures>(entity).cloned(),
             camera: self.ecs.get::<Camera>(entity).copied(),
             light: self.ecs.get::<Light>(entity).copied(),
+            highlight: self.ecs.get::<Highlight>(entity).copied(),
             primitive: self.ecs.get::<Primitive>(entity).cloned(),
             effect: self.ecs.get::<crate::EffectComponent>(entity).cloned(),
             effect_group: self.ecs.get::<crate::effects::EffectGroup>(entity).cloned(),
@@ -1921,6 +1958,9 @@ impl SceneWorld {
         }
         if let Some(camera) = snapshot.camera {
             entity.insert(camera);
+        }
+        if let Some(highlight) = snapshot.highlight {
+            entity.insert(highlight);
         }
         if let Some(light) = snapshot.light {
             entity.insert(light);

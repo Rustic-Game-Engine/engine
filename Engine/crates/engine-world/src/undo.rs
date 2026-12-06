@@ -31,6 +31,11 @@ pub enum SceneEdit {
         before: Option<crate::Camera>,
         after: Option<crate::Camera>,
     },
+    Highlight {
+        entity: EntityId,
+        before: Option<crate::Highlight>,
+        after: Option<crate::Highlight>,
+    },
     Light {
         entity: EntityId,
         before: Option<crate::Light>,
@@ -105,6 +110,7 @@ impl SceneEdit {
             Self::Environment { .. } => "Scene environment",
             Self::Camera { .. } => "Camera",
             Self::Light { .. } => "Light",
+            Self::Highlight { .. } => "Highlight",
             Self::Textures { .. } => "Surface textures",
             Self::Name { .. } => "Name",
             Self::Transform { .. } => "Transform",
@@ -136,6 +142,10 @@ impl SceneEdit {
                 output.push(WorldCommand::SetEnvironment(after.clone()));
             }
             Self::Camera { entity, after, .. } => output.push(WorldCommand::SetCamera {
+                entity: *entity,
+                value: *after,
+            }),
+            Self::Highlight { entity, after, .. } => output.push(WorldCommand::SetHighlight {
                 entity: *entity,
                 value: *after,
             }),
@@ -203,6 +213,10 @@ impl SceneEdit {
                 output.push(WorldCommand::SetEnvironment(before.clone()));
             }
             Self::Camera { entity, before, .. } => output.push(WorldCommand::SetCamera {
+                entity: *entity,
+                value: *before,
+            }),
+            Self::Highlight { entity, before, .. } => output.push(WorldCommand::SetHighlight {
                 entity: *entity,
                 value: *before,
             }),

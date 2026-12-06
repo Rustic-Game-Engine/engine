@@ -288,15 +288,24 @@ fn render_runtime(
             &renderer.take_gpu_particle_acknowledgements(),
         );
         let mut pixels = frame.rgba8;
-        if !web_ui_paths.is_empty() {
-            // Reuse linked UI between frames even when several scenes render in turn.
-            if game_uis.len() >= 16 && !game_uis.contains_key(web_ui_paths) {
-                game_uis.clear();
-            }
-            let game_ui = game_uis.entry(web_ui_paths.to_vec()).or_default();
-            game_ui.update(&snapshot_root, web_ui_paths)?;
-            game_ui.composite_rgba(width, height, &mut pixels)?;
+        // Reuse linked UI between frames even when several scenes render in turn.
+        if game_uis.len() >= 16 && !game_uis.contains_key(web_ui_paths) {
+            game_uis.clear();
         }
+        let game_ui = match game_uis.entry(web_ui_paths.to_vec()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(game_ui::GameUi::load(&snapshot_root)?)
+            }
+        };
+        game_ui.update(&snapshot_root, web_ui_paths)?;
+        let ui_frame = game_ui.frame(
+            &snapshot_root,
+            world,
+            scene.view_projection,
+            [width, height],
+        )?;
+        ui_frame.composite_rgba(&mut pixels)?;
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }

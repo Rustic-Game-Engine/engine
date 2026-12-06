@@ -15,6 +15,7 @@ engine-scripting = { path = "../../crates/engine-scripting", version = "0.1.0" }
 renderer-wgpu = { path = "../../crates/renderer-wgpu", version = "0.1.0" }
 glam.workspace = true
 resvg.workspace = true
+kuchikiki = "0.8.9-speedreader"
 winit.workspace = true
 tempfile.workspace = true
 image.workspace = true

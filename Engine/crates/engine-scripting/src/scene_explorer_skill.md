@@ -75,13 +75,23 @@ Pass that object to `object_create`. Use the returned `entity_id` as `parent` fo
 {"name":"Buildings","kind":"folder","parent":"<World UUID>"}
 ```
 
-`object_create` supports `folder`, `empty`, `camera`, `light` and deliberate `blockout` objects. Omit `parent` or pass null to create at the scene root. Visible finished objects should be modeled and placed with `model_create`; then use `object_update` to parent them under the appropriate folder:
+`object_create` supports `folder`, `empty`, `camera`, `light`, `highlight` and deliberate `blockout` objects. Omit `parent` or pass null to create at the scene root. Visible finished objects should be modeled and placed with `model_create`; then use `object_update` to parent them under the appropriate folder:
 
 ```json
 {"entity_id":"<model UUID>","properties":{"parent":"<Buildings UUID>"}}
 ```
 
 Use `object_update` with `name` to rename a folder or object. Use `parent:null` to move it back to scene root. Cycle, missing-parent and invalid-property edits fail without changing the hierarchy. Existing objects can be renamed or regrouped without recreating them. Folder grouping alone does not change script lifetime or make its children global.
+
+## Add a Highlight
+
+Call `object_create` with `kind:"highlight"`, a name, and the UUID of a mesh or primitive as `parent`. The child highlights that parent's rendered surface. Read the defaults with `editor_status`. Update just the properties you want to change through `object_update`, for example:
+
+```json
+{"entity_id":"<Highlight UUID>","properties":{"highlight":{"outline_enabled":true,"outline_color":[1,0,0],"outline_transparency":0.2,"outline_thickness":4,"fill_enabled":true,"fill_color":[1,0.5,0],"fill_transparency":0.7}}}
+```
+
+Use RGB channels and transparency from 0 to 1. Thickness is an approximate 0 to 32 viewport pixels. Use one Highlight per mesh or primitive. Save and verify in Play.
 
 ## Duplicate a scene object or folder
 

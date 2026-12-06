@@ -2004,9 +2004,9 @@ impl EditorViewer<'_> {
             }
             self.play_viewport_input(ui, &response);
         } else if !is_2d {
-            let was_dragging = self.gizmo_drag.is_some();
-            self.gizmo_overlay(ui, response.rect);
-            if !was_dragging && self.gizmo_drag.is_none() && !self.gizmo_widget.is_focused() {
+            let had_gizmo_press = self.gizmo_widget.owns_primary_press();
+            self.gizmo_overlay(ui, &response);
+            if !had_gizmo_press && !self.gizmo_widget.owns_primary_press() {
                 self.viewport_input(ui, &response);
             }
         }
@@ -2360,6 +2360,9 @@ impl EditorViewer<'_> {
             if picked.is_some() || !preserve {
                 self.document.select(picked);
                 *self.environment_selection = None;
+                if picked.is_some() {
+                    self.ui_designer.properties_active = false;
+                }
                 self.request_preview = true;
             }
         }
@@ -2378,7 +2381,7 @@ impl EditorViewer<'_> {
         self.request_preview = true;
     }
 
-    fn gizmo_overlay(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+    fn gizmo_overlay(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
         if self.document.is_read_only() {
             self.gizmo_widget.reset();
             return;
@@ -2393,7 +2396,7 @@ impl EditorViewer<'_> {
         let Ok(world) = self.document.world().world_transform(entity) else {
             return;
         };
-        if self.effect_handle_gizmo(ui, rect, &snapshot, world.0) {
+        if self.effect_handle_gizmo(ui, response, &snapshot, world.0) {
             return;
         }
         let parent = snapshot
@@ -2402,7 +2405,7 @@ impl EditorViewer<'_> {
             .map_or(Mat4::IDENTITY, |world| world.0);
         if let Some(after) = self.gizmo_widget.interact(
             ui,
-            rect,
+            response,
             *self.camera,
             transform_widget::Target {
                 entity,
@@ -2536,31 +2539,46 @@ impl EditorViewer<'_> {
                         }
                         ui.close();
                     }
-                    if ui
-                        .add_enabled(
-                            !self.document.is_read_only()
-                                && !self.playing
-                                && self.document.selected().is_some_and(|id| {
-                                    self.document
-                                        .world()
-                                        .snapshot(id)
-                                        .is_ok_and(|s| s.mesh.is_some() || s.primitive.is_some())
-                                }),
-                            Icon::SwatchBook.button("Texture (child of selected object)"),
-                        )
-                        .clicked()
-                    {
-                        if let Some(parent) = self.document.selected() {
-                            match self.document.add_texture_child(parent) {
+                    let renderable = self.document.selected().filter(|id| {
+                        self.document
+                            .world()
+                            .snapshot(*id)
+                            .is_ok_and(|s| s.mesh.is_some() || s.primitive.is_some())
+                    });
+                    for (label, icon, is_highlight) in [
+                        (
+                            "Texture (child of selected object)",
+                            Icon::SwatchBook,
+                            false,
+                        ),
+                        ("Highlight", Icon::Sparkles, true),
+                    ] {
+                        if ui
+                            .add_enabled(
+                                !self.document.is_read_only()
+                                    && !self.playing
+                                    && renderable.is_some(),
+                                icon.button(label),
+                            )
+                            .on_hover_text("Add under the selected 3D object")
+                            .clicked()
+                            && let Some(parent) = renderable
+                        {
+                            let result = if is_highlight {
+                                self.document.add_highlight_child(parent)
+                            } else {
+                                self.document.add_texture_child(parent)
+                            };
+                            match result {
                                 Ok(_) => self.request_preview = true,
                                 Err(error) => self.console.push(simple_console(
                                     Severity::Error,
-                                    "textures",
+                                    "editor",
                                     error.to_string(),
                                 )),
                             }
+                            ui.close();
                         }
-                        ui.close();
                     }
                     ui.separator();
                     for (label, icon, is_camera) in [
@@ -3143,8 +3161,10 @@ impl EditorViewer<'_> {
                 ui.add_space(48.0);
                 ui.label(egui::RichText::new("Nothing selected").heading());
                 ui.label(
-                    egui::RichText::new("Choose an object or Environment in the Scene Explorer.")
-                        .color(ui.visuals().weak_text_color()),
+                    egui::RichText::new(
+                        "Select an object in the viewport or Scene Explorer to edit its properties.",
+                    )
+                    .color(ui.visuals().weak_text_color()),
                 );
             });
             return;
@@ -3247,6 +3267,22 @@ impl EditorViewer<'_> {
             ui_theme::section(ui, "Light", "Scene illumination");
             if edit_light(ui, &mut light) && !self.document.is_read_only() {
                 match self.document.set_light(entity, light) {
+                    Ok(()) => self.request_preview = true,
+                    Err(error) => self.console.push(simple_console(
+                        Severity::Error,
+                        "inspector",
+                        error.to_string(),
+                    )),
+                }
+            }
+        }
+        if let Some(mut highlight) = snapshot.highlight {
+            ui.separator();
+            let changed =
+                ui_theme::component_card(ui, "Highlight", |ui| edit_highlight(ui, &mut highlight))
+                    .inner;
+            if changed && !self.document.is_read_only() {
+                match self.document.set_highlight(entity, highlight) {
                     Ok(()) => self.request_preview = true,
                     Err(error) => self.console.push(simple_console(
                         Severity::Error,
@@ -4055,6 +4091,7 @@ fn viewport_scene(
             model: extracted.transform,
             color: attributes.color,
             selected: document.selected() == Some(entity),
+            highlight: document.world().resolved_highlight(entity),
         });
     }
     for extracted in render_world.meshes {
@@ -4108,6 +4145,7 @@ fn viewport_scene(
                 model: extracted.transform,
                 color,
                 selected: document.selected() == Some(extracted.entity),
+                highlight: document.world().resolved_highlight(extracted.entity),
             });
         }
     }
@@ -6111,7 +6149,7 @@ fn check_script_scope(
     if language.supports_scope(scope, path) {
         Ok(())
     } else {
-        Err("UI scripts must be attached to a scene as scene startup scripts".into())
+        Err("Attach UI files as scene startup scripts. HTML and JavaScript also support object component attachments.".into())
     }
 }
 
@@ -6396,6 +6434,57 @@ fn edit_camera(ui: &mut egui::Ui, camera: &mut engine_world::Camera) -> bool {
             .prefix("Far clip "),
     );
     before != *camera
+}
+
+fn edit_highlight(ui: &mut egui::Ui, highlight: &mut engine_world::Highlight) -> bool {
+    let mut changed = ui
+        .checkbox(&mut highlight.outline_enabled, "Outline")
+        .changed();
+    changed |= ui
+        .add_enabled_ui(highlight.outline_enabled, |ui| {
+            let mut changed = ui
+                .horizontal(|ui| {
+                    ui.label("Outline color");
+                    ui.color_edit_button_rgb(&mut highlight.outline_color)
+                        .changed()
+                })
+                .inner;
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut highlight.outline_transparency, 0.0..=1.0)
+                        .text("Outline transparency"),
+                )
+                .changed();
+            changed
+                | ui.add(
+                    egui::Slider::new(
+                        &mut highlight.outline_thickness,
+                        0.0..=engine_world::Highlight::MAX_OUTLINE_THICKNESS,
+                    )
+                    .text("Thickness")
+                    .suffix(" px"),
+                )
+                .changed()
+        })
+        .inner;
+    changed |= ui.checkbox(&mut highlight.fill_enabled, "Fill").changed();
+    changed
+        | ui.add_enabled_ui(highlight.fill_enabled, |ui| {
+            let changed = ui
+                .horizontal(|ui| {
+                    ui.label("Fill color");
+                    ui.color_edit_button_rgb(&mut highlight.fill_color)
+                        .changed()
+                })
+                .inner;
+            changed
+                | ui.add(
+                    egui::Slider::new(&mut highlight.fill_transparency, 0.0..=1.0)
+                        .text("Fill transparency"),
+                )
+                .changed()
+        })
+        .inner
 }
 
 fn edit_light(ui: &mut egui::Ui, light: &mut engine_world::Light) -> bool {

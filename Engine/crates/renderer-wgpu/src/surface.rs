@@ -362,6 +362,7 @@ mod tests {
                 model: identity_matrix(),
                 color: [1.0; 4],
                 selected: false,
+                highlight: None,
             }],
             lights: vec![],
             guides: vec![],
