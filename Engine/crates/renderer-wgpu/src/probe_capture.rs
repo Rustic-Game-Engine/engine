@@ -459,7 +459,7 @@ impl SceneViewportRenderer {
             QualityLevel::High => 32,
         });
         for mesh in &scene.meshes {
-            self.ensure_instance(mesh.instance_key);
+            self.ensure_instance((mesh.instance_key, 0));
         }
         let directions = [
             (Vec3::X, -Vec3::Y),
@@ -532,7 +532,7 @@ impl SceneViewportRenderer {
             self.write_lighting(&scene);
             for mesh in &scene.meshes {
                 self.write_instance(
-                    mesh.instance_key,
+                    (mesh.instance_key, 0),
                     mesh.model,
                     mesh.color,
                     false,
@@ -592,7 +592,7 @@ impl SceneViewportRenderer {
                 for mesh in &scene.meshes {
                     let (Some(geometry), Some(instance)) = (
                         self.meshes.get(&mesh.mesh_key),
-                        self.instances.get(&mesh.instance_key),
+                        self.instances.get(&(mesh.instance_key, 0)),
                     ) else {
                         continue;
                     };
@@ -687,6 +687,7 @@ mod tests {
                     .to_cols_array(),
                     color: [0., 0., 0., 1.],
                     selected: false,
+                    highlight: None,
                 }
             })
             .collect();

@@ -25,6 +25,7 @@ const PARENT_SCHEMA: &str = "rustic.parent";
 const MESH_SCHEMA: &str = "rustic.mesh";
 const MATERIAL_SCHEMA: &str = "rustic.material";
 const CAMERA_SCHEMA: &str = "rustic.camera";
+const HIGHLIGHT_SCHEMA: &str = "rustic.highlight";
 const LIGHT_SCHEMA: &str = "rustic.light";
 const PRIMITIVE_SCHEMA: &str = "rustic.primitive";
 const EFFECT_SCHEMA: &str = "rustic.effect";
@@ -53,6 +54,7 @@ pub struct EntitySnapshot {
     pub textures: Option<crate::SurfaceTextures>,
     pub camera: Option<Camera>,
     pub light: Option<Light>,
+    pub highlight: Option<crate::Highlight>,
     pub primitive: Option<Primitive>,
     pub effect: Option<crate::EffectComponent>,
     pub effect_group: Option<crate::effects::EffectGroup>,
@@ -74,6 +76,7 @@ impl Default for EntitySnapshot {
             textures: None,
             camera: None,
             light: None,
+            highlight: None,
             primitive: None,
             effect: None,
             effect_group: None,
@@ -113,6 +116,12 @@ impl EntitySnapshot {
         }
         if let Some(group) = &self.effect_group {
             group.validate().map_err(WorldError::InvalidArgument)?;
+        }
+        if self
+            .highlight
+            .is_some_and(|highlight| !highlight.is_valid())
+        {
+            return Err(WorldError::InvalidHighlight(self.id));
         }
         for script in &self.scripts {
             script
@@ -437,6 +446,9 @@ impl EntityWire {
                 },
             )?);
         }
+        if let Some(highlight) = snapshot.highlight {
+            components.push(encode_component(HIGHLIGHT_SCHEMA, &highlight)?);
+        }
         if let Some(light) = snapshot.light {
             components.push(encode_component(
                 LIGHT_SCHEMA,
@@ -750,6 +762,13 @@ fn decode_entity(entity: EntityWire, diagnostics: &mut Vec<SceneDiagnostic>) -> 
                         visibility_layers: value.visibility_layers,
                     });
                 },
+            ),
+            HIGHLIGHT_SCHEMA => assign_or_preserve(
+                &raw,
+                entity.id,
+                diagnostics,
+                &mut snapshot.unknown_components,
+                |value| snapshot.highlight = Some(value),
             ),
             LIGHT_SCHEMA => assign_or_preserve::<LightWire>(
                 &raw,

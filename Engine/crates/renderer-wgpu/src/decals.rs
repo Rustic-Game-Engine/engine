@@ -130,6 +130,7 @@ pub(super) fn project(scene: &ViewportScene, decal: &RenderDecal) -> Option<View
         model: Mat4::IDENTITY.to_cols_array(),
         color: decal.appearance.color.sample(0.),
         selected: false,
+        highlight: None,
     })
 }
 
@@ -239,6 +240,7 @@ mod tests {
             model: Mat4::IDENTITY.to_cols_array(),
             color: [1.; 4],
             selected: false,
+            highlight: None,
         };
         let scene = ViewportScene {
             default_sky: false,

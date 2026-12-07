@@ -20,8 +20,7 @@ Every gameplay language uses engine-owned built-in functions. Scripts define
 callbacks and call the API; no user-written JSON request/response loop is needed.
 CSS is styling only; use inline JavaScript in HTML for gameplay API calls.
 
-Attach PHP, HTML/CSS, and scripts under `ui/` through **Programming** →
-**Scene Startup Script** in the scene that uses them.
+Attach PHP and CSS through **Programming** → **Scene Startup Script**. HTML and UI JavaScript also support **Object Component Script** attachments. An object-attached HTML page appears as a billboard. [Scene-space UI](scriptingWeb.md#scene-space-ui)
 
 ## Missing scripts during Play
 

@@ -38,6 +38,8 @@ pub const MAX_RENDER_DIMENSION: u32 = 8_192;
 const VIEWPORT_SAMPLE_COUNT: u32 = 4;
 pub(crate) const VIEWPORT_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const VIEWPORT_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+const SELECTION_STENCIL: u32 = 1;
+const HIGHLIGHT_STENCIL: u32 = 2;
 const SELECTION_OUTLINE_WIDTH_PIXELS: f32 = 3.0;
 
 const MESH_SHADER: &str = r"
@@ -88,7 +90,7 @@ struct Uniforms {
     probe_inverse: array<mat4x4<f32>,4>,
     surface_effect: vec4<f32>,
     surface_uv: vec4<f32>,
-    effect_direction:vec4<f32>,effect_options:vec4<f32>,effect_color:vec4<f32>,effect_misc:vec4<f32>,wind:vec4<f32>,
+    effect_direction:vec4<f32>,effect_options:vec4<f32>,effect_color:vec4<f32>,effect_misc:vec4<f32>,wind:vec4<f32>,highlight:vec4<f32>,
 };
 struct FrameLighting {
     lights: array<Light, 32>,
@@ -277,7 +279,13 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     let distance = max(length(input.world_position-frame_lighting.camera.xyz)-frame_lighting.camera.w,0.0);
     let haze = 1.0-exp(-frame_lighting.haze.w*distance);
     let fog_color=frame_lighting.haze.rgb/max(vec3<f32>(1.)-min(frame_lighting.haze.rgb,vec3<f32>(0.999)),vec3<f32>(0.00001));
-    return vec4<f32>(mix(radiance,fog_color,haze),color.a);
+    let shaded = mix(radiance,fog_color,haze);
+    if uniforms.highlight.a > 0.0 {
+        let display = linear_to_srgb(max(shaded, vec3<f32>(0.0)) / (vec3<f32>(1.0) + max(shaded, vec3<f32>(0.0))));
+        let surface_tint = mix(display, uniforms.highlight.rgb, uniforms.highlight.a);
+        return vec4<f32>(display_radiance(surface_tint),color.a);
+    }
+    return vec4<f32>(shaded,color.a);
 }
 struct ShadowData {
     matrices: array<mat4x4<f32>,8>,
@@ -488,6 +496,26 @@ pub struct ViewportMesh {
     pub model: [f32; 16],
     pub color: [f32; 4],
     pub selected: bool,
+    pub highlight: Option<engine_world::Highlight>,
+}
+
+impl ViewportMesh {
+    fn highlight_outline(&self) -> Option<engine_world::Highlight> {
+        self.highlight.filter(|highlight| {
+            highlight.outline_enabled
+                && highlight.outline_thickness > 0.0
+                && highlight.outline_transparency < 1.0
+        })
+    }
+
+    fn fill(&self) -> [f32; 4] {
+        self.highlight
+            .filter(|highlight| highlight.fill_enabled)
+            .map_or([0.0; 4], |highlight| {
+                let [r, g, b] = highlight.fill_color;
+                [r, g, b, 1.0 - highlight.fill_transparency]
+            })
+    }
 }
 
 /// An editor-only colored line list, used for selection trajectories and volumes.
@@ -1311,9 +1339,10 @@ pub struct SceneViewportRenderer {
     solid_pipeline: wgpu::RenderPipeline,
     double_sided_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
+    highlight_outline_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     meshes: HashMap<u64, CachedViewportMesh>,
-    instances: HashMap<u64, CachedViewportInstance>,
+    instances: HashMap<(u64, u32), CachedViewportInstance>,
     grid: Option<CachedViewportMesh>,
     targets: Option<ViewportTargets>,
     #[cfg(target_os = "emscripten")]
@@ -1327,6 +1356,10 @@ impl SceneViewportRenderer {
     /// # Errors
     ///
     /// Returns shader-validation or ordered backend/device initialization diagnostics.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the renderer initializes and validates its shared pipeline layouts together"
+    )]
     pub fn new(request: BackendRequest) -> Result<Self, RendererError> {
         validate_and_reflect_wgsl(VIEWPORT_SHADER)?;
         let context = pollster::block_on(BackendContext::initialize(request))?;
@@ -1371,8 +1404,17 @@ impl SceneViewportRenderer {
             &surfaces.layout,
             &reflections.layout,
             &shadows.layout,
-            ViewportPass::Outline,
+            ViewportPass::Outline(SELECTION_STENCIL),
             "rustic-viewport-outline-pipeline",
+        );
+        let highlight_outline_pipeline = viewport_pipeline(
+            &context.device,
+            &bind_layout,
+            &surfaces.layout,
+            &reflections.layout,
+            &shadows.layout,
+            ViewportPass::Outline(HIGHLIGHT_STENCIL),
+            "rustic-viewport-highlight-outline-pipeline",
         );
         let line_pipeline = viewport_pipeline(
             &context.device,
@@ -1415,6 +1457,7 @@ impl SceneViewportRenderer {
             solid_pipeline,
             double_sided_pipeline,
             outline_pipeline,
+            highlight_outline_pipeline,
             line_pipeline,
             meshes: HashMap::new(),
             instances: HashMap::new(),
@@ -1825,21 +1868,47 @@ impl SceneViewportRenderer {
         self.ensure_grid(&scene.grid_vertices)?;
         for guide in &scene.guides {
             self.ensure_guide(guide)?;
-            self.ensure_instance(guide.key);
-            self.write_instance(guide.key, identity_matrix(), guide.color, true, scene, None);
+            self.ensure_instance((guide.key, 0));
+            self.write_instance(
+                (guide.key, 0),
+                identity_matrix(),
+                guide.color,
+                true,
+                scene,
+                None,
+            );
         }
         for mesh in &scene.meshes {
-            self.ensure_instance(mesh.instance_key);
+            self.ensure_instance((mesh.instance_key, 0));
             self.write_instance(
-                mesh.instance_key,
+                (mesh.instance_key, 0),
                 mesh.model,
                 mesh.color,
                 false,
                 scene,
                 Some(mesh),
             );
+            if let Some(highlight) = mesh.highlight_outline() {
+                let key = (mesh.instance_key, HIGHLIGHT_STENCIL);
+                let [r, g, b] = highlight.outline_color;
+                self.ensure_instance(key);
+                self.write_instance(
+                    key,
+                    selection_outline_model_with_width(
+                        mesh,
+                        scene.view_projection,
+                        width,
+                        height,
+                        highlight.outline_thickness,
+                    ),
+                    [r, g, b, 1.0 - highlight.outline_transparency],
+                    true,
+                    scene,
+                    None,
+                );
+            }
             if mesh.selected {
-                let outline_key = mesh.instance_key ^ (1_u64 << 63);
+                let outline_key = (mesh.instance_key, SELECTION_STENCIL);
                 self.ensure_instance(outline_key);
                 self.write_instance(
                     outline_key,
@@ -1881,7 +1950,7 @@ impl SceneViewportRenderer {
             }
         }
         self.write_instance(
-            u64::MAX,
+            (u64::MAX, 0),
             identity_matrix(),
             [0.28, 0.31, 0.35, 1.0],
             true,
@@ -1893,9 +1962,20 @@ impl SceneViewportRenderer {
         let active_instances: std::collections::HashSet<_> = scene
             .meshes
             .iter()
-            .flat_map(|m| [m.instance_key, m.instance_key ^ (1_u64 << 63)])
-            .chain(scene.guides.iter().map(|g| g.key))
-            .chain([u64::MAX])
+            .flat_map(|mesh| {
+                [(mesh.instance_key, 0)]
+                    .into_iter()
+                    .chain(
+                        mesh.selected
+                            .then_some((mesh.instance_key, SELECTION_STENCIL)),
+                    )
+                    .chain(
+                        mesh.highlight_outline()
+                            .map(|_| (mesh.instance_key, HIGHLIGHT_STENCIL)),
+                    )
+            })
+            .chain(scene.guides.iter().map(|guide| (guide.key, 0)))
+            .chain([(u64::MAX, 0)])
             .collect();
         self.instances
             .retain(|key, _| active_instances.contains(key));
@@ -1952,7 +2032,7 @@ impl SceneViewportRenderer {
             pass.set_bind_group(2, self.reflections.get(None), &[]);
             pass.set_bind_group(3, &self.shadows.bind, &[]);
             if let Some(grid) = &self.grid {
-                let key = u64::MAX;
+                let key = (u64::MAX, 0);
                 if let Some(instance) = self.instances.get(&key) {
                     pass.set_pipeline(&self.line_pipeline);
                     pass.set_bind_group(0, &instance.bind_group, &[]);
@@ -1962,39 +2042,42 @@ impl SceneViewportRenderer {
                 }
             }
 
-            // Record visible surfaces before drawing shells. Depth alone cannot
-            // stop an expanded shell from covering concave or disconnected parts
-            // of its own mesh; the stencil excludes visible selected surfaces.
-            for selected_pass in [false, true] {
+            // Stencil bits mask each outline from its own visible surfaces.
+            for stencil in [0, HIGHLIGHT_STENCIL, SELECTION_STENCIL] {
                 for mesh in &scene.meshes {
-                    if selected_pass
-                        && (!mesh.selected
-                            || self.effect_frame.outlines.iter().any(|o| {
-                                o.through_walls
-                                    && o.targets
-                                        .iter()
-                                        .any(|id| effect_entity_matches(*id, mesh.instance_key))
-                            }))
-                    {
-                        continue;
-                    }
-                    pass.set_pipeline(if selected_pass {
-                        &self.outline_pipeline
-                    } else if mesh.double_sided {
-                        &self.double_sided_pipeline
-                    } else {
-                        &self.solid_pipeline
-                    });
-                    pass.set_stencil_reference(if selected_pass {
-                        1
-                    } else {
-                        u32::from(mesh.selected)
-                    });
-                    let instance_key = if selected_pass {
-                        mesh.instance_key ^ (1_u64 << 63)
-                    } else {
-                        mesh.instance_key
+                    let pipeline = match stencil {
+                        SELECTION_STENCIL => {
+                            if !mesh.selected
+                                || self.effect_frame.outlines.iter().any(|outline| {
+                                    outline.through_walls
+                                        && outline
+                                            .targets
+                                            .iter()
+                                            .any(|id| effect_entity_matches(*id, mesh.instance_key))
+                                })
+                            {
+                                continue;
+                            }
+                            &self.outline_pipeline
+                        }
+                        HIGHLIGHT_STENCIL => {
+                            if mesh.highlight_outline().is_none() {
+                                continue;
+                            }
+                            &self.highlight_outline_pipeline
+                        }
+                        _ if mesh.double_sided => &self.double_sided_pipeline,
+                        _ => &self.solid_pipeline,
                     };
+                    pass.set_pipeline(pipeline);
+                    let reference = if stencil == 0 {
+                        (u32::from(mesh.selected) * SELECTION_STENCIL)
+                            | (u32::from(mesh.highlight_outline().is_some()) * HIGHLIGHT_STENCIL)
+                    } else {
+                        stencil
+                    };
+                    pass.set_stencil_reference(reference);
+                    let instance_key = (mesh.instance_key, stencil);
                     let (Some(gpu_mesh), Some(instance)) = (
                         self.meshes.get(&mesh.mesh_key),
                         self.instances.get(&instance_key),
@@ -2014,9 +2097,10 @@ impl SceneViewportRenderer {
             pass.set_bind_group(1, self.surfaces.default_group(), &[]);
             pass.set_bind_group(2, self.reflections.get(None), &[]);
             for guide in &scene.guides {
-                let (Some(gpu_mesh), Some(instance)) =
-                    (self.meshes.get(&guide.key), self.instances.get(&guide.key))
-                else {
+                let (Some(gpu_mesh), Some(instance)) = (
+                    self.meshes.get(&guide.key),
+                    self.instances.get(&(guide.key, 0)),
+                ) else {
                     continue;
                 };
                 pass.set_bind_group(0, &instance.bind_group, &[]);
@@ -2215,7 +2299,7 @@ impl SceneViewportRenderer {
     fn ensure_grid(&mut self, positions: &[[f32; 3]]) -> Result<(), RendererError> {
         if positions.is_empty() {
             self.grid = None;
-            self.ensure_instance(u64::MAX);
+            self.ensure_instance((u64::MAX, 0));
             return Ok(());
         }
         let vertices: Vec<_> = positions
@@ -2238,6 +2322,7 @@ impl SceneViewportRenderer {
             model: identity_matrix(),
             color: [0.28, 0.31, 0.35, 1.0],
             selected: false,
+            highlight: None,
         };
         let digest = viewport_mesh_digest(&mesh.geometry.vertices, &mesh.geometry.indices);
         if self.grid.as_ref().is_none_or(|grid| grid.digest != digest) {
@@ -2267,7 +2352,7 @@ impl SceneViewportRenderer {
             });
             self.stats.mesh_uploads = self.stats.mesh_uploads.saturating_add(1);
         }
-        self.ensure_instance(u64::MAX);
+        self.ensure_instance((u64::MAX, 0));
         Ok(())
     }
 
@@ -2310,6 +2395,7 @@ impl SceneViewportRenderer {
             model: identity_matrix(),
             color: guide.color,
             selected: false,
+            highlight: None,
         };
         self.ensure_mesh(&mesh, false)
     }
@@ -2377,11 +2463,11 @@ impl SceneViewportRenderer {
         self.context.queue.submit([encoder.finish()]);
         Ok(())
     }
-    fn ensure_instance(&mut self, key: u64) {
+    fn ensure_instance(&mut self, key: (u64, u32)) {
         self.instances.entry(key).or_insert_with(|| {
             let uniform = self.context.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("rustic-viewport-instance-uniform"),
-                size: 816,
+                size: 832,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -2434,7 +2520,7 @@ impl SceneViewportRenderer {
             .decals
             .iter()
             .find(|d| decals::key(d.entity) == key);
-        let mut values = Vec::with_capacity(204);
+        let mut values = Vec::with_capacity(208);
         let transform = glam::Mat4::from_cols_array(&model);
         values.extend(
             (glam::Mat4::from_cols_array(&scene.view_projection) * transform).to_cols_array(),
@@ -2576,6 +2662,7 @@ impl SceneViewportRenderer {
             values[184..187].copy_from_slice(&direction.to_array());
             values[197] = decal.angle_fade;
         }
+        values.extend(mesh.map_or([0.; 4], ViewportMesh::fill));
         values
     }
     fn write_lighting(&self, scene: &ViewportScene) {
@@ -2588,14 +2675,14 @@ impl SceneViewportRenderer {
 
     fn write_instance(
         &mut self,
-        key: u64,
+        key: (u64, u32),
         model: [f32; 16],
         color: [f32; 4],
         unlit: bool,
         scene: &ViewportScene,
         mesh: Option<&ViewportMesh>,
     ) {
-        let values = self.instance_values(key, model, color, unlit, scene, mesh);
+        let values = self.instance_values(key.0, model, color, unlit, scene, mesh);
         if let Some(instance) = self.instances.get_mut(&key)
             && instance.values != values
         {
@@ -2706,7 +2793,7 @@ fn viewport_bind_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 enum ViewportPass {
     Solid,
     DoubleSided,
-    Outline,
+    Outline(u32),
     Lines,
 }
 
@@ -2739,19 +2826,30 @@ impl ViewportPass {
                     },
                 )
             }
-            ViewportPass::Outline => {
+            ViewportPass::Outline(mask) => {
+                let is_highlight = mask == HIGHLIGHT_STENCIL;
                 let face = wgpu::StencilFaceState {
                     compare: wgpu::CompareFunction::NotEqual,
+                    // Blend a transparent shell only once per sample.
+                    pass_op: if is_highlight {
+                        wgpu::StencilOperation::Replace
+                    } else {
+                        wgpu::StencilOperation::Keep
+                    },
                     ..wgpu::StencilFaceState::IGNORE
                 };
                 (
                     wgpu::PrimitiveTopology::TriangleList,
-                    Some(wgpu::Face::Front),
+                    if mask == SELECTION_STENCIL {
+                        Some(wgpu::Face::Front)
+                    } else {
+                        None
+                    },
                     wgpu::StencilState {
                         front: face,
                         back: face,
-                        read_mask: 0xff,
-                        write_mask: 0,
+                        read_mask: mask,
+                        write_mask: if is_highlight { mask } else { 0 },
                     },
                 )
             }
@@ -2829,7 +2927,7 @@ fn viewport_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: VIEWPORT_DEPTH_FORMAT,
-            depth_write_enabled: Some(!matches!(pass, ViewportPass::Outline)),
+            depth_write_enabled: Some(!matches!(pass, ViewportPass::Outline(_))),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil,
             bias: wgpu::DepthBiasState::default(),
@@ -2993,13 +3091,18 @@ fn selection_outline_model_with_width(
     height: u32,
     padding: f32,
 ) -> [f32; 16] {
-    let mut half_extents = glam::Vec3::ZERO;
+    let mut minimum = glam::Vec3::splat(f32::INFINITY);
+    let mut maximum = glam::Vec3::splat(f32::NEG_INFINITY);
     for vertex in &mesh.geometry.vertices {
-        half_extents = half_extents.max(glam::Vec3::from(vertex.position).abs());
+        let point = glam::Vec3::from_array(vertex.position);
+        minimum = minimum.min(point);
+        maximum = maximum.max(point);
     }
+    let half_extents = (maximum - minimum) * 0.5;
+    let pivot = minimum + half_extents;
     let model = glam::Mat4::from_cols_array(&mesh.model);
     let view_projection = glam::Mat4::from_cols_array(&view_projection);
-    let center = view_projection * model.w_axis;
+    let center = view_projection * model * pivot.extend(1.0);
     if !center.is_finite() || center.w.abs() <= f32::EPSILON {
         return mesh.model;
     }
@@ -3023,7 +3126,13 @@ fn selection_outline_model_with_width(
             outline_scale[axis] += world_padding / world_radius;
         }
     }
-    (model * glam::Mat4::from_scale(outline_scale)).to_cols_array()
+    (model
+        * glam::Mat4::from_scale_rotation_translation(
+            outline_scale,
+            glam::Quat::IDENTITY,
+            pivot - outline_scale * pivot,
+        ))
+    .to_cols_array()
 }
 
 #[allow(
@@ -3697,6 +3806,7 @@ mod tests {
                 model: identity_matrix(),
                 color: [1.0; 4],
                 selected: false,
+                highlight: None,
             }],
             lights: Vec::new(),
             guides: Vec::new(),
@@ -3756,6 +3866,7 @@ mod tests {
                 model: identity_matrix(),
                 color: [1.0; 4],
                 selected: false,
+                highlight: None,
             }],
             lights: vec![RenderLight {
                 entity: EntityId::new(),
@@ -3841,6 +3952,7 @@ mod tests {
                 model: identity_matrix(),
                 color: [1.0; 4],
                 selected: false,
+                highlight: None,
             }],
             lights: vec![RenderLight {
                 entity: EntityId::new(),
@@ -4059,6 +4171,7 @@ mod tests {
                 model: identity_matrix(),
                 color,
                 selected: false,
+                highlight: None,
                 textures: engine_world::SurfaceTextures {
                     cast_shadows: casts,
                     receive_shadows: key == 1,
@@ -4195,6 +4308,7 @@ mod tests {
             ],
             color,
             selected: false,
+            highlight: None,
         };
         let scene = ViewportScene {
             default_sky: false,
@@ -4364,6 +4478,7 @@ mod tests {
             model: model.to_cols_array(),
             color: [0.2, 0.35, 0.65, 1.0],
             selected: true,
+            highlight: None,
         }
     }
 
@@ -4456,6 +4571,55 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter; run explicitly for viewport qualification"]
+    fn authored_highlight_renders_independent_fill_and_outline() {
+        use glam::{Mat4, Vec3};
+
+        let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
+        let mut mesh = selected_cube(Mat4::IDENTITY);
+        mesh.selected = false;
+        let eye = Vec3::new(0.0, 0.0, -5.0);
+        let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
+        let projection = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 100.0);
+        let mut scene = ViewportScene {
+            default_sky: false,
+            environment: engine_world::SceneEnvironment::default(),
+            camera_position: eye.to_array(),
+            view_projection: (projection * view).to_cols_array(),
+            meshes: vec![mesh],
+            lights: Vec::new(),
+            guides: Vec::new(),
+            grid_vertices: Vec::new(),
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+        };
+        let baseline = renderer.render(128, 128, &scene).unwrap().unwrap();
+        scene.meshes[0].highlight = Some(engine_world::Highlight {
+            fill_color: [0.0, 1.0, 0.0],
+            fill_transparency: 0.0,
+            outline_color: [1.0, 0.0, 1.0],
+            outline_thickness: 6.0,
+            ..Default::default()
+        });
+        let highlighted = renderer.render(128, 128, &scene).unwrap().unwrap();
+        let center = (64 * 128 + 64) * 4;
+        assert!(highlighted.rgba8[center + 1] >= 250);
+        assert!(
+            highlighted
+                .rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] >= 250 && pixel[1] == 0 && pixel[2] >= 250)
+        );
+        let mut disabled = scene.meshes[0].highlight.unwrap();
+        disabled.fill_transparency = 1.0;
+        disabled.outline_enabled = false;
+        scene.meshes[0].highlight = Some(disabled);
+        let hidden = renderer.render(128, 128, &scene).unwrap().unwrap();
+        assert_eq!(baseline.rgba8, hidden.rgba8);
     }
 
     #[test]
@@ -4740,6 +4904,7 @@ mod tests {
             model: glam::Mat4::from_scale(glam::Vec3::new(scale, 0.5, 0.5)).to_cols_array(),
             color: [0.2, 0.35, 0.65, 1.0],
             selected: true,
+            highlight: None,
         };
         let view = glam::camera::rh::view::look_at_mat4(
             glam::Vec3::new(0.0, 0.0, -3.0),
@@ -4955,6 +5120,7 @@ pub fn append_effect_frame(scene: &mut ViewportScene, frame: &engine_world::effe
             model: Mat4::IDENTITY.to_cols_array(),
             color: geometry.color,
             selected: false,
+            highlight: None,
         });
     }
 }
@@ -5197,6 +5363,7 @@ fn base_game_scene(
                 .unwrap_or_default()
                 .color,
             selected: false,
+            highlight: world.resolved_highlight(primitive.entity),
         });
     }
     scene
@@ -5310,6 +5477,7 @@ pub fn append_mesh_particle_models(
                         model: Mat4::IDENTITY.to_cols_array(),
                         color: color.map(|v| f32::from(v) / 15.),
                         selected: false,
+                        highlight: None,
                     }
                 });
             let mut local = Mat4::IDENTITY;
@@ -5571,6 +5739,7 @@ fn append_game_models(
                 model: mesh.transform,
                 color,
                 selected: false,
+                highlight: world.resolved_highlight(mesh.entity),
             });
         }
     }

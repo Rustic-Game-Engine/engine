@@ -764,6 +764,7 @@ mod gpu_tests {
             model: Mat4::IDENTITY.to_cols_array(),
             color: [0., 0., 0., 1.],
             selected: false,
+            highlight: None,
             textures: engine_world::SurfaceTextures {
                 cast_shadows: false,
                 ..engine_world::SurfaceTextures::default()

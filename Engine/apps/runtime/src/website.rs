@@ -298,7 +298,7 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
     let mut renderer =
         SceneViewportRenderer::new(BackendRequest::Auto).map_err(|e| e.to_string())?;
     renderer.set_environment_root(&root);
-    let mut ui = super::game_ui::GameUi::default();
+    let mut ui = super::game_ui::GameUi::load(&root)?;
     let mut previous = Instant::now();
     let mut scene_builder = renderer_wgpu::GameSceneBuilder::default();
     loop {
@@ -328,13 +328,17 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
         let aspect = width as f32 / height as f32;
         game.step(now.duration_since(previous).as_secs_f64(), input)?;
         previous = now;
-        let scene = game.render_world(|world| scene_builder.build(world, aspect, &models))?;
+        ui.update(&root, game.web_ui_paths())?;
+        let (scene, ui_frame) = game.render_world(|world| {
+            let scene = scene_builder.build(world, aspect, &models);
+            let ui_frame = ui.frame(&root, world, scene.view_projection, [width, height]);
+            (scene, ui_frame)
+        })?;
         let mut frame = renderer
             .render_at_time(width, height, &scene, game.elapsed_seconds())
             .map_err(|e| e.to_string())?
             .ok_or("Game renderer did not produce a frame")?;
-        ui.update(&root, game.web_ui_paths())?;
-        ui.composite_rgba(width, height, &mut frame.rgba8)?;
+        ui_frame?.composite_rgba(&mut frame.rgba8)?;
         let audio = game.take_stream_audio();
         let mut pixels = Vec::new();
         image::codecs::png::PngEncoder::new_with_quality(

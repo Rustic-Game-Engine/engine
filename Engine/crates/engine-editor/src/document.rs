@@ -811,6 +811,58 @@ impl AuthoringDocument {
         Ok(())
     }
 
+    /// Creates a Highlight child on a mesh or primitive.
+    ///
+    /// # Errors
+    /// Rejects read-only documents, missing parents and non-renderable parents.
+    pub fn add_highlight_child(&mut self, parent: EntityId) -> Result<EntityId, AuthoringError> {
+        self.ensure_writable()?;
+        let owner = self.world.snapshot(parent)?;
+        if owner.mesh.is_none() && owner.primitive.is_none() {
+            return Err(WorldError::InvalidArgument(
+                "Select a mesh or primitive to add a Highlight child".into(),
+            )
+            .into());
+        }
+        let snapshot = EntitySnapshot {
+            name: Some("Highlight".into()),
+            parent: Some(parent),
+            highlight: Some(engine_world::Highlight::default()),
+            ..EntitySnapshot::default()
+        };
+        let id = snapshot.id;
+        self.undo
+            .execute(&mut self.world, SceneEdit::Create { snapshot })?;
+        self.selected = Some(id);
+        Ok(id)
+    }
+
+    /// Edits a Highlight using the authoring undo history.
+    ///
+    /// # Errors
+    /// Rejects invalid properties, missing Highlights and read-only documents.
+    pub fn set_highlight(
+        &mut self,
+        entity: EntityId,
+        after: engine_world::Highlight,
+    ) -> Result<(), AuthoringError> {
+        self.ensure_writable()?;
+        let before = self.world.snapshot(entity)?.highlight.ok_or_else(|| {
+            WorldError::InvalidArgument("Select a Highlight to edit its appearance".into())
+        })?;
+        if before != after {
+            self.undo.execute(
+                &mut self.world,
+                SceneEdit::Highlight {
+                    entity,
+                    before: Some(before),
+                    after: Some(after),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// Creates an editable Texture child, attached to the selected renderable object.
     ///
     /// # Errors
@@ -2067,6 +2119,43 @@ mod agent_authoring_tests {
         assert_eq!(document.scene_startup_scripts().len(), 1);
         assert!(document.world().contains(id));
     }
+    #[test]
+    fn highlight_child_round_trips_through_undo_and_scene_reload() {
+        let temporary = tempfile::tempdir().unwrap();
+        let project = Project::create(
+            temporary.path().join("highlights"),
+            "Highlights",
+            ProjectTemplate::Blank,
+        )
+        .unwrap();
+        let mut document = AuthoringDocument::open(project.clone(), false).unwrap();
+        let owner = document
+            .add_primitive("Target", Primitive::Cube { size: 1.0 }, None)
+            .unwrap();
+        let child = document.add_highlight_child(owner).unwrap();
+        assert_eq!(document.selected(), Some(child));
+        let highlight = engine_world::Highlight {
+            outline_color: [0.0, 0.5, 1.0],
+            outline_thickness: 6.0,
+            fill_transparency: 0.75,
+            ..Default::default()
+        };
+        document.set_highlight(child, highlight).unwrap();
+        assert!(document.undo().unwrap());
+        assert_eq!(
+            document.world().resolved_highlight(owner),
+            Some(engine_world::Highlight::default())
+        );
+        assert!(document.undo().unwrap());
+        assert_eq!(document.world().resolved_highlight(owner), None);
+        assert!(document.redo().unwrap());
+        assert!(document.redo().unwrap());
+        document.save().unwrap();
+        let reopened = AuthoringDocument::open(project, true).unwrap();
+        assert_eq!(reopened.world().resolved_highlight(owner), Some(highlight));
+        assert_eq!(reopened.world().parent(child).unwrap(), Some(owner));
+    }
+
     #[test]
     fn texture_child_authoring_saves_and_respects_undo_and_read_only() {
         let temporary = tempfile::tempdir().unwrap();

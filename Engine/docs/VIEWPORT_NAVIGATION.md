@@ -17,6 +17,7 @@ window loses focus.
 | Middle drag | Orbit around the current focus point. |
 | Shift + middle drag | Pan. |
 | Mouse wheel | Dolly. |
+| Left click an object | Select its mesh or primitive and edit it in Properties. Works with Move, Rotate, and Scale active. |
 | F | Frame the selected object. |
 | Home | Reset the editor camera. |
 

@@ -94,7 +94,7 @@ Use `object_duplicate` to copy an object/folder and its whole subtree with fresh
 
 ## Attach scripts at the correct scope
 
-JavaScript `.js`/`.mjs` sources inside the top-level `ui/` folder (including subfolders) are automatically Web/UI assets; sources elsewhere remain gameplay JavaScript. UI scripts still require a global, scene or object attachment (or inclusion from an attached HTML entry). Avoid attaching an HTML helper twice. The same sandboxed scene APIs and `Events.on`/`Events.emit` work across UI and gameplay instances; share exposed object state or signal payloads rather than private JavaScript globals. This does not provide DOM rendering or browser/Node/module APIs.
+JavaScript `.js`/`.mjs` sources inside the top-level `ui/` folder (including subfolders) are automatically Web/UI assets; sources elsewhere remain gameplay JavaScript. UI scripts require a scene or object attachment, or inclusion from an attached HTML entry. Avoid attaching an HTML helper twice. The same sandboxed scene APIs and `Events.on`/`Events.emit` work across UI and gameplay instances; share exposed object state or signal payloads rather than private JavaScript globals. This does not provide DOM rendering or browser/Node/module APIs.
 
 Write the gameplay source to the project, then call `script_attach` with its relative `path` and `scope`. The tool registers the source's stable script asset ID; never hand-invent registry IDs. Scope belongs to an attachment, so one source may be attached in several places. Adding a new scope does not remove another attachment: detach the old one explicitly to move behavior and avoid duplicate execution.
 
@@ -102,11 +102,11 @@ Write the gameplay source to the project, then call `script_attach` with its rel
 - `scene`: level orchestration and scene-specific rules; persisted in that scene's startup script references, created/destroyed with the scene. Takes `enabled` and `execution_order`; use `scene_save` to persist.
 - `object`: behavior tied to an object, e.g. player movement or a door; requires `entity_id`, and supports `enabled` and typed `properties`. Stored as an ordered script component list; use `scene_save` to persist. The runtime calls this `component` scope.
 
-PHP, HTML/CSS, and scripts under `ui/` require `scope:"scene"`. For example,
-call `script_attach` with `{"path":"ui/hud.html","scope":"scene"}` and use
-`scene_save`. Use `detach:true` with the original scope to remove a legacy
-global or object UI attachment. Attach each HTML and CSS file used by the
-scene's viewport overlay.
+PHP and CSS use `scope:"scene"`. HTML and UI JavaScript can use scene or
+object scope. Attach every HTML and CSS file needed for a scene overlay,
+for example `{"path":"ui/hud.html","scope":"scene"}`, then call `scene_save`.
+Attach a page at object scope to make it a billboard. Use `detach:true` with
+the original scope to remove a legacy global UI attachment.
 
 Use `detach:true` to remove just the selected attachment. Read the Script API docs for lifecycle callbacks, typed public properties, supported languages and input names. Do not place generators in any gameplay scope. Script attachment and global settings changes do not currently participate in scene object undo; inspect the lists and detach/reattach to correct them. Object script components changed via object tools use ordinary scene undo.
 
@@ -232,6 +232,10 @@ primary mouse or touch picking on CanTouch-enabled primitives. Re-export
 existing website builds to include updated browser input handling. Test wide
 and portrait framing in the browser. Android uses the same adaptive view as the
 static site. Packaged desktop games follow their resizable game window.
+
+## Scene-space UI
+
+For a fixed world label, author an HTML document under `ui/` with `data-rustic-ui-space="scene"` on its body. Link the HTML at scene scope and set `data-rustic-ui-position="0 2 0"` to place the label in world coordinates. To make the panel follow an object, attach its HTML with `script_attach` at object scope. The same position attribute then sets a world-axis offset. Web behavior JavaScript can move the object or camera with the gameplay API. The player displays basic HTML and CSS content on a camera-facing panel. Verify the position in Play and keep screen HUD pages separate from object-attached pages.
 
 ## Physics authoring
 

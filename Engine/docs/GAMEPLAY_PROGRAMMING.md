@@ -26,8 +26,8 @@ data. Use the `rustic-workspace` MCP tools to inspect or edit them; see
   schema live below `.rustic/generated/programming`.
 
 Use **Programming** to create a Global Startup, Scene Startup, or Object Component
-script. PHP, HTML/CSS, and other scripts stored under `ui/` require **Scene
-Startup Script**. Open the scene that uses the UI before creating or attaching it.
+script. PHP and CSS use **Scene Startup Script**. HTML and UI JavaScript also support
+**Object Component Script**. Open the scene that uses the UI before creating or attaching it.
 Use **+ Add Component** in the Inspector or drag a gameplay script from Explorer
 onto the viewport to attach it to the selected object. Use **Open Project in Code Editor**
 or click a console source/frame to open the exact file, line, and column. Custom
