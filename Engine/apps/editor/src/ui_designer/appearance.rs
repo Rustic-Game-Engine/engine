@@ -334,7 +334,7 @@ fn gradient_controls(ui: &mut egui::Ui, gradient: &mut Gradient) -> bool {
     let can_remove = gradient.stops.len() > 2;
     for (index, (position, color)) in gradient.stops.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 changed |= ui.color_edit_button_srgba(color).changed();
                 let mut percent = *position * 100.0;
                 if ui
@@ -388,7 +388,7 @@ pub(super) fn fill_controls(
     let existing = node_gradient(preview);
     let mut gradient_enabled = existing.is_some();
     let mut changed = false;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         changed |= ui
             .selectable_value(&mut gradient_enabled, false, "Solid")
             .changed();
@@ -464,7 +464,7 @@ pub(super) fn radius_controls(
             .iter()
             .enumerate()
         {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(*title);
                 changed |= ui
                     .add(

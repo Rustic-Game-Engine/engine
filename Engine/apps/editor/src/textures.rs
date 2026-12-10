@@ -2,6 +2,7 @@ use super::{
     EditorViewer, EntityId, Path, PathBuf, Severity, Vec2, ViewportDrop, egui, hash_value,
     pick_meshes, pick_scene, simple_console,
 };
+use crate::ui_theme::{property_row, property_table};
 use engine_world::TextureMap;
 
 pub(super) fn is_texture(path: &Path) -> bool {
@@ -163,84 +164,91 @@ impl EditorViewer<'_> {
                 egui::CollapsingHeader::new(group)
                     .default_open(group == "Standard maps")
                     .show(ui, |ui| {
-                        for &kind in maps {
-                            ui.push_id(kind, |ui| {
-                                ui.label(kind.label());
-                                let (row, payload) = ui.dnd_drop_zone::<ViewportDrop, _>(
-                                    egui::Frame::group(ui.style()),
-                                    |ui| {
-                                        ui.horizontal(|ui| {
+                        property_table(ui, group, |ui| {
+                            for &kind in maps {
+                                property_row(ui, kind.label(), |ui| {
+                                    let (row, payload) = ui.dnd_drop_zone::<ViewportDrop, _>(
+                                        egui::Frame::group(ui.style()),
+                                        |ui| {
                                             ui.label(
                                                 textures
                                                     .maps
                                                     .get(&kind)
                                                     .map_or("None", String::as_str),
                                             );
-                                            if ui.button("Browse…").clicked()
-                                                && let Some(path) = rfd::FileDialog::new()
-                                                    .set_directory(self.project_root)
-                                                    .add_filter(
-                                                        "Texture image",
-                                                        &["png", "jpg", "jpeg", "tga", "hdr"],
-                                                    )
-                                                    .pick_file()
-                                            {
-                                                match import_texture(self.project_root, &path) {
-                                                    Ok(path) => {
-                                                        textures.maps.insert(kind, path);
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui.button("Browse…").clicked()
+                                                    && let Some(path) = rfd::FileDialog::new()
+                                                        .set_directory(self.project_root)
+                                                        .add_filter(
+                                                            "Texture image",
+                                                            &["png", "jpg", "jpeg", "tga", "hdr"],
+                                                        )
+                                                        .pick_file()
+                                                {
+                                                    match import_texture(self.project_root, &path) {
+                                                        Ok(path) => {
+                                                            textures.maps.insert(kind, path);
+                                                        }
+                                                        Err(error) => {
+                                                            self.texture_result(Err(error));
+                                                        }
                                                     }
-                                                    Err(error) => self.texture_result(Err(error)),
                                                 }
-                                            }
-                                            if textures.maps.contains_key(&kind)
-                                                && ui.button("Clear").clicked()
-                                            {
-                                                textures.maps.remove(&kind);
-                                            }
+                                                if textures.maps.contains_key(&kind)
+                                                    && ui.button("Clear").clicked()
+                                                {
+                                                    textures.maps.remove(&kind);
+                                                }
+                                            });
+                                        },
+                                    );
+                                    let mut path = payload.as_deref().and_then(|p| {
+                                        if let ViewportDrop::File(p) = p {
+                                            Some(p.clone())
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    if row.response.contains_pointer() {
+                                        let files = ui.ctx().input_mut(|i| {
+                                            std::mem::take(&mut i.raw.dropped_files)
                                         });
-                                    },
-                                );
-                                let mut path = payload.as_deref().and_then(|p| {
-                                    if let ViewportDrop::File(p) = p {
-                                        Some(p.clone())
-                                    } else {
-                                        None
+                                        path = path.or_else(|| {
+                                            files.into_iter().next().map(|f| f.path().to_path_buf())
+                                        });
+                                    }
+                                    if let Some(path) = path {
+                                        match import_texture(self.project_root, &path) {
+                                            Ok(path) => {
+                                                textures.maps.insert(kind, path);
+                                            }
+                                            Err(error) => self.texture_result(Err(error)),
+                                        }
                                     }
                                 });
-                                if row.response.contains_pointer() {
-                                    let files = ui
-                                        .ctx()
-                                        .input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
-                                    path = path.or_else(|| {
-                                        files.into_iter().next().map(|f| f.path().to_path_buf())
-                                    });
-                                }
-                                if let Some(path) = path {
-                                    match import_texture(self.project_root, &path) {
-                                        Ok(path) => {
-                                            textures.maps.insert(kind, path);
-                                        }
-                                        Err(error) => self.texture_result(Err(error)),
-                                    }
-                                }
-                            });
-                        }
+                            }
+                        });
                     });
             }
-            transform_texture_pair(ui, "UV scale", &mut textures.uv_scale);
-            transform_texture_pair(ui, "UV offset", &mut textures.uv_offset);
-            ui.add(
-                egui::DragValue::new(&mut textures.height_scale)
-                    .speed(0.001)
-                    .range(-100.0..=100.0)
-                    .prefix("Displacement "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut textures.emissive_strength)
-                    .speed(0.1)
-                    .range(0.0..=10000.0)
-                    .prefix("Emissive strength "),
-            );
+            property_table(ui, "texture-settings", |ui| {
+                transform_texture_pair(ui, "UV scale", &mut textures.uv_scale);
+                transform_texture_pair(ui, "UV offset", &mut textures.uv_offset);
+                property_row(ui, "Displacement", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut textures.height_scale)
+                            .speed(0.001)
+                            .range(-100.0..=100.0),
+                    )
+                });
+                property_row(ui, "Emissive strength", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut textures.emissive_strength)
+                            .speed(0.1)
+                            .range(0.0..=10000.0),
+                    )
+                });
+            });
         });
         if textures != before {
             let result = self
@@ -321,11 +329,12 @@ fn assign_files(
 }
 
 fn transform_texture_pair(ui: &mut egui::Ui, label: &str, values: &mut [f32; 2]) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        for value in values {
-            ui.add(egui::DragValue::new(value).speed(0.01));
-        }
+    property_row(ui, label, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for value in values {
+                ui.add(egui::DragValue::new(value).speed(0.01));
+            }
+        });
     });
 }
 

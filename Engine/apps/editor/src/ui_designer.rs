@@ -1,4 +1,5 @@
 //! Native, opt-in HTML layout authoring. Never executes project JavaScript.
+use crate::ui_theme::{property_row, property_table};
 use eframe::egui;
 use engine_platform::AtomicFileService;
 use kuchikiki::{NodeRef, traits::TendrilSink};
@@ -668,22 +669,24 @@ impl UiDesigner {
             let computed = &preview_nodes[index];
             ui.separator();
             ui.heading(hierarchy::name(node));
-            ui.horizontal(|ui| {
-                ui.label("Name");
+            let original_parent = nodes.iter().position(|candidate| node.parent().as_ref() == Some(candidate));
+            let mut parent = original_parent;
+            property_table(ui, "element", |ui| {
+                property_row(ui, "Name", |ui| {
                 let element = node.as_element().expect("element selection");
                 let mut value = element.attributes.borrow().get("id").unwrap_or_default().to_owned();
                 if ui.add(egui::TextEdit::singleline(&mut value).hint_text("Optional HTML id")).changed() {
                     element.attributes.borrow_mut().insert("id", value); changed = true;
                 }
-            });
-            let original_parent = nodes.iter().position(|candidate| node.parent().as_ref() == Some(candidate));
-            let mut parent = original_parent;
-            ui.label("Parent");
-            egui::ComboBox::from_id_salt("ui-element-parent").selected_text(parent.map_or_else(|| "Page (root)".to_owned(), |i| format!("Parent: {} ({})", hierarchy::name(&nodes[i]), i + 1))).show_ui(ui, |ui| {
-                ui.selectable_value(&mut parent, None, "Page (root)");
-                for (candidate, target) in nodes.iter().enumerate() {
-                    if hierarchy::can_reparent(node, target) { ui.selectable_value(&mut parent, Some(candidate), format!("{} ({})", hierarchy::name(target), candidate + 1)); }
-                }
+                });
+                property_row(ui, "Parent", |ui| {
+                    egui::ComboBox::from_id_salt("ui-element-parent").selected_text(parent.map_or_else(|| "Page (root)".to_owned(), |i| format!("{} ({})", hierarchy::name(&nodes[i]), i + 1))).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut parent, None, "Page (root)");
+                        for (candidate, target) in nodes.iter().enumerate() {
+                            if hierarchy::can_reparent(node, target) { ui.selectable_value(&mut parent, Some(candidate), format!("{} ({})", hierarchy::name(target), candidate + 1)); }
+                        }
+                    });
+                });
             });
             if parent != original_parent {
                 match hierarchy::reparent(&parsed, &nodes, &preview_nodes, index, parent) {
@@ -695,41 +698,66 @@ impl UiDesigner {
             egui::CollapsingHeader::new("Layout").default_open(true).show(ui, |ui| {
                 let positions = layout(&preview_nodes);
                 let offset = parent_offset(&preview_nodes, index, &positions);
-                for (key, title, default) in [("left", "X position", positions[index][0] - offset.0), ("top", "Y position", positions[index][1] - offset.1), ("width", "Width", 160.0), ("height", "Height", 48.0)] {
-                    changed |= number_control(ui, node, computed, key, title, default);
-                }
+                property_table(ui, "layout", |ui| {
+                    for (key, title, default) in [
+                        ("left", "X position", positions[index][0] - offset.0),
+                        ("top", "Y position", positions[index][1] - offset.1),
+                        ("width", "Width", 160.0),
+                        ("height", "Height", 48.0),
+                    ] {
+                        changed |= number_control(ui, node, computed, key, title, default);
+                    }
+                });
             });
             let target = appearance::text_target(node);
             let text_editable = node.children().all(|child| child.as_text().is_some() || appearance::is_text_wrapper(&child));
             if node.as_element().is_some_and(|e| e.name.local.as_ref() != "img") {
                 egui::CollapsingHeader::new("Text").default_open(true).show(ui, |ui| {
-                    let mut text = target.text_contents();
-                    if text_editable && ui.text_edit_multiline(&mut text).changed() {
-                        for child in target.children().collect::<Vec<_>>() { child.detach(); }
-                        target.append(NodeRef::new_text(text)); changed = true;
-                    }
-                    changed |= number_control(ui, node, computed, "font-size", "Font size", 16.0);
-                    ui.label("Text color");
-                    if text_editable {
-                        changed |= appearance::text_controls(ui, node, computed);
-                    } else {
-                        let mut color = css_color(&style(computed, "color")).unwrap_or(ui.visuals().text_color());
-                        if ui.color_edit_button_srgba(&mut color).changed() { set_style(node, "color", &css_hex(color)); changed = true; }
+                    property_table(ui, "text", |ui| {
+                        if text_editable {
+                            let mut text = target.text_contents();
+                            if property_row(ui, "Content", |ui| ui.text_edit_multiline(&mut text)).changed() {
+                                for child in target.children().collect::<Vec<_>>() { child.detach(); }
+                                target.append(NodeRef::new_text(text));
+                                changed = true;
+                            }
+                        }
+                        changed |= number_control(ui, node, computed, "font-size", "Font size", 16.0);
+                        changed |= property_row(ui, "Text color", |ui| {
+                            if text_editable {
+                                appearance::text_controls(ui, node, computed)
+                            } else {
+                                let mut color = css_color(&style(computed, "color")).unwrap_or(ui.visuals().text_color());
+                                if ui.color_edit_button_srgba(&mut color).changed() {
+                                    set_style(node, "color", &css_hex(color));
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        });
+                    });
+                    if !text_editable {
                         ui.weak("Children inherit this color and size unless overridden. Select a text child for gradients.");
                     }
                 });
             }
             egui::CollapsingHeader::new("Appearance").default_open(true).show(ui, |ui| {
-                ui.label("Background");
-                changed |= appearance::fill_controls(ui, node, computed, false);
-                ui.separator(); ui.label("Corner radius");
-                changed |= appearance::radius_controls(ui, node, computed, &mut self.separate_corners);
-                let mut hidden = style(computed, "display") == "none";
-                if ui.checkbox(&mut hidden, "Hidden").changed() { set_style(node, "display", if hidden { "none" } else { "block" }); changed = true; }
+                property_table(ui, "appearance", |ui| {
+                    changed |= property_row(ui, "Background", |ui| appearance::fill_controls(ui, node, computed, false));
+                    changed |= property_row(ui, "Corner radius", |ui| appearance::radius_controls(ui, node, computed, &mut self.separate_corners));
+                    let mut hidden = style(computed, "display") == "none";
+                    if property_row(ui, "Hidden", |ui| ui.checkbox(&mut hidden, "")).changed() {
+                        set_style(node, "display", if hidden { "none" } else { "block" });
+                        changed = true;
+                    }
+                });
             });
             egui::CollapsingHeader::new("Layer order").show(ui, |ui| {
-                changed |= number_control(ui, node, computed, "z-index", "Order", 0.0);
-                ui.horizontal(|ui| {
+                property_table(ui, "layer-order", |ui| {
+                    changed |= number_control(ui, node, computed, "z-index", "Order", 0.0);
+                });
+                ui.horizontal_wrapped(|ui| {
                     for (caption, direction) in [("Send to back", -1.0), ("Bring to front", 1.0)] {
                         if ui.button(caption).clicked() {
                             let edge = preview_nodes.iter().filter(|other| other.parent() == computed.parent()).map(|other| number(other, "z-index", 0.0)).fold(number(computed, "z-index", 0.0), |a,b| if direction > 0.0 { a.max(b) } else { a.min(b) });
@@ -740,11 +768,16 @@ impl UiDesigner {
             });
             egui::CollapsingHeader::new("HTML attributes").show(ui, |ui| {
                 let element = node.as_element().expect("element selection");
-                for key in ["id", "class", "src", "alt"] {
-                    if matches!(key, "src" | "alt") && element.name.local.as_ref() != "img" { continue; }
-                    let mut value = element.attributes.borrow().get(key).unwrap_or_default().to_owned();
-                    ui.horizontal(|ui| { ui.label(key); if ui.text_edit_singleline(&mut value).changed() { element.attributes.borrow_mut().insert(key, value); changed = true; } });
-                }
+                property_table(ui, "html-attributes", |ui| {
+                    for key in ["id", "class", "src", "alt"] {
+                        if matches!(key, "src" | "alt") && element.name.local.as_ref() != "img" { continue; }
+                        let mut value = element.attributes.borrow().get(key).unwrap_or_default().to_owned();
+                        if property_row(ui, key, |ui| ui.text_edit_singleline(&mut value)).changed() {
+                            element.attributes.borrow_mut().insert(key, value);
+                            changed = true;
+                        }
+                    }
+                });
             });
             ui.horizontal(|ui| {
                 if ui.button("Duplicate").clicked() {
@@ -772,38 +805,34 @@ fn number_control(
     default: f64,
 ) -> bool {
     let mut value = number(preview, key, default);
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(title);
-        let min = if matches!(key, "width" | "height" | "font-size") {
-            1.0
-        } else {
-            -100_000.0
-        };
-        if ui
-            .add(
-                egui::DragValue::new(&mut value)
-                    .clamp_existing_to_range(false)
-                    .range(min..=100_000.0)
-                    .suffix(if key == "z-index" { "" } else { " px" }),
-            )
-            .changed()
-        {
-            set_style(
-                node,
-                key,
-                &if key == "z-index" {
-                    format!("{value:.0}")
-                } else {
-                    format!("{value}px")
-                },
-            );
-            if matches!(key, "left" | "top" | "z-index") {
-                set_style(node, "position", "absolute");
-            }
-            changed = true;
-        }
+    let min = if matches!(key, "width" | "height" | "font-size") {
+        1.0
+    } else {
+        -100_000.0
+    };
+    let changed = property_row(ui, title, |ui| {
+        ui.add(
+            egui::DragValue::new(&mut value)
+                .clamp_existing_to_range(false)
+                .range(min..=100_000.0)
+                .suffix(if key == "z-index" { "" } else { " px" }),
+        )
+        .changed()
     });
+    if changed {
+        set_style(
+            node,
+            key,
+            &if key == "z-index" {
+                format!("{value:.0}")
+            } else {
+                format!("{value}px")
+            },
+        );
+        if matches!(key, "left" | "top" | "z-index") {
+            set_style(node, "position", "absolute");
+        }
+    }
     changed
 }
 
