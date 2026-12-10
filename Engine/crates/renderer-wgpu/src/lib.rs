@@ -4556,16 +4556,15 @@ mod tests {
         };
         scene.meshes[0].highlight = Some(highlight);
         let highlighted = renderer.render(128, 128, &scene).unwrap().unwrap();
-        let center = (64 * 128 + 64) * 4;
-        assert!(highlighted.rgba8[center + 1] >= 250);
-        assert!(
-            highlighted
-                .rgba8
-                .as_chunks::<4>()
+        let has_outline = |rgba: &[u8]| {
+            rgba.as_chunks::<4>()
                 .0
                 .iter()
                 .any(|pixel| pixel[0] >= 250 && pixel[1] == 0 && pixel[2] >= 250)
-        );
+        };
+        let center = (64 * 128 + 64) * 4;
+        assert!(highlighted.rgba8[center + 1] >= 250);
+        assert!(has_outline(&highlighted.rgba8));
         let mut disabled = highlight;
         disabled.fill_transparency = 1.0;
         disabled.outline_enabled = false;
@@ -4616,14 +4615,7 @@ mod tests {
         scene.meshes[0].highlight = Some(highlight);
         let overlay = renderer.render(128, 128, &scene).unwrap().unwrap();
         assert!(overlay.rgba8[center + 1] >= 250);
-        assert!(
-            overlay
-                .rgba8
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| pixel[0] >= 250 && pixel[1] == 0 && pixel[2] >= 250)
-        );
+        assert!(has_outline(&overlay.rgba8));
 
         highlight.outline_enabled = false;
         highlight.fill_transparency = 0.5;
@@ -4631,14 +4623,7 @@ mod tests {
         let fill_only = renderer.render(128, 128, &scene).unwrap().unwrap();
         let blended = occluded.rgba8[center + 1].midpoint(overlay.rgba8[center + 1]);
         assert!(fill_only.rgba8[center + 1].abs_diff(blended) <= 1);
-        assert!(
-            !fill_only
-                .rgba8
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| pixel[0] >= 250 && pixel[1] == 0 && pixel[2] >= 250)
-        );
+        assert!(!has_outline(&fill_only.rgba8));
     }
 
     #[test]
