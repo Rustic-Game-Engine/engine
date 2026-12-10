@@ -154,7 +154,7 @@ fn texture_tools() -> Vec<Value> {
     }});
     let mut child = edit.clone();
     child["properties"]["name"] =
-        json!({"type":"string","description":"Optional child name; defaults to Texture."});
+        json!({"type":"string","description":"Optional child name; defaults to Material."});
     let color =
         json!({"type":"array","items":{"type":"number","minimum":0},"minItems":3,"maxItems":3});
     let vector = json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3});
@@ -175,9 +175,9 @@ fn texture_tools() -> Vec<Value> {
             "cloud_thickness":{"type":"number","minimum":1,"maximum":20_000},"cloud_scale":{"type":"number","minimum":1,"maximum":20_000},
             "time":time
         }}}}}),
-        json!({"name":"texture_inspect","description":"Inspect direct texture maps, effective maps after Texture-child overrides, and immediate texture children for an object in the live editor.","inputSchema":{"type":"object","required":["entity_id"],"properties":{"entity_id":{"type":"string"}},"additionalProperties":false}}),
-        json!({"name":"texture_update","description":"Atomically edit optional HDR/PBR slots and UV/intensity controls on an existing Texture child through editor undo. For meshes and primitives, use texture_create_child. Paths must be existing project-relative images. Validates all images before attaching; use null to clear slots. Save with scene_save.","inputSchema":edit}),
-        json!({"name":"texture_create_child","description":"Create a Texture child of the mesh/primitive identified by entity_id, optionally with maps and controls, as one undoable scene edit. Child maps apply only to the immediate parent. Save with scene_save.","inputSchema":child}),
+        json!({"name":"texture_inspect","description":"Inspect direct texture maps, effective maps and image texture settings, and immediate Material and Texture children for an object in the live editor.","inputSchema":{"type":"object","required":["entity_id"],"properties":{"entity_id":{"type":"string"}},"additionalProperties":false}}),
+        json!({"name":"texture_update","description":"Atomically edit optional HDR/PBR slots and UV/intensity controls on an existing Material child through editor undo. For meshes and primitives, use texture_create_child. Paths must be existing project-relative images. Validates all images before attaching; use null to clear slots. Save with scene_save.","inputSchema":edit}),
+        json!({"name":"texture_create_child","description":"Create a Material child of the mesh/primitive identified by entity_id, optionally with maps and controls, as one undoable scene edit. Child maps apply only to the immediate parent. Save with scene_save.","inputSchema":child}),
     ]
 }
 

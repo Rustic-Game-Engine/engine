@@ -2,29 +2,37 @@
 
 Surface maps work on built-in primitives and imported mesh objects in the 3D editor and native Play renderer. Every map is optional. PNG, JPEG, TGA and Radiance HDR (`.hdr`) files are supported. A surface HDR map is sampled using the object's UVs; select **Sky** under **Environment** in **Scene Explorer** to set a panoramic sky.
 
-## Browse for maps
+## Add a Material for PBR maps
 
-1. Select a primitive or imported mesh in the scene hierarchy, then click **Add Texture child** in its Inspector (or choose **+ Add → Texture (child of selected object)**).
-2. Select the **Texture** child. Surface map slots, UV settings, displacement and emissive strength belong to this child; they are not properties of the 3D object.
-3. Open **Inspector → Surface textures → Standard maps**.
-4. Click **Browse…** beside a map and select its image in the file dialog. Expand **Advanced maps** for the remaining slots.
-5. Inspect the result in the 3D viewport. **Clear** removes one slot; delete the Texture child to remove its effect. Both operations support undo/redo.
+1. Select a primitive or imported mesh in **Scene Explorer**.
+2. Choose **+ Add → Material**, or click **Add Material child** in the object's Properties.
+3. Select the new **Material** child. Under **Surface material → Standard maps**, click **Browse…** or expand **Import from URL** on the map you want. Expand **Advanced maps** for the other slots.
+4. Use **Clear** to empty a slot or delete the Material child to remove its effect. Map edits and child creation, movement and deletion support undo and redo.
 
-Images outside the project's `assets` directory are copied into `assets/textures` with a content-derived suffix. Existing project assets keep their relative paths. Save the scene to persist maps, UV settings and Texture children. Keep the original files inside the project when moving or distributing it; Play snapshots and packaged games include `assets`.
+The Material child applies to its immediate parent. Its supplied slots combine with other Material children in stable entity-ID order, and the last nonempty child's UV and intensity settings apply to the combined maps. Existing map children named **Texture** appear as **Material** when opened. Custom names and older direct maps are preserved.
+
+## Add a Texture for one image
+
+1. Select the mesh or primitive and choose **+ Add → Texture** or **Add Texture child**.
+2. Select the new **Texture** child and click **Browse…** in the **Image** row. You can also drop one image onto the row or the child in Scene Explorer, or use **Import from URL**.
+3. Use **Tint** to color the image. White preserves its original colors. **Transparency** ranges from 0 for full image coverage to 1 for the underlying material alone. The image's alpha channel also lets the underlying material show through. The parent mesh keeps its own opacity.
+4. Set **UV scale** to change repetition and **UV offset** to move the image. Save the scene and check it in the viewport or Play.
+
+A Texture overlays the immediate parent's base color and uses the parent's surface lighting. If several Texture children have an image, the last one in stable entity-ID order supplies the overlay. Move a Material or Texture child to another object in Scene Explorer or drop it onto the object's visible surface in the viewport to move its effect.
+
+## Import from a URL
+
+Expand **Import from URL** in the Texture's **Image** row or in a Material map row. Paste a direct HTTP or HTTPS image address such as `https://example.com/images/brick.png`, replacing the example with the address of your image, and click **Import**. The editor downloads and validates the file, then assigns it as an undoable edit.
+
+URL downloads support PNG, JPEG, TGA and Radiance HDR and are limited to 32 MiB. For TGA, use a URL whose path ends in `.tga`. If import fails, check the editor Console and make sure the address opens the image itself. A web page or sign-in screen will fail validation.
+
+Downloaded images and local images from outside the project are copied to `assets/textures`. The scene references the local copy and renders offline. To update an image after the original URL changes, import it again. Keep `assets` with the project when moving or distributing it.
 
 ## Drop files onto an object
 
-Drag an image or a selection of PBR images from the project's Explorer onto the visible surface of the target object in the 3D viewport. You can also drag files from the operating system's file manager onto the surface, a scene hierarchy row, or an individual map slot. Project Explorer images can be dropped onto hierarchy rows and map slots too. A viewport drop targets the object under the pointer, regardless of the current selection. Dropping onto a mesh or primitive creates and selects a Texture child, or updates its last Texture child in stable entity-ID order if one already exists. Dropping onto a Texture child updates that child. Each drop commits one undoable scene edit after validating all supplied images. Empty space does not assign a map. Editing is disabled during Play and for read-only scenes.
+Drag supported files from Explorer or the operating system onto a visible mesh surface, a Scene Explorer row, or an individual map row. Dropping onto a mesh or primitive creates or updates its Material child and selects it. Dropping onto a Material child updates its map slots. Each drop validates the supplied files before making an undoable scene edit. Editing is disabled during Play and for read-only scenes.
 
-Names containing `normal`, `rough`, `metal`, `occlusion`/`_ao`, `height`/`displacement`, `emiss`, `clearcoat`, `transmission`, `thickness`, `sheen`, `specular` or `anisotrop` select the matching map. Compound names such as `paint_clearcoat_roughness.png` select the advanced slot first. Unrecognized names use Base Color. Each slot holds one image; a later file for the same slot replaces the earlier one. Use Browse or drop onto a specific slot when a filename is ambiguous. Packed ORM images are not automatically split.
-
-## Use a Texture child
-
-Select a mesh or primitive and choose **+ Add → Texture (child of selected object)** in the scene hierarchy, or click **Add Texture child** in its Inspector. Select the new **Texture** child to browse its maps. A Texture child has no visible geometry. Drag it in the hierarchy onto another object, or onto another object's visible surface in the 3D viewport, to move its effect there.
-
-A Texture child affects its immediate parent only. Its supplied slots combine with those of other Texture children; empty slots leave other supplied maps intact. Maps do not apply recursively to siblings or nested meshes. With several Texture children, stable entity-ID order resolves duplicate slots, so use one child per object for predictable editing. The last nonempty child's UV and intensity settings apply to the combined material. Adding, editing, moving, copying and deleting children participates in the scene's undo history.
-
-Older scenes with direct texture components still render those maps for compatibility, but new surface maps are authored on Texture children. The Inspector does not expose direct texture properties on meshes or primitives.
+Names containing `normal`, `rough`, `metal`, `occlusion` or `_ao`, `height` or `displacement`, `emiss`, `clearcoat`, `transmission`, `thickness`, `sheen`, `specular` or `anisotrop` select the matching map. Compound names such as `paint_clearcoat_roughness.png` select the advanced slot first. Unrecognized names use Base Color. Each slot holds one image. For ambiguous filenames, browse or drop directly onto the intended slot.
 
 ## Map slots
 

@@ -863,23 +863,31 @@ impl AuthoringDocument {
         Ok(())
     }
 
-    /// Creates an editable Texture child, attached to the selected renderable object.
+    /// Creates a Material or Texture child attached to a renderable object.
     ///
     /// # Errors
     /// Rejects read-only documents, missing parents and non-renderable parents.
-    pub fn add_texture_child(&mut self, parent: EntityId) -> Result<EntityId, AuthoringError> {
+    pub fn add_surface_child(
+        &mut self,
+        parent: EntityId,
+        image_texture: bool,
+    ) -> Result<EntityId, AuthoringError> {
         self.ensure_writable()?;
+        let name = if image_texture { "Texture" } else { "Material" };
         let owner = self.world.snapshot(parent)?;
         if owner.mesh.is_none() && owner.primitive.is_none() {
-            return Err(WorldError::InvalidArgument(
-                "Select a mesh or primitive to add a Texture child".into(),
-            )
+            return Err(WorldError::InvalidArgument(format!(
+                "Select a mesh or primitive to add a {name} child"
+            ))
             .into());
         }
         let snapshot = EntitySnapshot {
-            name: Some("Texture".into()),
+            name: Some(name.into()),
             parent: Some(parent),
-            textures: Some(engine_world::SurfaceTextures::default()),
+            textures: Some(engine_world::SurfaceTextures {
+                image_texture: image_texture.then(engine_world::ImageTexture::default),
+                ..Default::default()
+            }),
             ..EntitySnapshot::default()
         };
         let id = snapshot.id;
@@ -2170,7 +2178,7 @@ mod agent_authoring_tests {
         let owner = document
             .add_primitive("Cube", Primitive::Cube { size: 1.0 }, None)
             .unwrap();
-        let child = document.add_texture_child(owner).unwrap();
+        let child = document.add_surface_child(owner, false).unwrap();
         assert_eq!(document.selected(), Some(child));
         let mut textures = engine_world::SurfaceTextures::default();
         textures
@@ -2182,13 +2190,38 @@ mod agent_authoring_tests {
         document.undo().unwrap();
         assert!(document.world().resolved_textures(owner).maps.is_empty());
         document.redo().unwrap();
+        // Legacy scenes used Texture as the default name for map children.
+        document.set_name(child, "Texture".into()).unwrap();
+        let image = document.add_surface_child(owner, true).unwrap();
+        let mut surface = document.world().surface_textures(image).unwrap().unwrap();
+        let overlay = engine_world::ImageTexture {
+            image: Some("assets/sticker.png".into()),
+            color: [0.8, 0.6, 0.4],
+            transparency: 0.25,
+            uv_scale: [2.0, 3.0],
+            uv_offset: [0.1, 0.2],
+        };
+        surface.image_texture = Some(overlay.clone());
+        document.set_textures(image, Some(surface)).unwrap();
+        document.undo().unwrap();
+        assert_eq!(document.world().resolved_textures(owner), textures);
+        document.redo().unwrap();
+        textures.image_texture = Some(overlay);
         document.save().unwrap();
         let mut reopened = AuthoringDocument::open(project, true).unwrap();
         assert_eq!(reopened.world().resolved_textures(owner), textures);
-        assert!(reopened.add_texture_child(owner).is_err());
+        assert_eq!(
+            reopened.world().snapshot(child).unwrap().name.as_deref(),
+            Some("Material")
+        );
+        assert_eq!(
+            reopened.world().snapshot(image).unwrap().name.as_deref(),
+            Some("Texture")
+        );
+        assert!(reopened.add_surface_child(owner, false).is_err());
         assert!(reopened.set_textures(child, None).is_err());
         let folder = document.add_folder(None).unwrap();
-        assert!(document.add_texture_child(folder).is_err());
+        assert!(document.add_surface_child(folder, false).is_err());
     }
 }
 

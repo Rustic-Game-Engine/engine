@@ -108,11 +108,12 @@ struct Light {
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<uniform> frame_lighting: FrameLighting;
-struct Surface { uv: vec4<f32>, strength: vec4<f32>, mask: vec4<u32>,base_color:vec4<f32>,emissive_color:vec4<f32>,factors:vec4<f32> };
+struct Surface { uv: vec4<f32>, strength: vec4<f32>, mask: vec4<u32>,base_color:vec4<f32>,emissive_color:vec4<f32>,factors:vec4<f32>,overlay_uv:vec4<f32>,overlay_color:vec4<f32> };
 @group(1) @binding(0) var maps: texture_2d_array<f32>;
 @group(1) @binding(1) var map_sampler: sampler;
 @group(1) @binding(2) var<uniform> surface: Surface;
 @group(1) @binding(3) var effect_maps:texture_2d_array<f32>;
+@group(1) @binding(4) var image_texture: texture_2d<f32>;
 @group(2) @binding(0) var probe_map0:texture_2d<f32>;
 @group(2) @binding(1) var probe_map1:texture_2d<f32>;
 @group(2) @binding(2) var probe_map2:texture_2d<f32>;
@@ -136,6 +137,7 @@ struct VertexOutput {
     @location(1) world_position: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) local_position:vec3<f32>,
+    @location(4) overlay_uv: vec2<f32>,
 };
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
@@ -144,6 +146,7 @@ struct VertexOutput {
     output.uv = vec2<f32>(uv.x*cosine-uv.y*sine,uv.x*sine+uv.y*cosine)+vec2<f32>(0.5);
     output.uv = (output.uv * surface.uv.xy + surface.uv.zw) * uniforms.surface_uv.xy + uniforms.surface_uv.zw;
     let base_uv=input.uv*surface.uv.xy+surface.uv.zw;output.local_position=vec3<f32>(base_uv,0.);let geometry_uv=effect_texcoord(output.uv,base_uv);
+    output.overlay_uv = input.uv * surface.overlay_uv.xy + surface.overlay_uv.zw;
     var position = input.position+uniforms.wind.xyz*input.position.y*input.position.y;
     if uniforms.lighting.y < 0.5 && has_map(5u) {
         position += input.normal * (sample_map(5u, geometry_uv, vec4<f32>(0.5)).r - 0.5) * surface.strength.x;
@@ -227,6 +230,14 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     // Authored material factors are linear (including glTF baseColorFactor).
     // Color textures are decoded on upload; do not decode either factor twice.
     var color = uniforms.color * surface.base_color * sample_map(0u, input.uv, vec4<f32>(1.0));
+    if surface.overlay_color.a > 0.0 {
+        let overlay = textureSampleLevel(image_texture, map_sampler, input.overlay_uv, 0.0);
+        let opacity = surface.overlay_color.a;
+        color = vec4<f32>(
+            color.rgb * (1.0 - overlay.a * opacity) + overlay.rgb * surface.overlay_color.rgb * opacity,
+            color.a,
+        );
+    }
     let influence=select(1.,textureSampleLevel(effect_maps,map_sampler,input.local_position.xy,1,0.).r,uniforms.effect_options.y>0.5);color*=mix(vec4<f32>(1.),uniforms.effect_color,influence);
     if uniforms.effect.z > 0.5 {let edge=min(min(input.uv.x,1.-input.uv.x),min(input.uv.y,1.-input.uv.y));color.a*=smoothstep(0.,max(uniforms.effect.y,0.001),edge);color.a*=smoothstep(uniforms.effect_misc.y,min(1.,uniforms.effect_misc.y+0.1),dot(geometric * face_direction,normalize(uniforms.effect_direction.xyz+vec3<f32>(0.000001))));}
     let v = normalize(frame_lighting.camera.xyz-input.world_position+vec3<f32>(0.000001));

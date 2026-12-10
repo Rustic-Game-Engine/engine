@@ -48,7 +48,7 @@ Related: [Inspector](/docs/guides/editor/inspector), [Playtesting](/docs/guides/
 
 ## Scene objects
 
-In **Scene Explorer**, imported meshes use the same stacked-box icon as model files in **Explorer**. Built-in primitives use their own shape icons, including the 2D shapes. Folders, cameras, light types, Texture children, effect groups, individual effects and empty objects have their own icons. The **+ Add** menu shows the corresponding icons for the objects it creates.
+In **Scene Explorer**, imported meshes use the same stacked-box icon as model files in **Explorer**. Built-in primitives use their own shape icons, including the 2D shapes. Folders, cameras, light types, Material and Texture children, effect groups, individual effects and empty objects have their own icons. The **+ Add** menu shows the corresponding icons for the objects it creates.
 
 Expand the globe-icon **Workspace** group in **Scene Explorer** to see your scene objects, including lights and particle emitters. Select the sun-icon **Environment** row to edit the scene-wide lighting and time settings. **Sky** and **Fog** are under **Environment** by default. Use **+ Add → Clouds** to add clouds or **+ Add → Wind** to add scene wind.
 
@@ -59,4 +59,4 @@ World/Local space changes the active gizmo's axes without modifying the stored t
 
 ## Surface textures
 
-See [Surface textures and PBR maps](SURFACE_TEXTURES.md) for map browsing, HDR/PBR file drops, and Texture child objects.
+See [Surface textures and PBR maps](SURFACE_TEXTURES.md) for image URL imports, HDR/PBR file drops, and Material and Texture child objects.

@@ -120,7 +120,30 @@ impl TextureMap {
     }
 }
 
-/// A texture component on a mesh or a non-rendering Texture child entity.
+/// A single image applied over the parent object's base color.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageTexture {
+    pub image: Option<String>,
+    pub color: [f32; 3],
+    pub transparency: f32,
+    pub uv_scale: [f32; 2],
+    pub uv_offset: [f32; 2],
+}
+
+impl Default for ImageTexture {
+    fn default() -> Self {
+        Self {
+            image: None,
+            color: [1.0; 3],
+            transparency: 0.0,
+            uv_scale: [1.0; 2],
+            uv_offset: [0.0; 2],
+        }
+    }
+}
+
+/// Surface appearance on a mesh or on a Material or Texture child entity.
 /// Map paths are project-relative; absent slots retain neutral material defaults.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -153,6 +176,8 @@ pub struct SurfaceTextures {
     pub uv_offset: [f32; 2],
     pub height_scale: f32,
     pub emissive_strength: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_texture: Option<ImageTexture>,
 }
 impl Default for SurfaceTextures {
     fn default() -> Self {
@@ -180,6 +205,7 @@ impl Default for SurfaceTextures {
             uv_offset: [0.0; 2],
             height_scale: 0.05,
             emissive_strength: 1.0,
+            image_texture: None,
         }
     }
 }
@@ -197,6 +223,20 @@ impl SurfaceTextures {
             || !(0.0..=10000.0).contains(&self.emissive_strength)
         {
             return Err("Invalid texture scale, offset or intensity".into());
+        }
+        if let Some(texture) = &self.image_texture
+            && (texture
+                .color
+                .iter()
+                .chain([&texture.transparency])
+                .any(|v| !(0.0..=1.0).contains(v))
+                || texture
+                    .uv_scale
+                    .iter()
+                    .chain(&texture.uv_offset)
+                    .any(|v| !v.is_finite()))
+        {
+            return Err("Invalid Texture color, transparency, scale or offset".into());
         }
         if self
             .base_color
@@ -229,6 +269,11 @@ impl SurfaceTextures {
             .chain(self.effect_noise_map.iter())
             .chain(self.effect_mask_map.iter())
             .chain(self.effect_distortion_map.iter())
+            .chain(
+                self.image_texture
+                    .iter()
+                    .filter_map(|texture| texture.image.as_ref()),
+            )
         {
             if path.is_empty()
                 || path.len() > 4096

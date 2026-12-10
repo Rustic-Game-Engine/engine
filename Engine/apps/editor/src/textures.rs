@@ -4,6 +4,11 @@ use super::{
 };
 use crate::ui_theme::{property_row, property_table};
 use engine_world::TextureMap;
+use std::io::{Cursor, Read, Write};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
+
+const MAX_DOWNLOAD_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(super) fn is_texture(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -43,7 +48,28 @@ pub(super) fn import_texture(root: &Path, source: &Path) -> Result<String, Strin
     let source = source.canonicalize().map_err(|e| e.to_string())?;
     // Decode before changing the document. Never accept a broken slot silently.
     let reader = image::ImageReader::open(&source).map_err(|e| e.to_string())?;
-    let mut reader = reader.with_guessed_format().map_err(|e| e.to_string())?;
+    validate_image(
+        reader.with_guessed_format().map_err(|e| e.to_string())?,
+        &source.display().to_string(),
+    )?;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    if source.starts_with(root.join("assets")) {
+        return Ok(source
+            .strip_prefix(&root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/"));
+    }
+    let bytes = std::fs::read(&source).map_err(|e| e.to_string())?;
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = source.extension().unwrap_or_default().to_string_lossy();
+    store_texture(&root, &stem, &extension, &bytes)
+}
+
+fn validate_image<R: std::io::BufRead + std::io::Seek>(
+    mut reader: image::ImageReader<R>,
+    source: &str,
+) -> Result<(), String> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -51,27 +77,163 @@ pub(super) fn import_texture(root: &Path, source: &Path) -> Result<String, Strin
     reader.limits(limits);
     reader
         .decode()
-        .map_err(|e| format!("Cannot load {}: {e}", source.display()))?;
+        .map_err(|e| format!("Cannot load {source}: {e}"))?;
+    Ok(())
+}
+
+fn store_texture(root: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<String, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let destination = if source.starts_with(root.join("assets")) {
-        source
-    } else {
-        let bytes = std::fs::read(&source).map_err(|e| e.to_string())?;
-        let folder = root.join("assets/textures");
-        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-        let extension = source.extension().unwrap_or_default().to_string_lossy();
-        let destination = folder.join(format!("{stem}-{:016x}.{extension}", hash_value(&bytes)));
-        if !destination.exists() {
-            std::fs::write(&destination, bytes).map_err(|e| e.to_string())?;
-        }
-        destination
-    };
-    Ok(destination
-        .strip_prefix(root)
+    let folder = root.join("assets/textures");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    if !folder
+        .canonicalize()
         .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .replace('\\', "/"))
+        .starts_with(&root)
+    {
+        return Err("Texture asset directory leaves the project".into());
+    }
+    let name = format!("{stem}-{:016x}.{extension}", hash_value(&bytes));
+    let destination = folder.join(&name);
+    if !destination.is_file() {
+        let mut temporary = tempfile::NamedTempFile::new_in(&folder).map_err(|e| e.to_string())?;
+        temporary.write_all(bytes).map_err(|e| e.to_string())?;
+        if let Err(error) = temporary.persist_noclobber(&destination)
+            && error.error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error.to_string());
+        }
+    }
+    Ok(format!("assets/textures/{name}"))
+}
+
+fn import_texture_url(root: &Path, url: &str) -> Result<String, String> {
+    let uri = url
+        .parse::<ureq::http::Uri>()
+        .map_err(|_| "Enter a valid image URL")?;
+    if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.host().is_none() {
+        return Err("Enter an HTTP or HTTPS image URL".into());
+    }
+    let tga = Path::new(uri.path())
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("tga"));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into();
+    let mut response = agent
+        .get(uri)
+        .call()
+        .map_err(|error| format!("Image download failed: {error}"))?;
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(MAX_DOWNLOAD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Image download failed: {error}"))?;
+    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+        return Err("Image download exceeds 32 MiB".into());
+    }
+    let format = image::guess_format(&bytes)
+        .ok()
+        .or(tga.then_some(image::ImageFormat::Tga));
+    let (format, extension) = match format {
+        Some(format @ image::ImageFormat::Png) => (format, "png"),
+        Some(format @ image::ImageFormat::Jpeg) => (format, "jpg"),
+        Some(format @ image::ImageFormat::Tga) => (format, "tga"),
+        Some(format @ image::ImageFormat::Hdr) => (format, "hdr"),
+        _ => return Err("URL must return a PNG, JPEG, TGA or Radiance HDR image".into()),
+    };
+    validate_image(
+        image::ImageReader::with_format(Cursor::new(&bytes), format),
+        "downloaded image",
+    )?;
+    store_texture(root, "download", extension, &bytes)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TextureSlot {
+    Map(TextureMap),
+    Image,
+}
+
+impl TextureSlot {
+    fn path(self, surface: &engine_world::SurfaceTextures) -> Option<&String> {
+        match self {
+            Self::Map(kind) => surface.maps.get(&kind),
+            Self::Image => surface.image_texture.as_ref()?.image.as_ref(),
+        }
+    }
+
+    fn set(self, surface: &mut engine_world::SurfaceTextures, path: Option<String>) {
+        match self {
+            Self::Map(kind) => {
+                if let Some(path) = path {
+                    surface.maps.insert(kind, path);
+                } else {
+                    surface.maps.remove(&kind);
+                }
+            }
+            Self::Image => {
+                if let Some(texture) = &mut surface.image_texture {
+                    texture.image = path;
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct TextureImport {
+    entity: EntityId,
+    scene: PathBuf,
+    slot: TextureSlot,
+    previous: Option<String>,
+    result: Receiver<Result<String, String>>,
+}
+
+impl super::EditorApp {
+    pub(super) fn finish_texture_import(&mut self) {
+        let Some(import) = self.texture_import.take() else {
+            return;
+        };
+        let result = match import.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => {
+                self.texture_import = Some(import);
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("Image download stopped unexpectedly".into()),
+        };
+        let result = result.and_then(|path| {
+            if self.play.is_some() || self.document.scene_path() != import.scene {
+                return Err(
+                    "Image downloaded. Reimport it in the original scene while editing.".into(),
+                );
+            }
+            let mut surface = self
+                .document
+                .world()
+                .surface_textures(import.entity)
+                .map_err(|e| e.to_string())?
+                .ok_or("The image target was removed during download")?;
+            if matches!(import.slot, TextureSlot::Image) != surface.image_texture.is_some() {
+                return Err("The image target changed during download".into());
+            }
+            if import.slot.path(&surface) != import.previous.as_ref() {
+                return Err("The image slot changed during download".into());
+            }
+            import.slot.set(&mut surface, Some(path));
+            self.document
+                .set_textures(import.entity, Some(surface))
+                .map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(()) => self.refresh_preview(),
+            Err(error) => self
+                .console
+                .push(simple_console(Severity::Error, "textures", error)),
+        }
+    }
 }
 
 impl EditorViewer<'_> {
@@ -138,14 +300,20 @@ impl EditorViewer<'_> {
         if renderable {
             ui.separator();
             ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
-                if ui.button("Add Texture child").clicked() {
-                    let result = self
-                        .document
-                        .add_texture_child(snapshot.id)
-                        .map(|_| ())
-                        .map_err(|e| e.to_string());
-                    self.texture_result(result);
-                }
+                ui.horizontal_wrapped(|ui| {
+                    for (label, image) in
+                        [("Add Material child", false), ("Add Texture child", true)]
+                    {
+                        if ui.button(label).clicked() {
+                            let result = self
+                                .document
+                                .add_surface_child(snapshot.id, image)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string());
+                            self.texture_result(result);
+                        }
+                    }
+                });
             });
             return;
         }
@@ -153,10 +321,30 @@ impl EditorViewer<'_> {
             return;
         };
         ui.separator();
-        ui.heading("Surface textures");
-        ui.small("All maps are optional. Browse or drop an image onto a slot.");
+        let is_image = textures.image_texture.is_some();
+        ui.heading(if is_image {
+            "Texture"
+        } else {
+            "Surface material"
+        });
         let before = textures.clone();
         ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
+            if is_image {
+                property_table(ui, "image-texture", |ui| {
+                    self.texture_slot(ui, snapshot.id, &mut textures, TextureSlot::Image);
+                    if let Some(texture) = &mut textures.image_texture {
+                        property_row(ui, "Tint", |ui| {
+                            ui.color_edit_button_rgb(&mut texture.color)
+                        });
+                        property_row(ui, "Transparency", |ui| {
+                            ui.add(egui::Slider::new(&mut texture.transparency, 0.0..=1.0));
+                        });
+                        transform_texture_pair(ui, "UV scale", &mut texture.uv_scale);
+                        transform_texture_pair(ui, "UV offset", &mut texture.uv_offset);
+                    }
+                });
+                return;
+            }
             for (group, maps) in [
                 ("Standard maps", &TextureMap::ALL[..7]),
                 ("Advanced maps", &TextureMap::ALL[7..]),
@@ -166,67 +354,12 @@ impl EditorViewer<'_> {
                     .show(ui, |ui| {
                         property_table(ui, group, |ui| {
                             for &kind in maps {
-                                property_row(ui, kind.label(), |ui| {
-                                    let (row, payload) = ui.dnd_drop_zone::<ViewportDrop, _>(
-                                        egui::Frame::group(ui.style()),
-                                        |ui| {
-                                            ui.label(
-                                                textures
-                                                    .maps
-                                                    .get(&kind)
-                                                    .map_or("None", String::as_str),
-                                            );
-                                            ui.horizontal_wrapped(|ui| {
-                                                if ui.button("Browse…").clicked()
-                                                    && let Some(path) = rfd::FileDialog::new()
-                                                        .set_directory(self.project_root)
-                                                        .add_filter(
-                                                            "Texture image",
-                                                            &["png", "jpg", "jpeg", "tga", "hdr"],
-                                                        )
-                                                        .pick_file()
-                                                {
-                                                    match import_texture(self.project_root, &path) {
-                                                        Ok(path) => {
-                                                            textures.maps.insert(kind, path);
-                                                        }
-                                                        Err(error) => {
-                                                            self.texture_result(Err(error));
-                                                        }
-                                                    }
-                                                }
-                                                if textures.maps.contains_key(&kind)
-                                                    && ui.button("Clear").clicked()
-                                                {
-                                                    textures.maps.remove(&kind);
-                                                }
-                                            });
-                                        },
-                                    );
-                                    let mut path = payload.as_deref().and_then(|p| {
-                                        if let ViewportDrop::File(p) = p {
-                                            Some(p.clone())
-                                        } else {
-                                            None
-                                        }
-                                    });
-                                    if row.response.contains_pointer() {
-                                        let files = ui.ctx().input_mut(|i| {
-                                            std::mem::take(&mut i.raw.dropped_files)
-                                        });
-                                        path = path.or_else(|| {
-                                            files.into_iter().next().map(|f| f.path().to_path_buf())
-                                        });
-                                    }
-                                    if let Some(path) = path {
-                                        match import_texture(self.project_root, &path) {
-                                            Ok(path) => {
-                                                textures.maps.insert(kind, path);
-                                            }
-                                            Err(error) => self.texture_result(Err(error)),
-                                        }
-                                    }
-                                });
+                                self.texture_slot(
+                                    ui,
+                                    snapshot.id,
+                                    &mut textures,
+                                    TextureSlot::Map(kind),
+                                );
                             }
                         });
                     });
@@ -259,6 +392,113 @@ impl EditorViewer<'_> {
         }
         ui.small("Applies to the immediate parent object only.");
     }
+
+    fn texture_slot(
+        &mut self,
+        ui: &mut egui::Ui,
+        entity: EntityId,
+        surface: &mut engine_world::SurfaceTextures,
+        slot: TextureSlot,
+    ) {
+        let label = match slot {
+            TextureSlot::Map(kind) => kind.label(),
+            TextureSlot::Image => "Image",
+        };
+        property_row(ui, label, |ui| {
+            ui.push_id((entity, slot), |ui| {
+                let (row, payload) =
+                    ui.dnd_drop_zone::<ViewportDrop, _>(egui::Frame::group(ui.style()), |ui| {
+                        let path = slot.path(surface);
+                        ui.label(path.map_or("None", String::as_str));
+                        let has_image = path.is_some();
+                        let mut file = None;
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Browse…").clicked() {
+                                file = rfd::FileDialog::new()
+                                    .set_directory(self.project_root)
+                                    .add_filter(
+                                        "Texture image",
+                                        &["png", "jpg", "jpeg", "tga", "hdr"],
+                                    )
+                                    .pick_file();
+                            }
+                            if has_image && ui.button("Clear").clicked() {
+                                slot.set(surface, None);
+                            }
+                        });
+                        egui::CollapsingHeader::new("Import from URL").show(ui, |ui| {
+                            self.texture_url_field(ui, entity, surface, slot);
+                        });
+                        file
+                    });
+                let mut file = row.inner.or_else(|| match payload.as_deref() {
+                    Some(ViewportDrop::File(path)) => Some(path.clone()),
+                    Some(ViewportDrop::Entries(paths)) => match paths.as_slice() {
+                        [path] => Some(path.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                if row.response.contains_pointer() {
+                    let files = ui
+                        .ctx()
+                        .input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+                    file =
+                        file.or_else(|| files.into_iter().next().map(|f| f.path().to_path_buf()));
+                }
+                if let Some(file) = file {
+                    match import_texture(self.project_root, &file) {
+                        Ok(path) => slot.set(surface, Some(path)),
+                        Err(error) => self.texture_result(Err(error)),
+                    }
+                }
+            });
+        });
+    }
+
+    fn texture_url_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        entity: EntityId,
+        surface: &engine_world::SurfaceTextures,
+        slot: TextureSlot,
+    ) {
+        let id = ui.id().with("texture-url");
+        let mut url = ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_default());
+        ui.add(egui::TextEdit::singleline(&mut url).hint_text("https://example.com/image.png"));
+        let pending = self.texture_import.is_some();
+        if ui
+            .add_enabled(
+                !pending && !url.trim().is_empty(),
+                egui::Button::new("Import"),
+            )
+            .clicked()
+        {
+            let (sender, result) = channel();
+            let ctx = ui.ctx().clone();
+            let root = self.project_root.to_path_buf();
+            let address = url.trim().to_owned();
+            std::thread::spawn(move || {
+                let _ = sender.send(import_texture_url(&root, &address));
+                ctx.request_repaint();
+            });
+            *self.texture_import = Some(TextureImport {
+                entity,
+                scene: self.document.scene_path().to_path_buf(),
+                slot,
+                previous: slot.path(surface).cloned(),
+                result,
+            });
+        }
+        if self
+            .texture_import
+            .as_ref()
+            .is_some_and(|import| import.entity == entity && import.slot == slot)
+        {
+            ui.spinner();
+        }
+        ui.data_mut(|data| data.insert_temp(id, url));
+    }
 }
 /// Validate a complete drop before committing one child creation or map edit.
 fn assign_files(
@@ -275,10 +515,10 @@ fn assign_files(
         .snapshot(entity)
         .map_err(|e| e.to_string())?;
     if s.mesh.is_none() && s.primitive.is_none() && s.textures.is_none() {
-        return Err("Choose a mesh, primitive or Texture child".into());
+        return Err("Choose a mesh, primitive, Material or Texture child".into());
     }
     let renderable = s.mesh.is_some() || s.primitive.is_some();
-    // Reuse the final Texture child in resolution order so repeated drops
+    // Reuse the final Material child in resolution order so repeated drops
     // replace supplied slots while preserving the other maps and controls.
     let target = if renderable {
         document
@@ -288,7 +528,12 @@ fn assign_files(
             .iter()
             .filter_map(|id| document.world().snapshot(*id).ok())
             .rfind(|child| {
-                child.mesh.is_none() && child.primitive.is_none() && child.textures.is_some()
+                child.mesh.is_none()
+                    && child.primitive.is_none()
+                    && child
+                        .textures
+                        .as_ref()
+                        .is_some_and(|surface| surface.image_texture.is_none())
             })
     } else {
         Some(s)
@@ -297,11 +542,18 @@ fn assign_files(
         .as_ref()
         .and_then(|child| child.textures.clone())
         .unwrap_or_default();
-    for path in paths {
-        let relative = import_texture(root, path)?;
-        textures
-            .maps
-            .insert(TextureMap::from_filename(path), relative);
+    if let Some(texture) = &mut textures.image_texture {
+        let [path] = paths else {
+            return Err("A Texture child accepts one image".into());
+        };
+        texture.image = Some(import_texture(root, path)?);
+    } else {
+        for path in paths {
+            let relative = import_texture(root, path)?;
+            textures
+                .maps
+                .insert(TextureMap::from_filename(path), relative);
+        }
     }
     if let Some(target) = target {
         document
@@ -312,14 +564,14 @@ fn assign_files(
     } else {
         let snapshot = engine_world::EntitySnapshot {
             parent: Some(entity),
-            name: Some("Texture".into()),
+            name: Some("Material".into()),
             textures: Some(textures),
             ..Default::default()
         };
         let id = snapshot.id;
         document
             .edit_transaction(
-                "Drop Texture child",
+                "Drop Material child",
                 vec![engine_world::SceneEdit::Create { snapshot }],
             )
             .map_err(|e| e.to_string())?;
@@ -342,7 +594,7 @@ fn transform_texture_pair(ui: &mut egui::Ui, label: &str, values: &mut [f32; 2])
 mod tests {
     use super::*;
     #[test]
-    fn surface_controls_belong_only_to_texture_objects_in_both_themes() {
+    fn material_and_texture_children_show_their_own_controls_in_both_themes() {
         use crate::*;
         let temporary = tempfile::tempdir().unwrap();
         let project = Project::create(
@@ -359,13 +611,16 @@ mod tests {
         document
             .set_textures(owner, Some(engine_world::SurfaceTextures::default()))
             .unwrap();
-        let child = document.add_texture_child(owner).unwrap();
+        let child = document.add_surface_child(owner, false).unwrap();
+        let image = document.add_surface_child(owner, true).unwrap();
+        let image = document.world().snapshot(image).unwrap();
         let owner = document.world().snapshot(owner).unwrap();
         let child = document.world().snapshot(child).unwrap();
         let root = document.project().root().to_path_buf();
         let mut action = None;
         let mut viewer = EditorViewer {
             document: &mut document,
+            texture_import: &mut None,
             environment_selection: &mut None,
             project_root: &root,
             console: &mut RuntimeConsole::default(),
@@ -397,7 +652,11 @@ mod tests {
             } else {
                 egui::Visuals::light()
             });
-            for (snapshot, expected) in [(&owner, false), (&child, true)] {
+            for (snapshot, material, texture) in [
+                (&owner, false, false),
+                (&child, true, false),
+                (&image, false, true),
+            ] {
                 let mut output = context.run_ui(egui::RawInput::default(), |ui| {
                     viewer.texture_inspector(ui, snapshot);
                 });
@@ -405,9 +664,12 @@ mod tests {
                 let visible = |label: &str| {
                     output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.job.text == label))
                 };
-                assert_eq!(visible("Surface textures"), expected);
-                assert_eq!(visible("UV scale"), expected);
-                assert_eq!(visible("Add Texture child"), !expected);
+                assert_eq!(visible("Surface material"), material);
+                assert_eq!(visible("Tint"), texture);
+                assert_eq!(visible("Transparency"), texture);
+                assert_eq!(visible("UV scale"), material || texture);
+                assert_eq!(visible("Add Material child"), !material && !texture);
+                assert_eq!(visible("Add Texture child"), !material && !texture);
             }
         }
     }
@@ -475,6 +737,47 @@ mod tests {
         let mut reopened = engine_editor::AuthoringDocument::open(project, true).unwrap();
         assert_eq!(reopened.world().surface_textures(child).unwrap(), before);
         assert!(assign_files(&mut reopened, &root, child, &[image]).is_err());
+    }
+
+    #[test]
+    fn url_import_validates_content_and_saves_a_project_asset() {
+        use image::ImageEncoder as _;
+        use std::io::{BufRead as _, BufReader};
+        use std::net::TcpListener;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[51, 102, 153, 200], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for body in [png.as_slice(), b"<html>not an image</html>"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len(),
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        let url = format!("http://{address}/image?format=png");
+        let path = import_texture_url(root.path(), &url).unwrap();
+        assert!(import_texture_url(root.path(), &url).is_err());
+        server.join().unwrap();
+        assert!(path.starts_with("assets/textures/"));
+        assert_eq!(Path::new(&path).extension().unwrap(), "png");
+        let image = image::open(root.path().join(path)).unwrap().into_rgba8();
+        assert_eq!(image[(0, 0)].0, [51, 102, 153, 200]);
+        assert!(import_texture_url(root.path(), "file:///image.png").is_err());
     }
 
     #[test]

@@ -1757,7 +1757,7 @@ impl SceneWorld {
         Ok(self.ecs.get::<crate::SurfaceTextures>(entity).cloned())
     }
 
-    /// Resolves direct maps followed by immediate Texture children in stable ID order.
+    /// Resolves direct maps followed by immediate Material and Texture children in ID order.
     /// Children override only slots they supply; maps never leak to siblings or descendants.
     pub fn resolved_textures(&self, id: EntityId) -> crate::SurfaceTextures {
         let mut result = self.surface_textures(id).ok().flatten().unwrap_or_default();
@@ -1769,14 +1769,18 @@ impl SceneWorld {
                     continue;
                 }
                 if let Ok(Some(value)) = self.surface_textures(*child) {
-                    if value.maps.is_empty() {
-                        continue;
+                    if let Some(texture) = value.image_texture
+                        && texture.image.is_some()
+                    {
+                        result.image_texture = Some(texture);
                     }
-                    result.maps.extend(value.maps);
-                    result.uv_scale = value.uv_scale;
-                    result.uv_offset = value.uv_offset;
-                    result.height_scale = value.height_scale;
-                    result.emissive_strength = value.emissive_strength;
+                    if !value.maps.is_empty() {
+                        result.maps.extend(value.maps);
+                        result.uv_scale = value.uv_scale;
+                        result.uv_offset = value.uv_offset;
+                        result.height_scale = value.height_scale;
+                        result.emissive_strength = value.emissive_strength;
+                    }
                 }
             }
         }

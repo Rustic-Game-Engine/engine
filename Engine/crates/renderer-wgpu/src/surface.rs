@@ -60,6 +60,16 @@ impl SurfaceCache {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         Self {
@@ -129,6 +139,26 @@ pub(super) fn load(root: &Path, relative: &str) -> Result<image::Rgba32FImage, R
         .map_err(|e| fail(e.to_string()))?
         .to_rgba32f())
 }
+
+fn load_color(
+    root: &Path,
+    path: &str,
+    is_color: bool,
+) -> Result<image::Rgba32FImage, RendererError> {
+    let mut image = load(root, path)?;
+    if is_color && !path.to_ascii_lowercase().ends_with(".hdr") {
+        for pixel in image.pixels_mut() {
+            for v in &mut pixel.0[..3] {
+                *v = if *v <= 0.04045 {
+                    *v / 12.92
+                } else {
+                    ((*v + 0.055) / 1.055).powf(2.4)
+                };
+            }
+        }
+    }
+    Ok(image)
+}
 #[allow(
     clippy::too_many_lines,
     reason = "texture, sampler and uniform descriptors form one GPU upload"
@@ -144,22 +174,13 @@ fn upload(
     let mut images = Vec::new();
     let mut size = [1, 1];
     let mut mask = 0u32;
+    let overlay = material.image_texture.as_ref();
     for (i, kind) in TextureMap::ALL.iter().enumerate() {
         let Some(path) = material.maps.get(kind) else {
             continue;
         };
-        let mut image = load(root, path)?;
-        if kind.is_color() && !path.to_ascii_lowercase().ends_with(".hdr") {
-            for pixel in image.pixels_mut() {
-                for v in &mut pixel.0[..3] {
-                    *v = if *v <= 0.04045 {
-                        *v / 12.92
-                    } else {
-                        ((*v + 0.055) / 1.055).powf(2.4)
-                    };
-                }
-            }
-        }
+        let is_color = kind.is_color();
+        let image = load_color(root, path, is_color)?;
         // Bound GPU residency per material; authoring retains the original files.
         size[0] = size[0].max(image.width().min(1024));
         size[1] = size[1].max(image.height().min(1024));
@@ -202,49 +223,41 @@ fn upload(
         view_formats: &[],
     });
     for (i, image) in images {
-        let image = image::imageops::resize(
-            &image,
-            size[0],
-            size[1],
-            image::imageops::FilterType::Triangle,
-        );
-        let bytes: Vec<_> = image
-            .as_raw()
-            .iter()
-            .flat_map(|v| {
-                half::f16::from_f32(if v.is_finite() {
-                    v.clamp(-65504.0, 65504.0)
-                } else {
-                    0.0
-                })
-                .to_le_bytes()
-            })
-            .collect();
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: u32::try_from(i).unwrap_or(0),
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size[0] * 8),
-                rows_per_image: Some(size[1]),
-            },
-            wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-        );
+        upload_image(queue, &texture, &image, size, u32::try_from(i).unwrap_or(0));
+    }
+    let mut overlay_image = overlay
+        .and_then(|overlay| overlay.image.as_ref())
+        .map(|path| load_color(root, path, true))
+        .transpose()?;
+    let overlay_size = overlay_image.as_ref().map_or([1, 1], |image| {
+        [image.width().min(1024), image.height().min(1024)]
+    });
+    let overlay_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("image texture"),
+        size: wgpu::Extent3d {
+            width: overlay_size[0],
+            height: overlay_size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    if let Some(image) = &mut overlay_image {
+        // Resample in premultiplied form to preserve the color of transparent edges.
+        for pixel in image.pixels_mut() {
+            let alpha = pixel.0[3];
+            for channel in &mut pixel.0[..3] {
+                *channel *= alpha;
+            }
+        }
+        upload_image(queue, &overlay_texture, image, overlay_size, 0);
     }
     let effect_view = upload_effect_maps(device, queue, root, material)?;
+    let overlay_view = overlay_texture.create_view(&wgpu::TextureViewDescriptor::default());
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("surface repeat"),
@@ -283,6 +296,22 @@ fn upload(
         if material.pbr { 1.0 } else { 0.0 },
         material.alpha_cutoff.unwrap_or(-1.0),
     ]));
+    let defaults = engine_world::ImageTexture::default();
+    let overlay = overlay.unwrap_or(&defaults);
+    bytes.extend(f32_bytes(&[
+        overlay.uv_scale[0],
+        overlay.uv_scale[1],
+        overlay.uv_offset[0],
+        overlay.uv_offset[1],
+        overlay.color[0],
+        overlay.color[1],
+        overlay.color[2],
+        if overlay_image.is_some() {
+            1.0 - overlay.transparency
+        } else {
+            0.0
+        },
+    ]));
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("surface settings"),
         contents: &bytes,
@@ -308,8 +337,62 @@ fn upload(
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(&effect_view),
             },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&overlay_view),
+            },
         ],
     }))
+}
+
+fn upload_image(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    image: &image::Rgba32FImage,
+    size: [u32; 2],
+    layer: u32,
+) {
+    let image = image::imageops::resize(
+        image,
+        size[0],
+        size[1],
+        image::imageops::FilterType::Triangle,
+    );
+    let bytes: Vec<_> = image
+        .as_raw()
+        .iter()
+        .flat_map(|v| {
+            half::f16::from_f32(if v.is_finite() {
+                v.clamp(-65504.0, 65504.0)
+            } else {
+                0.0
+            })
+            .to_le_bytes()
+        })
+        .collect();
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size[0] * 8),
+            rows_per_image: Some(size[1]),
+        },
+        wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 #[cfg(test)]
@@ -416,6 +499,23 @@ mod tests {
             color[2] > 150 && color[0] < 8,
             "UV offset sample: {color:?}"
         );
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255u8, 255, 255, 128]))
+            .save(directory.path().join("overlay.png"))
+            .unwrap();
+        let mut overlay = engine_world::ImageTexture {
+            image: Some("overlay.png".into()),
+            color: [1.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        scene.meshes[0].textures.image_texture = Some(overlay.clone());
+        let blended = center(&renderer.render(33, 33, &scene).unwrap().unwrap());
+        assert!(blended[0] > 100 && blended[1] < 8 && blended[2] < color[2] && blended[2] > 100);
+        overlay.transparency = 1.0;
+        scene.meshes[0].textures.image_texture = Some(overlay);
+        assert_eq!(
+            center(&renderer.render(33, 33, &scene).unwrap().unwrap()),
+            color
+        );
         // A real stable-ID mask controls coverage and source edits invalidate its atlas.
         let target = engine_world::EntityId::new();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -504,6 +604,12 @@ fn source_stamps(root: &Path, material: &SurfaceTextures) -> Vec<SourceStamp> {
         .chain(material.effect_noise_map.iter())
         .chain(material.effect_mask_map.iter())
         .chain(material.effect_distortion_map.iter())
+        .chain(
+            material
+                .image_texture
+                .iter()
+                .filter_map(|texture| texture.image.as_ref()),
+        )
         .map(|path| {
             let metadata = std::fs::metadata(root.join(path)).ok();
             (
