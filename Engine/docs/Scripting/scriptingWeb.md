@@ -156,7 +156,7 @@ Start with a file such as `ui/hud.html`:
    stays the same. The editor excludes the element itself, its descendants, and
    parents that cannot legally contain it, such as images or buttons containing panels.
 
-Properties are grouped into **Layout**, **Text**, **Appearance**, **Layer order**,
+Each section shows property names and values in two columns. Properties are grouped into **Layout**, **Text**, **Appearance**, **Layer order**,
 and **HTML attributes**. Layout has **X position**, **Y position**, **Width**, and
 **Height**, in pixels. The canvas **Move** and **Scale** handles still work.
 **Layer order** includes numeric order and **Send to back / Bring to front**;

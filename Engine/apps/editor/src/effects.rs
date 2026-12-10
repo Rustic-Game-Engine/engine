@@ -3,6 +3,7 @@
 //! Edits are decoded back into the typed component and validated by the world
 //! before they enter the document's undo history.
 
+use crate::ui_theme::{property_row, property_table, property_widget};
 use eframe::egui;
 use engine_desktop::icons::Icon;
 use engine_world::effects::EffectKind;
@@ -101,19 +102,8 @@ fn edit_value(
         {
             return edit_parameters(ui, parameters, root, references);
         }
-        if matches!(name, "source" | "source_baseline" | "child_entities" | "surface_triangles" | "mesh_spawn_triangles") { return false; }
-        if name == "end_position" {
-            let mut enabled = !value.is_null();
-            if ui.checkbox(&mut enabled, "Override end position").changed() { *value=if enabled {serde_json::json!([0.0,0.0,0.0])} else {Value::Null};return true; }
-            if !enabled {return false;}
-        }
-        if matches!(name, "start_width" | "end_width" | "expansion_speed") {
-            let mut enabled = !value.is_null();
-            if ui.checkbox(&mut enabled, format!("Override {}", label(name))).changed() {
-                *value = if enabled { Value::from(1.0) } else { Value::Null };
-                return true;
-            }
-            if !enabled { return false; }
+        if hidden_field(name) {
+            return false;
         }
         if name == "bounds" && value.is_object() && ui.button("Clear simulation bounds").clicked() {
             *value = Value::Null;
@@ -126,141 +116,12 @@ fn edit_value(
             }
             return false;
         }
-        if is_reference(name) {
-            let before = value.clone();
-            ui.horizontal(|ui| {
-                ui.label(label(name)).on_hover_text(field_hint(name));
-                egui::ComboBox::from_id_salt("entity-reference")
-                    .selected_text(
-                        references
-                            .iter()
-                            .find(|(id, _)| value.as_str() == Some(id))
-                            .map_or("None", |(_, name)| name.as_str()),
-                    )
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(value, Value::Null, "None");
-                        for (id, name) in references {
-                            ui.selectable_value(value, Value::String(id.clone()), name);
-                        }
-                    });
+        if is_property_value(name, value) {
+            return property_table(ui, "value", |ui| {
+                effect_property_row(ui, name, value, root, references, false)
             });
-            return before != *value;
-        }
-        if is_asset(name) && (value.is_null() || value.is_string()) {
-            let before = value.clone();
-            ui.horizontal(|ui| {
-                ui.label(label(name)).on_hover_text(field_hint(name));
-                ui.label(value.as_str().unwrap_or("None"));
-                if ui.button("Choose…").clicked()
-                    && let Some(path) = rfd::FileDialog::new().set_directory(root).pick_file()
-                    && let (Ok(root), Ok(path)) = (root.canonicalize(), path.canonicalize())
-                    && path.starts_with(root)
-                    && let Ok(asset_id) = ensure_asset_meta(&path)
-                    && let Ok(id) = serde_json::to_value(asset_id)
-                {
-                    *value = id;
-                }
-                if ui.button("Clear").clicked() {
-                    *value = Value::Null;
-                }
-            });
-            return before != *value;
         }
         match value {
-            Value::Bool(value) => ui.checkbox(value, label(name)).changed(),
-            Value::Number(value) => {
-                ui.horizontal(|ui| {
-                    ui.label(label(name)).on_hover_text(field_hint(name));
-                    if let Some(mut number) = value.as_u64() {
-                        let changed = ui
-                            .add(egui::DragValue::new(&mut number).speed(1.0))
-                            .changed();
-                        if changed {
-                            *value = number.into();
-                        }
-                        changed
-                    } else if let Some(mut number) = value.as_i64() {
-                        let changed = ui
-                            .add(egui::DragValue::new(&mut number).speed(1.0))
-                            .changed();
-                        if changed {
-                            *value = number.into();
-                        }
-                        changed
-                    } else {
-                        let mut number = value.as_f64().unwrap_or_default();
-                        let changed = ui
-                            .add(egui::DragValue::new(&mut number).speed(0.01))
-                            .changed();
-                        if changed && let Some(number) = serde_json::Number::from_f64(number) {
-                            *value = number;
-                        }
-                        changed
-                    }
-                })
-                .inner
-            }
-            Value::String(value) => {
-                ui.horizontal(|ui| {
-                    ui.label(label(name)).on_hover_text(field_hint(name));
-                    let choices = if name == "quality" && matches!(value.as_str(),"Discrete"|"Swept") { &["Discrete","Swept"][..] } else { enum_choices(name) };
-                    if choices.is_empty() {
-                        ui.text_edit_singleline(value).changed()
-                    } else {
-                        let before = value.clone();
-                        egui::ComboBox::from_id_salt("value")
-                            .selected_text(label(value))
-                            .show_ui(ui, |ui| {
-                                for choice in choices {
-                                    ui.selectable_value(value, (*choice).to_owned(), label(choice));
-                                }
-                            });
-                        before != *value
-                    }
-                })
-                .inner
-            }
-            Value::Array(values)
-                if values.len() >= 2
-                    && values.len() <= 4
-                    && values.iter().all(Value::is_number) =>
-            {
-                let mut numbers: Vec<f32> = values
-                    .iter()
-                    .map(|v| v.as_f64().unwrap_or_default().to_f32().unwrap_or_default())
-                    .collect();
-                let changed = ui
-                    .horizontal(|ui| {
-                        ui.label(label(name)).on_hover_text(field_hint(name));
-                        if is_color(name) && numbers.len() == 4 {
-                            let mut color = [numbers[0], numbers[1], numbers[2], numbers[3]];
-                            let changed =
-                                ui.color_edit_button_rgba_unmultiplied(&mut color).changed();
-                            numbers.copy_from_slice(&color);
-                            changed
-                        } else if is_color(name) && numbers.len() == 3 {
-                            let mut color = [numbers[0], numbers[1], numbers[2]];
-                            let changed = ui.color_edit_button_rgb(&mut color).changed();
-                            numbers.copy_from_slice(&color);
-                            changed
-                        } else {
-                            numbers.iter_mut().fold(false, |changed, number| {
-                                ui.add(egui::DragValue::new(number).speed(0.01)).changed() | changed
-                            })
-                        }
-                    })
-                    .inner;
-                if changed {
-                    for (value, number) in values.iter_mut().zip(numbers) {
-                        *value = if value.as_u64().is_some() {
-                            Value::from(number.max(0.0).to_u64().unwrap_or_default())
-                        } else {
-                            Value::from(number)
-                        };
-                    }
-                }
-                changed
-            }
             Value::Array(values) => ui
                 .collapsing(format!("{} ({})", label(name), values.len()), |ui| {
                     let mut changed = false;
@@ -359,47 +220,15 @@ fn edit_value(
                         .is_some_and(|keys| edit_key_graph(ui, keys));
                     let particle_shape = values.contains_key("rate");
                     let camera_shake = name == "CameraShake";
-                    values
-                        .iter_mut()
-                        .filter(|(field,_)| name!="ForceField" || !matches!(field.as_str(),"affect_foliage"|"affect_materials"))
-                        .fold(graph_changed, |changed, (name, value)| {
-                            if name == "shape" {
-                                let before = value.clone();
-                                ui.horizontal(|ui| {
-                                    ui.label("Shape");
-                                    egui::ComboBox::from_id_salt("shape")
-                                        .selected_text(value.as_str().unwrap_or_default())
-                                        .show_ui(ui, |ui| {
-                                            let choices: &[&str] = if particle_shape {
-                                                &[
-                                                    "Point",
-                                                    "Sphere",
-                                                    "Hemisphere",
-                                                    "Box",
-                                                    "Cone",
-                                                    "Circle",
-                                                    "Cylinder",
-                                                    "MeshSurface",
-                                                ]
-                                            } else {
-                                                &["Box", "Sphere", "Plane", "Cylinder"]
-                                            };
-                                            for choice in choices {
-                                                ui.selectable_value(
-                                                    value,
-                                                    Value::String((*choice).into()),
-                                                    *choice,
-                                                );
-                                            }
-                                        });
-                                });
-                                (before != *value) | changed
-                            } else if name == "source" {
-                                changed
-                            } else {
-                                edit_value(ui, if camera_shake && name=="blend_mode" {"shake_blend_mode"} else {name}, value, root, references) | changed
-                            }
-                        })
+                    edit_fields(
+                        ui,
+                        values.iter_mut()
+                            .filter(|(field, _)| !hidden_field(field) && (name != "ForceField" || !matches!(field.as_str(), "affect_foliage" | "affect_materials")))
+                            .map(|(field, value)| (if camera_shake && field == "blend_mode" { "shake_blend_mode" } else { field.as_str() }, value)),
+                        root,
+                        references,
+                        particle_shape,
+                    ) | graph_changed
                 };
                 if name.is_empty() {
                     edit(ui, values)
@@ -415,13 +244,251 @@ fn edit_value(
                         .unwrap_or(false)
                 }
             }
-            Value::Null => {
-                ui.weak(format!("{}: none", label(name)));
-                false
-            }
+            _ => false,
         }
     })
     .inner
+}
+
+fn hidden_field(name: &str) -> bool {
+    matches!(
+        name,
+        "source"
+            | "source_baseline"
+            | "child_entities"
+            | "surface_triangles"
+            | "mesh_spawn_triangles"
+    )
+}
+
+fn is_property_value(name: &str, value: &Value) -> bool {
+    match name {
+        "bounds" | "color_parameter" | "velocity_over_lifetime" | "parameters" => false,
+        _ => match value {
+            Value::Object(_) => false,
+            Value::Array(values) => {
+                (2..=4).contains(&values.len()) && values.iter().all(Value::is_number)
+            }
+            _ => true,
+        },
+    }
+}
+
+fn edit_fields<'a>(
+    ui: &mut egui::Ui,
+    fields: impl Iterator<Item = (&'a str, &'a mut Value)>,
+    root: &Path,
+    references: &[(String, String)],
+    particle_shape: bool,
+) -> bool {
+    let (values, sections): (Vec<_>, Vec<_>) =
+        fields.partition(|(name, value)| is_property_value(name, value));
+    let mut changed = false;
+    if !values.is_empty() {
+        property_table(ui, "fields", |ui| {
+            for (name, value) in values {
+                changed |= effect_property_row(ui, name, value, root, references, particle_shape);
+            }
+        });
+    }
+    for (name, value) in sections {
+        changed |= edit_value(ui, name, value, root, references);
+    }
+    changed
+}
+
+fn effect_property_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut Value,
+    root: &Path,
+    references: &[(String, String)],
+    particle_shape: bool,
+) -> bool {
+    property_row(ui, label(name), |ui| {
+        let response = ui.push_id(name, |ui| {
+            edit_property_value(ui, name, value, root, references, particle_shape)
+        });
+        response.response.on_hover_text(field_hint(name));
+        response.inner
+    })
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "native widgets for typed scalar, vector and reference values"
+)]
+fn edit_property_value(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut Value,
+    root: &Path,
+    references: &[(String, String)],
+    particle_shape: bool,
+) -> bool {
+    if matches!(
+        name,
+        "end_position" | "start_width" | "end_width" | "expansion_speed"
+    ) {
+        let mut enabled = !value.is_null();
+        if ui.checkbox(&mut enabled, "Override").changed() {
+            *value = if !enabled {
+                Value::Null
+            } else if name == "end_position" {
+                serde_json::json!([0.0, 0.0, 0.0])
+            } else {
+                Value::from(1.0)
+            };
+            return true;
+        }
+        if !enabled {
+            return false;
+        }
+    }
+    if name == "shape" {
+        let before = value.clone();
+        let choices = if particle_shape {
+            enum_choices(name)
+        } else {
+            &["Box", "Sphere", "Plane", "Cylinder"]
+        };
+        egui::ComboBox::from_id_salt("shape")
+            .selected_text(value.as_str().unwrap_or_default())
+            .show_ui(ui, |ui| {
+                for choice in choices {
+                    ui.selectable_value(value, Value::String((*choice).into()), *choice);
+                }
+            });
+        return before != *value;
+    }
+    if is_reference(name) {
+        let before = value.clone();
+        egui::ComboBox::from_id_salt("entity-reference")
+            .selected_text(
+                references
+                    .iter()
+                    .find(|(id, _)| value.as_str() == Some(id))
+                    .map_or("None", |(_, name)| name.as_str()),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(value, Value::Null, "None");
+                for (id, name) in references {
+                    ui.selectable_value(value, Value::String(id.clone()), name);
+                }
+            });
+        return before != *value;
+    }
+    if is_asset(name) && (value.is_null() || value.is_string()) {
+        let before = value.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(value.as_str().unwrap_or("None"));
+            if ui.button("Choose…").clicked()
+                && let Some(path) = rfd::FileDialog::new().set_directory(root).pick_file()
+                && let (Ok(root), Ok(path)) = (root.canonicalize(), path.canonicalize())
+                && path.starts_with(root)
+                && let Ok(asset_id) = ensure_asset_meta(&path)
+                && let Ok(id) = serde_json::to_value(asset_id)
+            {
+                *value = id;
+            }
+            if ui.button("Clear").clicked() {
+                *value = Value::Null;
+            }
+        });
+        return before != *value;
+    }
+    match value {
+        Value::Bool(value) => ui.checkbox(value, "").changed(),
+        Value::Number(value) => {
+            if let Some(mut number) = value.as_u64() {
+                let changed = ui
+                    .add(egui::DragValue::new(&mut number).speed(1.0))
+                    .changed();
+                if changed {
+                    *value = number.into();
+                }
+                changed
+            } else if let Some(mut number) = value.as_i64() {
+                let changed = ui
+                    .add(egui::DragValue::new(&mut number).speed(1.0))
+                    .changed();
+                if changed {
+                    *value = number.into();
+                }
+                changed
+            } else {
+                let mut number = value.as_f64().unwrap_or_default();
+                let changed = ui
+                    .add(egui::DragValue::new(&mut number).speed(0.01))
+                    .changed();
+                if changed && let Some(number) = serde_json::Number::from_f64(number) {
+                    *value = number;
+                }
+                changed
+            }
+        }
+        Value::String(value) => {
+            let choices = if name == "quality" && matches!(value.as_str(), "Discrete" | "Swept") {
+                &["Discrete", "Swept"][..]
+            } else {
+                enum_choices(name)
+            };
+            if choices.is_empty() {
+                ui.text_edit_singleline(value).changed()
+            } else {
+                let before = value.clone();
+                egui::ComboBox::from_id_salt("value")
+                    .selected_text(label(value))
+                    .show_ui(ui, |ui| {
+                        for choice in choices {
+                            ui.selectable_value(value, (*choice).to_owned(), label(choice));
+                        }
+                    });
+                before != *value
+            }
+        }
+        Value::Array(values)
+            if values.len() >= 2 && values.len() <= 4 && values.iter().all(Value::is_number) =>
+        {
+            let mut numbers: Vec<f32> = values
+                .iter()
+                .map(|v| v.as_f64().unwrap_or_default().to_f32().unwrap_or_default())
+                .collect();
+            let changed = ui
+                .horizontal_wrapped(|ui| {
+                    if is_color(name) && numbers.len() == 4 {
+                        let mut color = [numbers[0], numbers[1], numbers[2], numbers[3]];
+                        let changed = ui.color_edit_button_rgba_unmultiplied(&mut color).changed();
+                        numbers.copy_from_slice(&color);
+                        changed
+                    } else if is_color(name) && numbers.len() == 3 {
+                        let mut color = [numbers[0], numbers[1], numbers[2]];
+                        let changed = ui.color_edit_button_rgb(&mut color).changed();
+                        numbers.copy_from_slice(&color);
+                        changed
+                    } else {
+                        numbers.iter_mut().fold(false, |changed, number| {
+                            ui.add(egui::DragValue::new(number).speed(0.01)).changed() | changed
+                        })
+                    }
+                })
+                .inner;
+            if changed {
+                for (value, number) in values.iter_mut().zip(numbers) {
+                    *value = if value.as_u64().is_some() {
+                        Value::from(number.max(0.0).to_u64().unwrap_or_default())
+                    } else {
+                        Value::from(number)
+                    };
+                }
+            }
+            changed
+        }
+        _ => {
+            ui.weak("None");
+            false
+        }
+    }
 }
 
 fn is_color(name: &str) -> bool {
@@ -514,26 +581,30 @@ impl crate::EditorViewer<'_> {
                     .data_mut(|data| data.get_temp::<u8>(handle_key))
                     .unwrap_or_default();
                 let old_handle = handle;
-                egui::ComboBox::from_id_salt("effect-handle-choice")
-                    .selected_text(effect_handle_name(handle))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut handle, 0, "Entity transform");
-                        if effect_dimensions(&effect.kind).is_some()
-                            || effect.common.bounds.is_some()
-                        {
-                            ui.selectable_value(&mut handle, 1, "Emission / volume size");
-                        }
-                        if matches!(&effect.kind, EffectKind::Beam(_)) {
-                            ui.selectable_value(&mut handle, 2, "Beam start");
-                            ui.selectable_value(&mut handle, 3, "Beam end");
-                        }
-                        if matches!(
-                            &effect.kind,
-                            EffectKind::Wind(_) | EffectKind::ForceField(_)
-                        ) {
-                            ui.selectable_value(&mut handle, 4, "Force / wind direction");
-                        }
+                property_table(ui, "effect-settings", |ui| {
+                    property_row(ui, "Viewport handle", |ui| {
+                        egui::ComboBox::from_id_salt("effect-handle-choice")
+                            .selected_text(effect_handle_name(handle))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut handle, 0, "Entity transform");
+                                if effect_dimensions(&effect.kind).is_some()
+                                    || effect.common.bounds.is_some()
+                                {
+                                    ui.selectable_value(&mut handle, 1, "Emission / volume size");
+                                }
+                                if matches!(&effect.kind, EffectKind::Beam(_)) {
+                                    ui.selectable_value(&mut handle, 2, "Beam start");
+                                    ui.selectable_value(&mut handle, 3, "Beam end");
+                                }
+                                if matches!(
+                                    &effect.kind,
+                                    EffectKind::Wind(_) | EffectKind::ForceField(_)
+                                ) {
+                                    ui.selectable_value(&mut handle, 4, "Force / wind direction");
+                                }
+                            });
                     });
+                });
                 if old_handle != handle {
                     self.gizmo_widget.reset();
                 }
@@ -1770,7 +1841,6 @@ impl crate::EditorViewer<'_> {
                 let before = effect.clone();
                 ui.push_id(child.id, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut effect.common.enabled, "");
                         if ui
                             .selectable_label(
                                 false,
@@ -1790,19 +1860,26 @@ impl crate::EditorViewer<'_> {
                             delete = Some(child.id);
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.add(
+                    property_table(ui, "track-settings", |ui| {
+                        property_widget(
+                            ui,
+                            "Enabled",
+                            egui::Checkbox::new(&mut effect.common.enabled, ""),
+                        );
+                        property_widget(
+                            ui,
+                            "Start",
                             egui::DragValue::new(&mut effect.common.delay)
                                 .speed(0.01)
                                 .range(0.0..=10000.0)
-                                .prefix("Start ")
                                 .suffix(" s"),
                         );
-                        ui.add(
+                        property_widget(
+                            ui,
+                            "Duration",
                             egui::DragValue::new(&mut effect.common.duration)
                                 .speed(0.01)
                                 .range(0.01..=10000.0)
-                                .prefix("Duration ")
                                 .suffix(" s"),
                         );
                     });
@@ -2198,10 +2275,20 @@ fn edit_parameters(
         });
         ui.ctx().data_mut(|data|data.insert_temp(id,name));
         let mut remove = None;
-        for (name,value) in parameters.iter_mut() {
-            ui.horizontal(|ui| {ui.strong(name);if ui.small_button("Remove").clicked(){remove=Some(name.clone());}});
-            changed |= edit_value(ui,name,value,root,references);
-        }
+        property_table(ui, "parameters", |ui| {
+            for (name, value) in parameters.iter_mut() {
+                property_row(ui, name.as_str(), |ui| {
+                    ui.push_id(name, |ui| {
+                        if let Some((field, value)) = value.as_object_mut().and_then(|fields| fields.iter_mut().next()) {
+                            changed |= edit_property_value(ui, field, value, root, references, false);
+                        }
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(name.clone());
+                        }
+                    });
+                });
+            }
+        });
         if let Some(name)=remove {parameters.remove(&name);changed=true;}
         changed
     }).body_returned.unwrap_or(false)
@@ -2435,19 +2522,24 @@ fn edit_particle_modules(
         egui::CollapsingHeader::new(module)
             .default_open(module == "Emission")
             .show(ui, |ui| {
-                for (name, value) in fields
-                    .iter_mut()
-                    .filter(|(name, _)| particle_module(name) == module)
+                if module == "Emission"
+                    && let Some(value) = fields.get("mesh_spawn_triangles")
                 {
-                    if name == "mesh_spawn_triangles" {
-                        ui.small(format!(
-                            "{} mesh-surface triangles loaded from the assigned mesh",
-                            value.as_array().map_or(0, Vec::len)
-                        ));
-                    } else {
-                        changed |= edit_value(ui, name, value, root, references);
-                    }
+                    ui.small(format!(
+                        "{} mesh-surface triangles loaded from the assigned mesh",
+                        value.as_array().map_or(0, Vec::len)
+                    ));
                 }
+                changed |= edit_fields(
+                    ui,
+                    fields
+                        .iter_mut()
+                        .filter(|(name, _)| particle_module(name) == module && !hidden_field(name))
+                        .map(|(name, value)| (name.as_str(), value)),
+                    root,
+                    references,
+                    true,
+                );
             });
     }
     changed

@@ -11,6 +11,7 @@ mod textures;
 mod transform_widget;
 mod ui_designer;
 mod ui_theme;
+use ui_theme::{property_row, property_table, property_widget};
 mod viewport_keyboard;
 mod viewport_pointer;
 
@@ -3184,8 +3185,18 @@ impl EditorViewer<'_> {
             snapshot.scripts.clone_from(&live.scripts);
             snapshot.effect.clone_from(&live.effect);
         }
+        ui.strong("Object");
         let mut name = snapshot.name.clone().unwrap_or_else(|| "Entity".into());
-        if ui.text_edit_singleline(&mut name).changed()
+        let name_changed = property_table(ui, "object", |ui| {
+            let changed = property_row(ui, "Name", |ui| {
+                ui.text_edit_singleline(&mut name).changed()
+            });
+            property_row(ui, "ID", |ui| {
+                ui.label(egui::RichText::new(entity.to_string()).monospace().small());
+            });
+            changed
+        });
+        if name_changed
             && !self.document.is_read_only()
             && let Err(error) = self.document.set_name(entity, name)
         {
@@ -3195,25 +3206,18 @@ impl EditorViewer<'_> {
                 error.to_string(),
             ));
         }
-        ui.label(
-            egui::RichText::new(entity.to_string())
-                .monospace()
-                .small()
-                .color(ui.visuals().weak_text_color()),
-        );
         let mut transform = snapshot.local_transform;
         let mut translation = transform.translation.to_array();
         let mut rotation = rotation_degrees(transform.rotation);
         let mut scale = transform.scale.to_array();
-        ui.add_space(4.0);
-        let (changed, rotation_changed, scale_changed) =
-            ui_theme::component_card(ui, "Transform", |ui| {
-                let changed = transform_vector_row(ui, "Position", &mut translation, 0.1);
-                let rotation_changed = transform_vector_row(ui, "Rotation", &mut rotation, 0.5);
-                let scale_changed = transform_vector_row(ui, "Scale", &mut scale, 0.05);
-                (changed, rotation_changed, scale_changed)
-            })
-            .inner;
+        ui.separator();
+        ui.strong("Transform");
+        let (changed, rotation_changed, scale_changed) = property_table(ui, "transform", |ui| {
+            let changed = transform_vector_row(ui, "Position", &mut translation, 0.1);
+            let rotation_changed = transform_vector_row(ui, "Rotation", &mut rotation, 0.5);
+            let scale_changed = transform_vector_row(ui, "Scale", &mut scale, 0.05);
+            (changed, rotation_changed, scale_changed)
+        });
         if changed && !self.document.is_read_only() {
             transform.translation = translation.into();
             if let Err(error) = self.document.set_transform(entity, transform) {
@@ -3251,7 +3255,9 @@ impl EditorViewer<'_> {
             {
                 self.request_preview = true;
             }
-            if edit_camera(ui, &mut camera) && !self.document.is_read_only() {
+            if property_table(ui, "camera", |ui| edit_camera(ui, &mut camera))
+                && !self.document.is_read_only()
+            {
                 match self.document.set_camera(entity, camera) {
                     Ok(()) => self.request_preview = true,
                     Err(error) => self.console.push(simple_console(
@@ -3265,7 +3271,9 @@ impl EditorViewer<'_> {
         if let Some(mut light) = snapshot.light {
             ui.separator();
             ui_theme::section(ui, "Light", "Scene illumination");
-            if edit_light(ui, &mut light) && !self.document.is_read_only() {
+            if property_table(ui, "light", |ui| edit_light(ui, &mut light))
+                && !self.document.is_read_only()
+            {
                 match self.document.set_light(entity, light) {
                     Ok(()) => self.request_preview = true,
                     Err(error) => self.console.push(simple_console(
@@ -3275,12 +3283,14 @@ impl EditorViewer<'_> {
                     )),
                 }
             }
+            ui.label("Directional and spot lights shine along local +Z.");
+            ui.label("Intensity 0 turns this light off. Up to 32 lights per scene.");
+            ui.label("Shadow casting is not supported yet.");
         }
         if let Some(mut highlight) = snapshot.highlight {
             ui.separator();
-            let changed =
-                ui_theme::component_card(ui, "Highlight", |ui| edit_highlight(ui, &mut highlight))
-                    .inner;
+            ui.strong("Highlight");
+            let changed = property_table(ui, "highlight", |ui| edit_highlight(ui, &mut highlight));
             if changed && !self.document.is_read_only() {
                 match self.document.set_highlight(entity, highlight) {
                     Ok(()) => self.request_preview = true,
@@ -3293,63 +3303,76 @@ impl EditorViewer<'_> {
             }
         }
         if snapshot.primitive.is_some() || snapshot.mesh.is_some() {
+            ui.separator();
+            ui.strong("Part attributes");
             let mut attributes = snapshot.part_attributes;
-            ui.label("Color");
-            let mut color = attributes.color;
-            let mut attributes_changed =
-                ui.color_edit_button_rgba_unmultiplied(&mut color).changed();
-            attributes.color = color;
-            attributes_changed |= ui
-                .add(
-                    egui::DragValue::new(&mut attributes.visibility_layers)
-                        .prefix("Visibility layer mask "),
+            let attributes_changed = property_table(ui, "part-attributes", |ui| {
+                let mut changed = property_row(ui, "Color", |ui| {
+                    ui.color_edit_button_rgba_unmultiplied(&mut attributes.color)
+                        .changed()
+                });
+                changed |= property_widget(
+                    ui,
+                    "Visibility layer mask",
+                    egui::DragValue::new(&mut attributes.visibility_layers),
                 )
                 .changed();
-            attributes_changed |= ui
-                .checkbox(&mut attributes.double_sided, "Double sided")
-                .on_hover_text("Draws both the inside and outside of this shape.")
-                .changed();
-            attributes_changed |= ui
-                .checkbox(&mut attributes.can_touch, "Can touch")
-                .on_hover_text("Enables clicks, taps and collision event subscriptions. Does not affect solid response.")
-                .changed();
-            attributes_changed |= ui
-                .checkbox(&mut attributes.can_collide, "Can collide")
-                .on_hover_text("Built-in primitives collide in Play when both objects enable this.")
-                .changed();
-            attributes_changed |= ui
-                .checkbox(&mut attributes.anchored, "Anchored")
-                .on_hover_text(
-                    "Prevents gravity and collision response from moving this primitive in Play.",
-                )
-                .changed();
-            attributes_changed |= ui
-                .add(
-                    egui::DragValue::new(&mut attributes.friction)
-                        .range(0.0..=10.0)
-                        .speed(0.01)
-                        .prefix("Friction: "),
-                )
-                .changed();
-            if snapshot.primitive.is_some() {
-                attributes_changed |= ui
-                    .add(
+                for (label, value, help) in [
+                    (
+                        "Double sided",
+                        &mut attributes.double_sided,
+                        "Draws both the inside and outside of this shape.",
+                    ),
+                    (
+                        "Can touch",
+                        &mut attributes.can_touch,
+                        "Enables clicks, taps and collision event subscriptions. Does not affect solid response.",
+                    ),
+                    (
+                        "Can collide",
+                        &mut attributes.can_collide,
+                        "Built-in primitives collide in Play when both objects enable this.",
+                    ),
+                    (
+                        "Anchored",
+                        &mut attributes.anchored,
+                        "Prevents gravity and collision response from moving this primitive in Play.",
+                    ),
+                ] {
+                    changed |= property_row(ui, label, |ui| {
+                        ui.checkbox(value, "").on_hover_text(help).changed()
+                    });
+                }
+                changed |= property_row(ui, "Friction", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut attributes.friction)
+                            .range(0.0..=10.0)
+                            .speed(0.01),
+                    )
+                    .changed()
+                });
+                if snapshot.primitive.is_some() {
+                    changed |= property_widget(
+                        ui,
+                        "Wind drag",
                         egui::DragValue::new(&mut attributes.wind_drag)
                             .range(0.0..=10.0)
-                            .speed(0.01)
-                            .prefix("Wind drag: "),
+                            .speed(0.01),
                     )
                     .on_hover_text(
                         "Set above zero to let scene wind move this unanchored primitive in Play.",
                     )
                     .changed();
-            }
-            ui.label(format!(
-                "Parent: {}",
-                snapshot
-                    .parent
-                    .map_or_else(|| "Scene root".into(), |id| id.to_string())
-            ));
+                }
+                property_row(ui, "Parent", |ui| {
+                    ui.label(
+                        snapshot
+                            .parent
+                            .map_or_else(|| "Scene root".into(), |id| id.to_string()),
+                    );
+                });
+                changed
+            });
             if attributes_changed
                 && !self.document.is_read_only()
                 && self
@@ -3363,7 +3386,7 @@ impl EditorViewer<'_> {
         if let Some(mut primitive) = snapshot.primitive.clone() {
             ui.separator();
             ui_theme::section(ui, "Geometry", "Parametric primitive");
-            if ui_theme::property_grid(ui, |ui| edit_primitive(ui, &mut primitive)).inner
+            if property_table(ui, "geometry", |ui| edit_primitive(ui, &mut primitive))
                 && !self.document.is_read_only()
             {
                 match self.document.set_primitive(entity, primitive) {
@@ -3407,39 +3430,47 @@ impl EditorViewer<'_> {
     }
 
     fn wind_inspector(ui: &mut egui::Ui, wind: &mut engine_world::SceneWind) {
-        ui.checkbox(&mut wind.enabled, "Enable wind");
-        ui.add_enabled_ui(wind.enabled, |ui| {
-            egui::Grid::new("wind-ranges").show(ui, |ui| {
-                let [minimum, maximum] = &mut wind.strength;
-                ui.label("Strength");
-                ui.add(
-                    egui::DragValue::new(minimum)
-                        .range(0.0..=*maximum)
-                        .speed(0.1)
-                        .suffix(" m/s"),
-                );
-                ui.add(
-                    egui::DragValue::new(maximum)
-                        .range(*minimum..=100.0)
-                        .speed(0.1)
-                        .suffix(" m/s"),
-                );
-                ui.end_row();
-                ui.label("Direction");
-                for bearing in &mut wind.direction {
-                    ui.add(
-                        egui::DragValue::new(bearing)
-                            .range(0.0..=360.0)
-                            .speed(0.5)
-                            .suffix("°"),
-                    );
-                }
-                ui.end_row();
-            });
-            ui.weak(
-                "Use equal endpoints for steady wind. Direction runs clockwise from −Z toward +X.",
+        property_table(ui, "wind", |ui| {
+            property_widget(
+                ui,
+                "Enable wind",
+                egui::Checkbox::new(&mut wind.enabled, ""),
             );
+            property_row(ui, "Strength", |ui| {
+                let [minimum, maximum] = &mut wind.strength;
+                ui.add_enabled_ui(wind.enabled, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::DragValue::new(minimum)
+                                .range(0.0..=*maximum)
+                                .speed(0.1)
+                                .suffix(" m/s"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(maximum)
+                                .range(*minimum..=100.0)
+                                .speed(0.1)
+                                .suffix(" m/s"),
+                        );
+                    });
+                });
+            });
+            property_row(ui, "Direction", |ui| {
+                ui.add_enabled_ui(wind.enabled, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for bearing in &mut wind.direction {
+                            ui.add(
+                                egui::DragValue::new(bearing)
+                                    .range(0.0..=360.0)
+                                    .speed(0.5)
+                                    .suffix("°"),
+                            );
+                        }
+                    });
+                });
+            });
         });
+        ui.weak("Use equal endpoints for steady wind. Direction runs clockwise from −Z toward +X.");
     }
 
     fn apply_environment(&mut self, env: engine_world::SceneEnvironment) -> bool {
@@ -3460,23 +3491,44 @@ impl EditorViewer<'_> {
     }
 
     fn environment_settings(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
-        ui.checkbox(&mut env.enabled, "Enable custom environment");
+        property_table(ui, "environment-enabled", |ui| {
+            property_widget(
+                ui,
+                "Enable custom environment",
+                egui::Checkbox::new(&mut env.enabled, ""),
+            );
+        });
         Self::time_inspector(ui, env);
-        ui.horizontal(|ui| {
-            ui.label("Ambient color");
-            ui.color_edit_button_rgb(&mut env.ambient_color);
-        });
-        ui.add(egui::Slider::new(&mut env.ambient_intensity, 0.0..=5.0).text("Ambient intensity"));
-        ui.horizontal(|ui| {
-            ui.label("Sun color");
-            ui.color_edit_button_rgb(&mut env.sun_color);
-        });
-        ui.add(egui::Slider::new(&mut env.sun_intensity, 0.0..=10.0).text("Sun intensity"));
-        ui.label("Direction towards sun (X, Y, Z)");
-        ui.horizontal(|ui| {
-            for v in &mut env.sun_direction {
-                ui.add(egui::DragValue::new(v).speed(0.01).range(-1.0..=1.0));
-            }
+        property_table(ui, "environment-lighting", |ui| {
+            property_row(ui, "Ambient color", |ui| {
+                ui.color_edit_button_rgb(&mut env.ambient_color)
+            });
+            property_widget(
+                ui,
+                "Ambient intensity",
+                egui::Slider::new(&mut env.ambient_intensity, 0.0..=5.0),
+            );
+            property_row(ui, "Sun color", |ui| {
+                ui.color_edit_button_rgb(&mut env.sun_color)
+            });
+            property_widget(
+                ui,
+                "Sun intensity",
+                egui::Slider::new(&mut env.sun_intensity, 0.0..=10.0),
+            );
+            property_row(ui, "Direction towards sun", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (axis, value) in ["X ", "Y ", "Z "].into_iter().zip(&mut env.sun_direction)
+                    {
+                        ui.add(
+                            egui::DragValue::new(value)
+                                .speed(0.01)
+                                .range(-1.0..=1.0)
+                                .prefix(axis),
+                        );
+                    }
+                });
+            });
         });
         if ui.button("Reset environment").clicked() {
             *env = engine_world::SceneEnvironment::default();
@@ -3484,65 +3536,89 @@ impl EditorViewer<'_> {
     }
 
     fn sky_inspector(&mut self, ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
-        let mut show_sky = !env.sky_hidden;
-        ui.checkbox(&mut show_sky, "Show sky");
-        env.sky_hidden = !show_sky;
-        ui.checkbox(&mut env.sky_procedural, "Use daylight sky without an image")
+        property_table(ui, "sky", |ui| {
+            let mut show_sky = !env.sky_hidden;
+            property_widget(ui, "Show sky", egui::Checkbox::new(&mut show_sky, ""));
+            env.sky_hidden = !show_sky;
+            property_widget(
+                ui,
+                "Use daylight sky without an image",
+                egui::Checkbox::new(&mut env.sky_procedural, ""),
+            )
             .on_hover_text(
                 "Applies when the custom environment is enabled and no image is selected.",
             );
-        self.sky_image_picker(ui, "Sky image (day)", &mut env.sky_image);
-        ui.horizontal(|ui| {
-            ui.label("Sky color");
-            ui.color_edit_button_rgb(&mut env.sky_color);
-        });
-        ui.add(egui::Slider::new(&mut env.rotation_degrees, -180.0..=180.0).text("Sky rotation"));
-        ui.add(egui::Slider::new(&mut env.exposure, -10.0..=10.0).text("Sky exposure (stops)"));
-        if env.time.enabled {
-            ui.horizontal(|ui| {
-                ui.label("Sky turns per day");
-                ui.add(egui::DragValue::new(&mut env.time.sky_turns_per_day).range(-8..=8));
+            self.sky_image_picker(ui, "Sky image (day)", &mut env.sky_image);
+            property_row(ui, "Sky color", |ui| {
+                ui.color_edit_button_rgb(&mut env.sky_color)
             });
-            self.sky_image_picker(ui, "Night sky (00:00)", &mut env.time.night_image);
-            self.sky_image_picker(ui, "Sunrise sky (06:00)", &mut env.time.sunrise_image);
-            self.sky_image_picker(ui, "Sunset sky (18:00)", &mut env.time.sunset_image);
-        }
+            property_widget(
+                ui,
+                "Sky rotation",
+                egui::Slider::new(&mut env.rotation_degrees, -180.0..=180.0),
+            );
+            property_widget(
+                ui,
+                "Sky exposure (stops)",
+                egui::Slider::new(&mut env.exposure, -10.0..=10.0),
+            );
+            if env.time.enabled {
+                property_widget(
+                    ui,
+                    "Sky turns per day",
+                    egui::DragValue::new(&mut env.time.sky_turns_per_day).range(-8..=8),
+                );
+                self.sky_image_picker(ui, "Night sky (00:00)", &mut env.time.night_image);
+                self.sky_image_picker(ui, "Sunrise sky (06:00)", &mut env.time.sunrise_image);
+                self.sky_image_picker(ui, "Sunset sky (18:00)", &mut env.time.sunset_image);
+            }
+        });
     }
 
     fn fog_inspector(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
-        ui.horizontal(|ui| {
-            ui.label("Fog color");
-            ui.color_edit_button_rgb(&mut env.haze_color);
+        property_table(ui, "fog", |ui| {
+            property_row(ui, "Fog color", |ui| {
+                ui.color_edit_button_rgb(&mut env.haze_color)
+            });
+            property_widget(
+                ui,
+                "Fog density",
+                egui::Slider::new(&mut env.haze_density, 0.0..=0.1),
+            );
+            property_widget(
+                ui,
+                "Fog starts at",
+                egui::DragValue::new(&mut env.haze_start)
+                    .speed(1.0)
+                    .range(0.0..=100_000.0),
+            );
         });
-        ui.add(egui::Slider::new(&mut env.haze_density, 0.0..=0.1).text("Fog density"));
-        ui.add(
-            egui::DragValue::new(&mut env.haze_start)
-                .speed(1.0)
-                .range(0.0..=100_000.0)
-                .prefix("Fog starts at "),
-        );
     }
 
     fn time_inspector(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
         ui.collapsing("Time Settings", |ui| {
-            let time = &mut env.time;
-            if ui
-                .checkbox(&mut time.enabled, "Enable day/night cycle")
-                .changed()
-                && time.enabled
-            {
-                env.enabled = true;
-            }
-            ui.add_enabled_ui(time.enabled, |ui| {
-                ui.add(
-                    egui::Slider::new(&mut time.start_hour, 0.0..=24.0)
-                        .text("Start hour")
-                        .step_by(1.0 / 60.0),
+            property_table(ui, "time", |ui| {
+                let time = &mut env.time;
+                if property_widget(
+                    ui,
+                    "Enable day/night cycle",
+                    egui::Checkbox::new(&mut time.enabled, ""),
                 )
-                .on_hover_text("Scrub to preview the sky and lighting in the editor.");
-                ui.horizontal(|ui| {
-                    ui.label("Full day duration");
-                    ui.add(
+                .changed()
+                    && time.enabled
+                {
+                    env.enabled = true;
+                }
+                property_row(ui, "Start hour", |ui| {
+                    ui.add_enabled(
+                        time.enabled,
+                        egui::Slider::new(&mut time.start_hour, 0.0..=24.0).step_by(1.0 / 60.0),
+                    )
+                    .on_hover_text("Scrub to preview the sky and lighting in the editor.");
+                });
+                property_row(ui, "Full day duration", |ui| {
+                    ui.add_enabled(
+                        time.enabled,
                         egui::DragValue::new(&mut time.cycle_seconds)
                             .range(1.0..=86_400.0)
                             .speed(1.0)
@@ -3554,14 +3630,13 @@ impl EditorViewer<'_> {
     }
 
     fn sky_image_picker(&mut self, ui: &mut egui::Ui, label: &str, image: &mut String) {
-        ui.push_id(label, |ui| {
-            ui.label(label);
+        property_row(ui, label, |ui| {
             ui.label(if image.is_empty() {
                 "No image selected"
             } else {
                 image.as_str()
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let root = self.document.project().root();
                 if ui.button("Choose image…").clicked()
                     && let Some(path) = rfd::FileDialog::new()
@@ -3604,35 +3679,47 @@ impl EditorViewer<'_> {
     }
 
     fn cloud_inspector(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
-        if ui
-            .checkbox(&mut env.clouds_enabled, "Enable clouds")
+        property_table(ui, "clouds", |ui| {
+            if property_widget(
+                ui,
+                "Enable clouds",
+                egui::Checkbox::new(&mut env.clouds_enabled, ""),
+            )
             .changed()
-        {
-            env.clouds_added = true;
-        }
-        ui.add_enabled_ui(env.clouds_enabled, |ui| {
-            ui.add(egui::Slider::new(&mut env.cloud_coverage, 0.0..=1.0).text("Coverage"));
-            ui.add(egui::Slider::new(&mut env.cloud_density, 0.0..=4.0).text("Density"));
-            egui::Grid::new("cloud-world-units").show(ui, |ui| {
-                for (label, value, range) in [
-                    (
-                        "Base altitude",
-                        &mut env.cloud_altitude,
-                        -100_000.0..=100_000.0,
-                    ),
-                    ("Thickness", &mut env.cloud_thickness, 1.0..=20_000.0),
-                    ("Cloud size", &mut env.cloud_scale, 1.0..=20_000.0),
-                ] {
-                    ui.label(label);
-                    ui.add(
+            {
+                env.clouds_added = true;
+            }
+            property_row(ui, "Coverage", |ui| {
+                ui.add_enabled(
+                    env.clouds_enabled,
+                    egui::Slider::new(&mut env.cloud_coverage, 0.0..=1.0),
+                );
+            });
+            property_row(ui, "Density", |ui| {
+                ui.add_enabled(
+                    env.clouds_enabled,
+                    egui::Slider::new(&mut env.cloud_density, 0.0..=4.0),
+                );
+            });
+            for (label, value, range) in [
+                (
+                    "Base altitude",
+                    &mut env.cloud_altitude,
+                    -100_000.0..=100_000.0,
+                ),
+                ("Thickness", &mut env.cloud_thickness, 1.0..=20_000.0),
+                ("Cloud size", &mut env.cloud_scale, 1.0..=20_000.0),
+            ] {
+                property_row(ui, label, |ui| {
+                    ui.add_enabled(
+                        env.clouds_enabled,
                         egui::DragValue::new(value)
                             .speed(1.0)
                             .range(range)
                             .suffix(" u"),
                     );
-                    ui.end_row();
-                }
-            });
+                });
+            }
         });
     }
 
@@ -3680,21 +3767,20 @@ impl EditorViewer<'_> {
             scripts.push(ScriptComponent::new(script_id));
             changed = true;
         }
-        for script in &mut scripts {
-            ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut script.enabled, "Enabled").changed();
-                ui.label(script_links::script_label(
-                    &available_scripts,
-                    script.script_id,
-                ))
-                .on_hover_text(script.script_id.to_string());
-            });
-            for (name, value) in &mut script.properties {
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    changed |= edit_engine_value(ui, value);
+        for (index, script) in scripts.iter_mut().enumerate() {
+            ui.strong(script_links::script_label(
+                &available_scripts,
+                script.script_id,
+            ))
+            .on_hover_text(script.script_id.to_string());
+            property_table(ui, ("script", script.script_id, index), |ui| {
+                changed |= property_row(ui, "Enabled", |ui| {
+                    ui.checkbox(&mut script.enabled, "").changed()
                 });
-            }
+                for (name, value) in &mut script.properties {
+                    changed |= property_row(ui, name.as_str(), |ui| edit_engine_value(ui, value));
+                }
+            });
         }
         if changed
             && !self.document.is_read_only()
@@ -3810,27 +3896,22 @@ impl EditorViewer<'_> {
 }
 
 fn transform_vector_row(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> bool {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [58.0, ui.spacing().interact_size.y],
-            egui::Label::new(egui::RichText::new(label).color(ui.visuals().weak_text_color())),
-        );
-        let available = ui.available_width();
-        let field_width = ((available - ui.spacing().item_spacing.x * 2.0) / 3.0).max(42.0);
-        let mut changed = false;
-        for (index, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
-            changed |= ui
-                .add_sized(
-                    [field_width, ui.spacing().interact_size.y],
-                    egui::DragValue::new(&mut values[index])
-                        .prefix(format!("{axis} "))
-                        .speed(speed),
-                )
-                .changed();
-        }
-        changed
+    property_row(ui, label, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut changed = false;
+            for (axis, value) in ["X", "Y", "Z"].into_iter().zip(values) {
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(value)
+                            .prefix(format!("{axis} "))
+                            .speed(speed),
+                    )
+                    .changed();
+            }
+            changed
+        })
+        .inner
     })
-    .inner
 }
 
 #[derive(Clone, Copy)]
@@ -4636,32 +4717,25 @@ fn primitive_palette() -> Vec<(&'static str, Primitive)> {
 )]
 fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
     let mut changed = false;
+    macro_rules! drag {
+        ($label:expr, $value:expr, $speed:expr) => {
+            changed |= property_row(ui, $label, |ui| {
+                ui.add(egui::DragValue::new($value).speed($speed)).changed()
+            });
+        };
+    }
     match primitive {
         Primitive::Cube { size } => {
-            changed |= ui
-                .add(egui::DragValue::new(size).prefix("Size ").speed(0.01))
-                .changed();
+            drag!("Size", size, 0.01);
         }
         Primitive::RectangularPrism { size } => {
             for (label, value) in ["Width", "Height", "Depth"].into_iter().zip(size) {
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(value)
-                            .prefix(format!("{label} "))
-                            .speed(0.01),
-                    )
-                    .changed();
+                drag!(label, value, 0.01);
             }
         }
         Primitive::Plane { size } | Primitive::Rectangle2d { size } => {
             for (label, value) in ["Width", "Height"].into_iter().zip(size) {
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(value)
-                            .prefix(format!("{label} "))
-                            .speed(0.01),
-                    )
-                    .changed();
+                drag!(label, value, 0.01);
             }
         }
         Primitive::Sphere {
@@ -4669,15 +4743,9 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
             segments,
             rings,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(radius).prefix("Radius ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(rings).prefix("Rings "))
-                .changed();
+            drag!("Radius", radius, 0.01);
+            drag!("Segments", segments, 1.0);
+            drag!("Rings", rings, 1.0);
         }
         Primitive::Cylinder {
             radius,
@@ -4689,15 +4757,9 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
             height,
             segments,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(radius).prefix("Radius ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(height).prefix("Height ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
+            drag!("Radius", radius, 0.01);
+            drag!("Height", height, 0.01);
+            drag!("Segments", segments, 1.0);
         }
         Primitive::Capsule {
             radius,
@@ -4705,18 +4767,10 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
             segments,
             rings,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(radius).prefix("Radius ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(height).prefix("Height ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(rings).prefix("Rings "))
-                .changed();
+            drag!("Radius", radius, 0.01);
+            drag!("Height", height, 0.01);
+            drag!("Segments", segments, 1.0);
+            drag!("Rings", rings, 1.0);
         }
         Primitive::Torus {
             major_radius,
@@ -4724,45 +4778,25 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
             segments,
             sides,
         } => {
-            changed |= ui
-                .add(
-                    egui::DragValue::new(major_radius)
-                        .prefix("Major radius ")
-                        .speed(0.01),
-                )
-                .changed();
-            changed |= ui
-                .add(
-                    egui::DragValue::new(minor_radius)
-                        .prefix("Minor radius ")
-                        .speed(0.01),
-                )
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(sides).prefix("Sides "))
-                .changed();
+            drag!("Major radius", major_radius, 0.01);
+            drag!("Minor radius", minor_radius, 0.01);
+            drag!("Segments", segments, 1.0);
+            drag!("Sides", sides, 1.0);
         }
         Primitive::Circle2d { radius, segments } => {
-            changed |= ui
-                .add(egui::DragValue::new(radius).prefix("Radius ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
+            drag!("Radius", radius, 0.01);
+            drag!("Segments", segments, 1.0);
         }
         Primitive::Polygon2d { points } => {
             for (index, point) in points.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(format!("Point {}", index + 1));
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut point[0]).prefix("X ").speed(0.01))
-                        .changed();
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut point[1]).prefix("Y ").speed(0.01))
-                        .changed();
+                changed |= property_row(ui, format!("Point {}", index + 1), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::DragValue::new(&mut point[0]).prefix("X ").speed(0.01))
+                            .changed()
+                            | ui.add(egui::DragValue::new(&mut point[1]).prefix("Y ").speed(0.01))
+                                .changed()
+                    })
+                    .inner
                 });
             }
         }
@@ -6195,13 +6229,19 @@ fn edit_engine_value(ui: &mut egui::Ui, value: &mut EngineValue) -> bool {
         EngineValue::Number(value) => ui.add(egui::DragValue::new(value)).changed(),
         EngineValue::String(value) => ui.text_edit_singleline(value).changed(),
         EngineValue::Vec2(value) => {
-            ui.add(egui::DragValue::new(&mut value[0])).changed()
-                | ui.add(egui::DragValue::new(&mut value[1])).changed()
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::DragValue::new(&mut value[0])).changed()
+                    | ui.add(egui::DragValue::new(&mut value[1])).changed()
+            })
+            .inner
         }
         EngineValue::Vec3(value) => {
-            ui.add(egui::DragValue::new(&mut value[0])).changed()
-                | ui.add(egui::DragValue::new(&mut value[1])).changed()
-                | ui.add(egui::DragValue::new(&mut value[2])).changed()
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::DragValue::new(&mut value[0])).changed()
+                    | ui.add(egui::DragValue::new(&mut value[1])).changed()
+                    | ui.add(egui::DragValue::new(&mut value[2])).changed()
+            })
+            .inner
         }
         EngineValue::Entity(value) => {
             ui.monospace(value.map_or_else(|| "None".to_owned(), |id| id.to_string()));
@@ -6367,21 +6407,28 @@ fn camera_placement(camera: EditorCamera) -> LocalTransform {
 
 fn edit_camera(ui: &mut egui::Ui, camera: &mut engine_world::Camera) -> bool {
     let before = *camera;
-    ui.checkbox(&mut camera.active, "Active");
-    ui.add(egui::DragValue::new(&mut camera.visibility_layers).prefix("Visibility layer mask "));
-    ui.add(egui::DragValue::new(&mut camera.order).prefix("Priority "));
-    ui.add(
-        egui::DragValue::new(&mut camera.zoom)
-            .range(0.01..=100.0)
-            .speed(0.05)
-            .prefix("Zoom "),
-    )
-    .on_hover_text("Optical magnification: values above 1 zoom in; values below 1 zoom out");
+    property_row(ui, "Active", |ui| ui.checkbox(&mut camera.active, ""));
+    property_widget(
+        ui,
+        "Visibility layer mask",
+        egui::DragValue::new(&mut camera.visibility_layers),
+    );
+    property_row(ui, "Priority", |ui| {
+        ui.add(egui::DragValue::new(&mut camera.order))
+    });
+    property_row(ui, "Zoom", |ui| {
+        ui.add(
+            egui::DragValue::new(&mut camera.zoom)
+                .range(0.01..=100.0)
+                .speed(0.05),
+        )
+        .on_hover_text("Optical magnification: values above 1 zoom in; values below 1 zoom out");
+    });
     let mut ortho = matches!(
         camera.projection,
         engine_world::CameraProjection::Orthographic { .. }
     );
-    if ui.checkbox(&mut ortho, "Orthographic").changed() {
+    if property_row(ui, "Orthographic", |ui| ui.checkbox(&mut ortho, "")).changed() {
         camera.projection = if ortho {
             engine_world::CameraProjection::Orthographic {
                 vertical_size: 10.0,
@@ -6399,9 +6446,10 @@ fn edit_camera(ui: &mut egui::Ui, camera: &mut engine_world::Camera) -> bool {
             far,
         } => {
             let mut degrees = vertical_fov_radians.to_degrees();
-            if ui
-                .add(egui::Slider::new(&mut degrees, 1.0..=179.0).text("Field of view (degrees)"))
-                .changed()
+            if property_row(ui, "Field of view (degrees)", |ui| {
+                ui.add(egui::Slider::new(&mut degrees, 1.0..=179.0))
+            })
+            .changed()
             {
                 *vertical_fov_radians = degrees.to_radians();
             }
@@ -6412,130 +6460,139 @@ fn edit_camera(ui: &mut egui::Ui, camera: &mut engine_world::Camera) -> bool {
             near,
             far,
         } => {
-            ui.add(
-                egui::DragValue::new(vertical_size)
-                    .range(0.01..=100_000.0)
-                    .speed(0.1)
-                    .prefix("Vertical size "),
-            );
+            property_row(ui, "Vertical size", |ui| {
+                ui.add(
+                    egui::DragValue::new(vertical_size)
+                        .range(0.01..=100_000.0)
+                        .speed(0.1),
+                )
+            });
             (near, far)
         }
     };
-    ui.add(
-        egui::DragValue::new(near)
-            .range(0.001..=(*far - 0.001).max(0.001))
-            .speed(0.01)
-            .prefix("Near clip "),
-    );
-    ui.add(
-        egui::DragValue::new(far)
-            .range((*near + 0.001)..=1_000_000.0)
-            .speed(1.0)
-            .prefix("Far clip "),
-    );
+    property_row(ui, "Near clip", |ui| {
+        ui.add(
+            egui::DragValue::new(near)
+                .range(0.001..=(*far - 0.001).max(0.001))
+                .speed(0.01),
+        )
+    });
+    property_row(ui, "Far clip", |ui| {
+        ui.add(
+            egui::DragValue::new(far)
+                .range((*near + 0.001)..=1_000_000.0)
+                .speed(1.0),
+        )
+    });
     before != *camera
 }
 
 fn edit_highlight(ui: &mut egui::Ui, highlight: &mut engine_world::Highlight) -> bool {
-    let mut changed = ui
-        .checkbox(&mut highlight.always_on_top, "Always on Top")
-        .on_hover_text("Show the Highlight through other scene geometry.")
-        .changed();
-    changed |= ui
-        .checkbox(&mut highlight.outline_enabled, "Outline")
-        .changed();
-    changed |= ui
-        .add_enabled_ui(highlight.outline_enabled, |ui| {
-            let mut changed = ui
-                .horizontal(|ui| {
-                    ui.label("Outline color");
-                    ui.color_edit_button_rgb(&mut highlight.outline_color)
-                        .changed()
-                })
-                .inner;
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut highlight.outline_transparency, 0.0..=1.0)
-                        .text("Outline transparency"),
-                )
-                .changed();
-            changed
-                | ui.add(
-                    egui::Slider::new(
-                        &mut highlight.outline_thickness,
-                        0.0..=engine_world::Highlight::MAX_OUTLINE_THICKNESS,
-                    )
-                    .text("Thickness")
-                    .suffix(" px"),
-                )
-                .changed()
-        })
-        .inner;
-    changed |= ui.checkbox(&mut highlight.fill_enabled, "Fill").changed();
-    changed
-        | ui.add_enabled_ui(highlight.fill_enabled, |ui| {
-            let changed = ui
-                .horizontal(|ui| {
-                    ui.label("Fill color");
-                    ui.color_edit_button_rgb(&mut highlight.fill_color)
-                        .changed()
-                })
-                .inner;
-            changed
-                | ui.add(
-                    egui::Slider::new(&mut highlight.fill_transparency, 0.0..=1.0)
-                        .text("Fill transparency"),
-                )
+    let mut changed = property_widget(
+        ui,
+        "Always on Top",
+        egui::Checkbox::new(&mut highlight.always_on_top, ""),
+    )
+    .on_hover_text("Show the Highlight through other scene geometry.")
+    .changed();
+    changed |= property_widget(
+        ui,
+        "Outline",
+        egui::Checkbox::new(&mut highlight.outline_enabled, ""),
+    )
+    .changed();
+    changed |= property_row(ui, "Outline color", |ui| {
+        ui.add_enabled_ui(highlight.outline_enabled, |ui| {
+            ui.color_edit_button_rgb(&mut highlight.outline_color)
                 .changed()
         })
         .inner
+    });
+    changed |= property_row(ui, "Outline transparency", |ui| {
+        ui.add_enabled(
+            highlight.outline_enabled,
+            egui::Slider::new(&mut highlight.outline_transparency, 0.0..=1.0),
+        )
+        .changed()
+    });
+    changed |= property_row(ui, "Thickness", |ui| {
+        ui.add_enabled(
+            highlight.outline_enabled,
+            egui::Slider::new(
+                &mut highlight.outline_thickness,
+                0.0..=engine_world::Highlight::MAX_OUTLINE_THICKNESS,
+            )
+            .suffix(" px"),
+        )
+        .changed()
+    });
+    changed |= property_widget(
+        ui,
+        "Fill",
+        egui::Checkbox::new(&mut highlight.fill_enabled, ""),
+    )
+    .changed();
+    changed |= property_row(ui, "Fill color", |ui| {
+        ui.add_enabled_ui(highlight.fill_enabled, |ui| {
+            ui.color_edit_button_rgb(&mut highlight.fill_color)
+                .changed()
+        })
+        .inner
+    });
+    changed
+        | property_row(ui, "Fill transparency", |ui| {
+            ui.add_enabled(
+                highlight.fill_enabled,
+                egui::Slider::new(&mut highlight.fill_transparency, 0.0..=1.0),
+            )
+            .changed()
+        })
 }
 
 fn edit_light(ui: &mut egui::Ui, light: &mut engine_world::Light) -> bool {
     let before = *light;
-    egui::ComboBox::from_label("Type")
-        .selected_text(format!("{:?}", light.kind))
-        .show_ui(ui, |ui| {
-            for kind in [
-                engine_world::LightKind::Directional,
-                engine_world::LightKind::Point,
-                engine_world::LightKind::Spot,
-            ] {
-                ui.selectable_value(&mut light.kind, kind, format!("{kind:?}"));
-            }
-        });
-    let mut color = light.color.to_array();
-    ui.horizontal(|ui| {
-        ui.label("Light color");
-        ui.color_edit_button_rgb(&mut color);
+    property_row(ui, "Type", |ui| {
+        egui::ComboBox::from_id_salt("light-type")
+            .selected_text(format!("{:?}", light.kind))
+            .show_ui(ui, |ui| {
+                for kind in [
+                    engine_world::LightKind::Directional,
+                    engine_world::LightKind::Point,
+                    engine_world::LightKind::Spot,
+                ] {
+                    ui.selectable_value(&mut light.kind, kind, format!("{kind:?}"));
+                }
+            });
     });
+    let mut color = light.color.to_array();
+    property_row(ui, "Light color", |ui| ui.color_edit_button_rgb(&mut color));
     light.color = color.into();
-    ui.add(
-        egui::DragValue::new(&mut light.intensity)
-            .range(0.0..=10000.0)
-            .speed(0.05)
-            .prefix("Intensity "),
-    );
-    if light.kind != engine_world::LightKind::Directional {
+    property_row(ui, "Intensity", |ui| {
         ui.add(
-            egui::DragValue::new(&mut light.range)
-                .range(0.01..=100_000.0)
-                .speed(0.1)
-                .prefix("Range "),
-        );
+            egui::DragValue::new(&mut light.intensity)
+                .range(0.0..=10000.0)
+                .speed(0.05),
+        )
+    });
+    if light.kind != engine_world::LightKind::Directional {
+        property_row(ui, "Range", |ui| {
+            ui.add(
+                egui::DragValue::new(&mut light.range)
+                    .range(0.01..=100_000.0)
+                    .speed(0.1),
+            )
+        });
     }
     if light.kind == engine_world::LightKind::Spot {
         let mut degrees = light.spot_outer_angle_radians.to_degrees();
-        if ui
-            .add(egui::Slider::new(&mut degrees, 1.0..=89.0).text("Cone half-angle (degrees)"))
-            .changed()
+        if property_row(ui, "Cone half-angle (degrees)", |ui| {
+            ui.add(egui::Slider::new(&mut degrees, 1.0..=89.0))
+        })
+        .changed()
         {
             light.spot_outer_angle_radians = degrees.to_radians();
         }
     }
-    ui.label("Directional and spot lights shine along local +Z.");
-    ui.label("Intensity 0 turns this light off. Up to 32 lights per scene.");
-    ui.label("Shadow casting is not supported yet.");
     before != *light
 }
 

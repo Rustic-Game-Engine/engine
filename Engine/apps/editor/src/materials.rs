@@ -1,4 +1,5 @@
 //! Native egui authoring for reusable `.material` PBR sources and scene overrides.
+use crate::ui_theme::{property_row, property_table, property_widget};
 use crate::{EditorViewer, Severity, egui, simple_console};
 use engine_assets::{AssetMeta, MaterialAsset, load_meta, save_meta, sidecar_path};
 use engine_core::AssetId;
@@ -130,86 +131,118 @@ impl EditorViewer<'_> {
         let before = surface.clone();
         ui.collapsing("PBR material", |ui| {
             ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Create material…").clicked() {
-                        match create_material(self.project_root) {
-                            Ok(Some((path, id))) => {
-                                material = Some(id);
-                                surface.material = None;
-                                self.open_material(ui.ctx(), path);
+                property_table(ui, "pbr-material", |ui| {
+                    property_row(ui, "Material source", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Create material…").clicked() {
+                                match create_material(self.project_root) {
+                                    Ok(Some((path, id))) => {
+                                        material = Some(id);
+                                        surface.material = None;
+                                        self.open_material(ui.ctx(), path);
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => self.material_error(error),
+                                }
                             }
-                            Ok(None) => {}
-                            Err(error) => self.material_error(error),
-                        }
-                    }
-                    if ui.button("Choose material…").clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .set_directory(self.project_root)
-                            .add_filter("PBR material", &["material"])
-                            .pick_file()
-                    {
-                        match (|| {
-                            validate_destination(self.project_root, &path)?;
-                            let source = MaterialAsset::from_bytes(
-                                &std::fs::read(&path).map_err(|e| e.to_string())?,
-                            )
-                            .map_err(|e| e.to_string())?;
-                            ensure_meta(&path, &source)
-                        })() {
-                            Ok(id) => {
-                                material = Some(id);
+                            if ui.button("Choose material…").clicked()
+                                && let Some(path) = rfd::FileDialog::new()
+                                    .set_directory(self.project_root)
+                                    .add_filter("PBR material", &["material"])
+                                    .pick_file()
+                            {
+                                match (|| {
+                                    validate_destination(self.project_root, &path)?;
+                                    let source = MaterialAsset::from_bytes(
+                                        &std::fs::read(&path).map_err(|e| e.to_string())?,
+                                    )
+                                    .map_err(|e| e.to_string())?;
+                                    ensure_meta(&path, &source)
+                                })() {
+                                    Ok(id) => {
+                                        material = Some(id);
+                                        surface.material = None;
+                                    }
+                                    Err(error) => self.material_error(error),
+                                }
+                            }
+                            if material.is_some() && ui.button("Clear material").clicked() {
+                                material = None;
                                 surface.material = None;
                             }
-                            Err(error) => self.material_error(error),
+                        });
+                        if let Some(id) = material {
+                            if let Some(path) = find_material(self.project_root, id) {
+                                ui.label(
+                                    path.strip_prefix(self.project_root)
+                                        .unwrap_or(&path)
+                                        .display()
+                                        .to_string(),
+                                );
+                                if ui.button("Edit shared material…").clicked() {
+                                    self.open_material(ui.ctx(), path);
+                                }
+                            } else {
+                                ui.weak(
+                                    "Material source is missing. Choose a project .material asset.",
+                                );
+                            }
+                        } else {
+                            ui.label("None");
                         }
-                    }
-                    if material.is_some() && ui.button("Clear material").clicked() {
-                        material = None;
-                        surface.material = None;
-                    }
-                });
-                if let Some(id) = material {
-                    if let Some(path) = find_material(self.project_root, id) {
-                        ui.label(
-                            path.strip_prefix(self.project_root)
-                                .unwrap_or(&path)
-                                .display()
-                                .to_string(),
-                        );
-                        if ui.button("Edit shared material…").clicked() {
-                            self.open_material(ui.ctx(), path);
-                        }
-                    } else {
-                        ui.weak("Material source is missing. Choose a project .material asset.");
-                    }
-                }
-                ui.checkbox(&mut surface.pbr, "PBR lighting for scalar overrides");
-                ui.horizontal(|ui| {
-                    ui.label("Base color multiplier");
-                    ui.color_edit_button_rgba_unmultiplied(&mut surface.base_color);
-                });
-                scalar_override(ui, "Roughness", &mut surface.roughness, 0.5);
-                scalar_override(ui, "Metallic", &mut surface.metallic, 0.0);
-                ui.add(
-                    egui::Slider::new(&mut surface.normal_scale, 0.0..=10.0)
-                        .text("Normal strength"),
-                );
-                ui.add(
-                    egui::Slider::new(&mut surface.occlusion_strength, 0.0..=1.0)
-                        .text("AO strength"),
-                );
-                ui.checkbox(&mut surface.cast_shadows, "Cast shadows");
-                ui.checkbox(&mut surface.receive_shadows, "Receive shadows");
-                let mut wind_override = surface.wind_response.is_some();
-                if ui
-                    .checkbox(&mut wind_override, "Override wind response")
+                    });
+                    property_widget(
+                        ui,
+                        "PBR lighting for scalar overrides",
+                        egui::Checkbox::new(&mut surface.pbr, ""),
+                    );
+                    property_row(ui, "Base color multiplier", |ui| {
+                        ui.color_edit_button_rgba_unmultiplied(&mut surface.base_color)
+                    });
+                    property_row(ui, "Roughness", |ui| {
+                        scalar_override(ui, "Override", "", &mut surface.roughness, 0.5);
+                    });
+                    property_row(ui, "Metallic", |ui| {
+                        scalar_override(ui, "Override", "", &mut surface.metallic, 0.0);
+                    });
+                    property_widget(
+                        ui,
+                        "Normal strength",
+                        egui::Slider::new(&mut surface.normal_scale, 0.0..=10.0),
+                    );
+                    property_widget(
+                        ui,
+                        "AO strength",
+                        egui::Slider::new(&mut surface.occlusion_strength, 0.0..=1.0),
+                    );
+                    property_widget(
+                        ui,
+                        "Cast shadows",
+                        egui::Checkbox::new(&mut surface.cast_shadows, ""),
+                    );
+                    property_widget(
+                        ui,
+                        "Receive shadows",
+                        egui::Checkbox::new(&mut surface.receive_shadows, ""),
+                    );
+                    let mut wind_override = surface.wind_response.is_some();
+                    if property_widget(
+                        ui,
+                        "Override wind response",
+                        egui::Checkbox::new(&mut wind_override, ""),
+                    )
                     .changed()
-                {
-                    surface.wind_response = wind_override.then_some(0.0);
-                }
-                if let Some(response) = &mut surface.wind_response {
-                    ui.add(egui::Slider::new(response, 0.0..=10.0).text("Wind response"));
-                }
+                    {
+                        surface.wind_response = wind_override.then_some(0.0);
+                    }
+                    if let Some(response) = &mut surface.wind_response {
+                        property_widget(
+                            ui,
+                            "Wind response",
+                            egui::Slider::new(response, 0.0..=10.0),
+                        );
+                    }
+                });
             });
         });
         if surface != before || material != before_material {
@@ -292,17 +325,20 @@ impl EditorViewer<'_> {
         self.request_preview |= saved;
     }
 }
-fn scalar_override(ui: &mut egui::Ui, name: &str, value: &mut Option<f32>, default: f32) {
+fn scalar_override(
+    ui: &mut egui::Ui,
+    toggle_label: &str,
+    slider_label: &str,
+    value: &mut Option<f32>,
+    default: f32,
+) {
     let mut enabled = value.is_some();
-    ui.horizontal(|ui| {
-        if ui
-            .checkbox(&mut enabled, format!("Override {name}"))
-            .changed()
-        {
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut enabled, toggle_label).changed() {
             *value = enabled.then_some(default);
         }
         if let Some(value) = value {
-            ui.add(egui::Slider::new(value, 0.0..=1.0).text(name));
+            ui.add(egui::Slider::new(value, 0.0..=1.0).text(slider_label));
         }
     });
 }
@@ -348,7 +384,13 @@ fn edit_source(
             .speed(0.001)
             .prefix("Height scale "),
     );
-    scalar_override(ui, "Alpha cutoff", &mut material.alpha_cutoff, 0.5);
+    scalar_override(
+        ui,
+        "Override Alpha cutoff",
+        "Alpha cutoff",
+        &mut material.alpha_cutoff,
+        0.5,
+    );
     ui.checkbox(&mut material.cast_shadows, "Cast shadows");
     ui.checkbox(&mut material.receive_shadows, "Receive shadows");
     ui.add(egui::Slider::new(&mut material.wind_response, 0.0..=10.0).text("Wind response"));
