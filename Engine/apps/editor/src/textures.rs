@@ -7,6 +7,7 @@ use engine_world::TextureMap;
 use std::io::{Cursor, Read, Write};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const MAX_DOWNLOAD_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -118,6 +119,12 @@ fn import_texture_url(root: &Path, url: &str) -> Result<String, String> {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("tga"));
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .into();
     let mut response = agent
