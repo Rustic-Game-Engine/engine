@@ -2138,6 +2138,7 @@ mod agent_authoring_tests {
             outline_color: [0.0, 0.5, 1.0],
             outline_thickness: 6.0,
             fill_transparency: 0.75,
+            always_on_top: true,
             ..Default::default()
         };
         document.set_highlight(child, highlight).unwrap();

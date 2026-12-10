@@ -36,7 +36,7 @@ struct Output {@builtin(position) position:vec4<f32>,@location(0) previous:vec4<
  var o:Output;o.position=camera.current*vec4<f32>(p+displacement,1.);o.previous=camera.previous*vec4<f32>(previous+displacement-camera.wind.xyz*p.y*p.y+camera.previous_wind.xyz*previous.y*previous.y,1.);o.world=(camera.model*vec4<f32>(p+displacement,1.)).xyz;o.uv=texcoord;o.base_uv=base_uv;return o;
 }
 struct DepthMotion {@location(0) depth:vec4<f32>,@location(1) motion:vec4<f32>};
-@fragment fn fs_main(i:Output)->DepthMotion {
+fn encode_surface_depth(i:Output)->vec4<f32> {
  let uv=effect_texcoord(i.uv,i.base_uv);
  let mask=select(1.,textureSampleLevel(effect_maps,map_sampler,i.base_uv,1,0.).r,camera.effect_options.y>0.5);let alpha=camera.effect.z*surface.base_color.a*mapped(0u,uv,vec4<f32>(1.)).a*mix(1.,camera.tint.a,mask);
  if alpha<=0.001 || (surface.factors.w>=0. && alpha<surface.factors.w){discard;}
@@ -44,7 +44,11 @@ struct DepthMotion {@location(0) depth:vec4<f32>,@location(1) motion:vec4<f32>};
  if camera.effect_options.x>0.5{noise=textureSampleLevel(effect_maps,map_sampler,uv*camera.effect.y,0,0.).r;}if dot(camera.direction.xyz,camera.direction.xyz)>0.{noise=clamp(dot(i.world,camera.direction.xyz)+camera.direction.w,0.,1.);}if camera.effect_options.y>0.5{noise=textureSampleLevel(effect_maps,map_sampler,uv,1,0.).r;}
  if camera.misc.x>0.5&&camera.options.w>0. && noise<camera.options.w {discard;}
  let depth=u32(clamp(i.position.z,0.,1.)*16777215.);
- var o:DepthMotion;o.depth=vec4<f32>(f32(depth&255u),f32((depth>>8u)&255u),f32((depth>>16u)&255u),255.)/255.;
+ return vec4<f32>(f32(depth&255u),f32((depth>>8u)&255u),f32((depth>>16u)&255u),255.)/255.;
+}
+@fragment fn fs_mask(i:Output)->@location(0) vec4<f32> { return encode_surface_depth(i); }
+@fragment fn fs_main(i:Output)->DepthMotion {
+ var o:DepthMotion;o.depth=encode_surface_depth(i);
  let current=i.position.xy/camera.options.xy;
  let previous=i.previous.xy/max(abs(i.previous.w),0.000001)*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);
  o.motion=vec4<f32>(clamp(current-previous,vec2<f32>(-1.),vec2<f32>(1.)),i.previous.z/max(abs(i.previous.w),0.000001),camera.options.z*select(0.,1.,i.previous.w>0.));return o;
@@ -72,6 +76,8 @@ struct Instance {
 pub(super) struct DepthCapture {
     pipeline: wgpu::RenderPipeline,
     double_sided_pipeline: wgpu::RenderPipeline,
+    mask_pipeline: wgpu::RenderPipeline,
+    double_sided_mask_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
     instances: HashMap<u64, Instance>,
@@ -182,9 +188,26 @@ impl DepthCapture {
         pipeline_descriptor.label = Some("effects-depth-motion-double-sided");
         pipeline_descriptor.primitive.cull_mode = None;
         let double_sided_pipeline = device.create_render_pipeline(&pipeline_descriptor);
+        let fragment = pipeline_descriptor
+            .fragment
+            .as_mut()
+            .expect("depth fragment state");
+        fragment.entry_point = Some("fs_mask");
+        fragment.targets = &[Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        pipeline_descriptor.label = Some("highlight-mask-double-sided");
+        let double_sided_mask_pipeline = device.create_render_pipeline(&pipeline_descriptor);
+        pipeline_descriptor.label = Some("highlight-mask");
+        pipeline_descriptor.primitive.cull_mode = Some(wgpu::Face::Back);
+        let mask_pipeline = device.create_render_pipeline(&pipeline_descriptor);
         Ok(Self {
             pipeline,
             double_sided_pipeline,
+            mask_pipeline,
+            double_sided_mask_pipeline,
             layout,
             targets: None,
             instances: HashMap::new(),
@@ -440,23 +463,35 @@ impl DepthCapture {
             multiview_mask: None,
         });
         for mesh in &scene.meshes {
-            if let (Some(gpu), Some(instance)) = (
-                meshes.get(&mesh.mesh_key),
-                self.instances.get(&mesh.instance_key),
-            ) {
-                pass.set_pipeline(if mesh.double_sided {
-                    &self.double_sided_pipeline
-                } else {
-                    &self.pipeline
-                });
-                pass.set_bind_group(0, &instance.group, &[]);
-                pass.set_bind_group(1, surfaces.group(&mesh.textures), &[]);
-                pass.set_vertex_buffer(0, gpu.vertices.slice(..));
-                pass.set_vertex_buffer(1, instance.previous_vertices.slice(..));
-                pass.set_index_buffer(gpu.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..gpu.index_count, 0, 0..1);
+            if let Some(gpu) = meshes.get(&mesh.mesh_key) {
+                self.draw_mesh(&mut pass, mesh, gpu, surfaces, false);
             }
         }
+    }
+
+    pub(super) fn draw_mesh(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        mesh: &super::ViewportMesh,
+        gpu: &CachedViewportMesh,
+        surfaces: &super::surface::SurfaceCache,
+        mask: bool,
+    ) {
+        let Some(instance) = self.instances.get(&mesh.instance_key) else {
+            return;
+        };
+        pass.set_pipeline(match (mask, mesh.double_sided) {
+            (true, true) => &self.double_sided_mask_pipeline,
+            (true, false) => &self.mask_pipeline,
+            (false, true) => &self.double_sided_pipeline,
+            (false, false) => &self.pipeline,
+        });
+        pass.set_bind_group(0, &instance.group, &[]);
+        pass.set_bind_group(1, surfaces.group(&mesh.textures), &[]);
+        pass.set_vertex_buffer(0, gpu.vertices.slice(..));
+        pass.set_vertex_buffer(1, instance.previous_vertices.slice(..));
+        pass.set_index_buffer(gpu.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..gpu.index_count, 0, 0..1);
     }
 }
 #[cfg(test)]

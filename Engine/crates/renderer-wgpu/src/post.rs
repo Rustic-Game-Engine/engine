@@ -501,7 +501,7 @@ impl PostRenderer {
         encoder: &mut wgpu::CommandEncoder,
         scene: &ViewportScene,
         frame: &EffectFrame,
-    ) -> Option<&'a wgpu::Texture> {
+    ) -> Option<(&'a wgpu::Texture, &'a wgpu::TextureView)> {
         let t = self.targets.as_ref()?;
         let camera = Vec3::from_array(scene.camera_position);
         let vp = Mat4::from_cols_array(&scene.view_projection);
@@ -619,7 +619,7 @@ impl PostRenderer {
         self.frame_number = self.frame_number.wrapping_add(1);
         self.valid = true;
         self.write = 1 - self.write;
-        Some(&t.output.texture)
+        Some((&t.output.texture, &t.output.view))
     }
 }
 fn settings_values(frame: &EffectFrame, temporal: f32, valid: bool) -> [f32; 44] {

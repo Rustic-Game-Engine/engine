@@ -4,6 +4,7 @@ mod decals;
 mod depth;
 mod effects;
 mod gpu_particles;
+mod highlight;
 mod material;
 mod outline;
 mod post;
@@ -39,7 +40,6 @@ const VIEWPORT_SAMPLE_COUNT: u32 = 4;
 pub(crate) const VIEWPORT_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const VIEWPORT_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 const SELECTION_STENCIL: u32 = 1;
-const HIGHLIGHT_STENCIL: u32 = 2;
 const SELECTION_OUTLINE_WIDTH_PIXELS: f32 = 3.0;
 
 const MESH_SHADER: &str = r"
@@ -500,17 +500,9 @@ pub struct ViewportMesh {
 }
 
 impl ViewportMesh {
-    fn highlight_outline(&self) -> Option<engine_world::Highlight> {
-        self.highlight.filter(|highlight| {
-            highlight.outline_enabled
-                && highlight.outline_thickness > 0.0
-                && highlight.outline_transparency < 1.0
-        })
-    }
-
     fn fill(&self) -> [f32; 4] {
         self.highlight
-            .filter(|highlight| highlight.fill_enabled)
+            .filter(|highlight| highlight.fill_enabled && !highlight.always_on_top)
             .map_or([0.0; 4], |highlight| {
                 let [r, g, b] = highlight.fill_color;
                 [r, g, b, 1.0 - highlight.fill_transparency]
@@ -1339,7 +1331,7 @@ pub struct SceneViewportRenderer {
     solid_pipeline: wgpu::RenderPipeline,
     double_sided_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
-    highlight_outline_pipeline: wgpu::RenderPipeline,
+    highlights: highlight::Highlights,
     line_pipeline: wgpu::RenderPipeline,
     meshes: HashMap<u64, CachedViewportMesh>,
     instances: HashMap<(u64, u32), CachedViewportInstance>,
@@ -1404,17 +1396,8 @@ impl SceneViewportRenderer {
             &surfaces.layout,
             &reflections.layout,
             &shadows.layout,
-            ViewportPass::Outline(SELECTION_STENCIL),
+            ViewportPass::SelectionOutline,
             "rustic-viewport-outline-pipeline",
-        );
-        let highlight_outline_pipeline = viewport_pipeline(
-            &context.device,
-            &bind_layout,
-            &surfaces.layout,
-            &reflections.layout,
-            &shadows.layout,
-            ViewportPass::Outline(HIGHLIGHT_STENCIL),
-            "rustic-viewport-highlight-outline-pipeline",
         );
         let line_pipeline = viewport_pipeline(
             &context.device,
@@ -1427,6 +1410,7 @@ impl SceneViewportRenderer {
         );
         let sky = sky::SkyRenderer::new(&context.device, &context.queue)?;
         let post = post::PostRenderer::new(&context.device)?;
+        let highlights = highlight::Highlights::new(&context.device);
         let depth_capture = depth::DepthCapture::new(&context.device, &surfaces.layout)?;
         let through_outlines = outline::ThroughWallOutlines::new(&context.device, &bind_layout);
         let effects = effects::EffectsRenderer::new(&context.device)?;
@@ -1457,7 +1441,7 @@ impl SceneViewportRenderer {
             solid_pipeline,
             double_sided_pipeline,
             outline_pipeline,
-            highlight_outline_pipeline,
+            highlights,
             line_pipeline,
             meshes: HashMap::new(),
             instances: HashMap::new(),
@@ -1888,25 +1872,6 @@ impl SceneViewportRenderer {
                 scene,
                 Some(mesh),
             );
-            if let Some(highlight) = mesh.highlight_outline() {
-                let key = (mesh.instance_key, HIGHLIGHT_STENCIL);
-                let [r, g, b] = highlight.outline_color;
-                self.ensure_instance(key);
-                self.write_instance(
-                    key,
-                    selection_outline_model_with_width(
-                        mesh,
-                        scene.view_projection,
-                        width,
-                        height,
-                        highlight.outline_thickness,
-                    ),
-                    [r, g, b, 1.0 - highlight.outline_transparency],
-                    true,
-                    scene,
-                    None,
-                );
-            }
             if mesh.selected {
                 let outline_key = (mesh.instance_key, SELECTION_STENCIL);
                 self.ensure_instance(outline_key);
@@ -1963,16 +1928,10 @@ impl SceneViewportRenderer {
             .meshes
             .iter()
             .flat_map(|mesh| {
-                [(mesh.instance_key, 0)]
-                    .into_iter()
-                    .chain(
-                        mesh.selected
-                            .then_some((mesh.instance_key, SELECTION_STENCIL)),
-                    )
-                    .chain(
-                        mesh.highlight_outline()
-                            .map(|_| (mesh.instance_key, HIGHLIGHT_STENCIL)),
-                    )
+                [(mesh.instance_key, 0)].into_iter().chain(
+                    mesh.selected
+                        .then_some((mesh.instance_key, SELECTION_STENCIL)),
+                )
             })
             .chain(scene.guides.iter().map(|guide| (guide.key, 0)))
             .chain([(u64::MAX, 0)])
@@ -2042,8 +2001,8 @@ impl SceneViewportRenderer {
                 }
             }
 
-            // Stencil bits mask each outline from its own visible surfaces.
-            for stencil in [0, HIGHLIGHT_STENCIL, SELECTION_STENCIL] {
+            // Stencil masks the editor selection outline from visible surfaces.
+            for stencil in [0, SELECTION_STENCIL] {
                 for mesh in &scene.meshes {
                     let pipeline = match stencil {
                         SELECTION_STENCIL => {
@@ -2060,19 +2019,12 @@ impl SceneViewportRenderer {
                             }
                             &self.outline_pipeline
                         }
-                        HIGHLIGHT_STENCIL => {
-                            if mesh.highlight_outline().is_none() {
-                                continue;
-                            }
-                            &self.highlight_outline_pipeline
-                        }
                         _ if mesh.double_sided => &self.double_sided_pipeline,
                         _ => &self.solid_pipeline,
                     };
                     pass.set_pipeline(pipeline);
                     let reference = if stencil == 0 {
-                        (u32::from(mesh.selected) * SELECTION_STENCIL)
-                            | (u32::from(mesh.highlight_outline().is_some()) * HIGHLIGHT_STENCIL)
+                        u32::from(mesh.selected) * SELECTION_STENCIL
                     } else {
                         stencil
                     };
@@ -2126,10 +2078,20 @@ impl SceneViewportRenderer {
             &self.instances,
             &targets.color_view,
         );
-        let output = self
+        let (output, display_view) = self
             .post
             .render(&self.context.queue, &mut encoder, scene, &self.effect_frame)
             .ok_or_else(|| RendererError::Gpu("HDR post targets missing".into()))?;
+        self.highlights.encode(
+            &self.context,
+            &mut encoder,
+            scene,
+            &self.meshes,
+            &self.surfaces,
+            &self.depth_capture,
+            display_view,
+            (width, height),
+        );
         encoder.copy_texture_to_buffer(
             output.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -2793,7 +2755,7 @@ fn viewport_bind_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 enum ViewportPass {
     Solid,
     DoubleSided,
-    Outline(u32),
+    SelectionOutline,
     Lines,
 }
 
@@ -2826,30 +2788,19 @@ impl ViewportPass {
                     },
                 )
             }
-            ViewportPass::Outline(mask) => {
-                let is_highlight = mask == HIGHLIGHT_STENCIL;
+            ViewportPass::SelectionOutline => {
                 let face = wgpu::StencilFaceState {
                     compare: wgpu::CompareFunction::NotEqual,
-                    // Blend a transparent shell only once per sample.
-                    pass_op: if is_highlight {
-                        wgpu::StencilOperation::Replace
-                    } else {
-                        wgpu::StencilOperation::Keep
-                    },
                     ..wgpu::StencilFaceState::IGNORE
                 };
                 (
                     wgpu::PrimitiveTopology::TriangleList,
-                    if mask == SELECTION_STENCIL {
-                        Some(wgpu::Face::Front)
-                    } else {
-                        None
-                    },
+                    Some(wgpu::Face::Front),
                     wgpu::StencilState {
                         front: face,
                         back: face,
-                        read_mask: mask,
-                        write_mask: if is_highlight { mask } else { 0 },
+                        read_mask: SELECTION_STENCIL,
+                        write_mask: 0,
                     },
                 )
             }
@@ -2927,7 +2878,7 @@ fn viewport_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: VIEWPORT_DEPTH_FORMAT,
-            depth_write_enabled: Some(!matches!(pass, ViewportPass::Outline(_))),
+            depth_write_enabled: Some(!matches!(pass, ViewportPass::SelectionOutline)),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil,
             bias: wgpu::DepthBiasState::default(),
@@ -4596,30 +4547,83 @@ mod tests {
             clear_color: [0.0, 0.0, 0.0, 1.0],
         };
         let baseline = renderer.render(128, 128, &scene).unwrap().unwrap();
-        scene.meshes[0].highlight = Some(engine_world::Highlight {
+        let mut highlight = engine_world::Highlight {
             fill_color: [0.0, 1.0, 0.0],
             fill_transparency: 0.0,
             outline_color: [1.0, 0.0, 1.0],
             outline_thickness: 6.0,
             ..Default::default()
-        });
+        };
+        scene.meshes[0].highlight = Some(highlight);
         let highlighted = renderer.render(128, 128, &scene).unwrap().unwrap();
-        let center = (64 * 128 + 64) * 4;
-        assert!(highlighted.rgba8[center + 1] >= 250);
-        assert!(
-            highlighted
-                .rgba8
-                .as_chunks::<4>()
+        let has_outline = |rgba: &[u8]| {
+            rgba.as_chunks::<4>()
                 .0
                 .iter()
                 .any(|pixel| pixel[0] >= 250 && pixel[1] == 0 && pixel[2] >= 250)
-        );
-        let mut disabled = scene.meshes[0].highlight.unwrap();
+        };
+        let center = (64 * 128 + 64) * 4;
+        assert!(highlighted.rgba8[center + 1] >= 250);
+        assert!(has_outline(&highlighted.rgba8));
+        let mut disabled = highlight;
         disabled.fill_transparency = 1.0;
         disabled.outline_enabled = false;
         scene.meshes[0].highlight = Some(disabled);
         let hidden = renderer.render(128, 128, &scene).unwrap().unwrap();
         assert_eq!(baseline.rgba8, hidden.rgba8);
+
+        let mut cover = scene.meshes[0].clone();
+        cover.instance_key += 1;
+        cover.highlight = None;
+        cover.model = Mat4::from_scale_rotation_translation(
+            Vec3::new(0.4, 1.0, 0.2),
+            glam::Quat::IDENTITY,
+            Vec3::new(0.4, 0.0, -0.75),
+        )
+        .to_cols_array();
+        scene.meshes.push(cover.clone());
+        scene.meshes[0].highlight = None;
+        let partially_occluded = renderer.render(128, 128, &scene).unwrap().unwrap();
+        scene.meshes[0].highlight = Some(highlight);
+        let partial_highlight = renderer.render(128, 128, &scene).unwrap().unwrap();
+        let covered_edge = (64 * 128 + 50) * 4;
+        assert_ne!(
+            &highlighted.rgba8[covered_edge..covered_edge + 4],
+            &partially_occluded.rgba8[covered_edge..covered_edge + 4]
+        );
+        assert_eq!(
+            &partial_highlight.rgba8[covered_edge..covered_edge + 4],
+            &partially_occluded.rgba8[covered_edge..covered_edge + 4]
+        );
+        assert!(partial_highlight.rgba8[center + 1] >= 250);
+
+        cover.model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(2.0),
+            glam::Quat::IDENTITY,
+            Vec3::new(0.0, 0.0, -2.0),
+        )
+        .to_cols_array();
+        scene.meshes[1] = cover;
+        scene.meshes[0].highlight = None;
+        let occluded = renderer.render(128, 128, &scene).unwrap().unwrap();
+
+        scene.meshes[0].highlight = Some(highlight);
+        let depth_tested = renderer.render(128, 128, &scene).unwrap().unwrap();
+        assert_eq!(occluded.rgba8, depth_tested.rgba8);
+
+        highlight.always_on_top = true;
+        scene.meshes[0].highlight = Some(highlight);
+        let overlay = renderer.render(128, 128, &scene).unwrap().unwrap();
+        assert!(overlay.rgba8[center + 1] >= 250);
+        assert!(has_outline(&overlay.rgba8));
+
+        highlight.outline_enabled = false;
+        highlight.fill_transparency = 0.5;
+        scene.meshes[0].highlight = Some(highlight);
+        let fill_only = renderer.render(128, 128, &scene).unwrap().unwrap();
+        let blended = occluded.rgba8[center + 1].midpoint(overlay.rgba8[center + 1]);
+        assert!(fill_only.rgba8[center + 1].abs_diff(blended) <= 1);
+        assert!(!has_outline(&fill_only.rgba8));
     }
 
     #[test]
