@@ -6438,6 +6438,10 @@ fn edit_camera(ui: &mut egui::Ui, camera: &mut engine_world::Camera) -> bool {
 
 fn edit_highlight(ui: &mut egui::Ui, highlight: &mut engine_world::Highlight) -> bool {
     let mut changed = ui
+        .checkbox(&mut highlight.always_on_top, "Always on Top")
+        .on_hover_text("Show the Highlight through other scene geometry.")
+        .changed();
+    changed |= ui
         .checkbox(&mut highlight.outline_enabled, "Outline")
         .changed();
     changed |= ui

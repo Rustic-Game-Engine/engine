@@ -137,6 +137,9 @@ pub struct Highlight {
     pub fill_enabled: bool,
     pub fill_color: [f32; 3],
     pub fill_transparency: f32,
+    /// Draw the outline and fill over scene geometry.
+    #[serde(default)]
+    pub always_on_top: bool,
 }
 
 impl Default for Highlight {
@@ -149,6 +152,7 @@ impl Default for Highlight {
             fill_enabled: true,
             fill_color: [1.0, 0.75, 0.15],
             fill_transparency: 0.5,
+            always_on_top: false,
         }
     }
 }
@@ -344,6 +348,24 @@ impl Light {
             && self.spot_outer_angle_radians.is_finite()
             && self.spot_outer_angle_radians > 0.0
             && self.spot_outer_angle_radians < std::f32::consts::PI
+    }
+}
+
+#[cfg(test)]
+mod highlight_tests {
+    use super::Highlight;
+
+    #[test]
+    fn legacy_highlights_use_scene_depth() {
+        let legacy = "(
+            outline_enabled:true,outline_color:(1.0,1.0,1.0),
+            outline_transparency:0.0,outline_thickness:3.0,
+            fill_enabled:true,fill_color:(1.0,0.75,0.15),fill_transparency:0.5,
+        )";
+        assert_eq!(
+            ron::from_str::<Highlight>(legacy).unwrap(),
+            Highlight::default()
+        );
     }
 }
 
