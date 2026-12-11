@@ -557,7 +557,7 @@ fn write_texture_discovery(files: &AtomicFileService, home: &Path) -> Result<(),
             path: directory.clone(),
             source,
         })?;
-        files.write_with_options(&directory.join("SKILL.md"), b"---\nname: rustic-textures\ndescription: Author or troubleshoot Rustic HDR/PBR maps, Texture children, UV controls, sky panoramas and volumetric clouds.\n---\n\nCall workspace_info, read project instructions, then call texture_guide for the current full Rustic texture skill. Inspect maps with texture_inspect and use texture_update or texture_create_child; use environment_update for sky and cloud settings. Read/edit the stored skill with read_agent_file/write_agent_file, scope user, path .agents/skills/rustic-textures/SKILL.md (Codex) or .claude/skills/rustic-textures/SKILL.md (Claude).\n", AtomicWriteOptions { keep_backup: false })?;
+        files.write_with_options(&directory.join("SKILL.md"), b"---\nname: rustic-textures\ndescription: Author or troubleshoot Rustic HDR/PBR maps, Material children, UV controls, sky panoramas and volumetric clouds.\n---\n\nCall workspace_info, read project instructions, then call texture_guide for the current full Rustic texture skill. Inspect maps with texture_inspect and use texture_update or texture_create_child; use environment_update for sky and cloud settings. Read/edit the stored skill with read_agent_file/write_agent_file, scope user, path .agents/skills/rustic-textures/SKILL.md (Codex) or .claude/skills/rustic-textures/SKILL.md (Claude).\n", AtomicWriteOptions { keep_backup: false })?;
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 ---
 name: rustic-textures
-description: Author or troubleshoot Rustic HDR/PBR surface textures, material maps, Texture children, UV controls and HDR sky panoramas through the live editor tools.
+description: Author or troubleshoot Rustic HDR/PBR surface textures, material maps, Material children, UV controls and HDR sky panoramas through the live editor tools.
 ---
 
 # Rustic HDR and PBR textures
@@ -9,23 +9,25 @@ Confirm the project with `workspace_info`, read its instructions, then call `edi
 
 Use `texture_guide` for the current bundled version of this guidance, even if an older installed skill was customized. Place only final texture images in the project; keep generators and intermediate outputs outside it. Texture tools accept existing project-relative slash-separated paths, reject traversal, absolute paths and symlinks, decode images before assignment, and copy images outside `assets` into `assets/textures`. They do not download or generate textures. Use the host's authorized asset/image tools when images must be created, then copy final files into the project.
 
+For a single image over an object's surface, use the editor's **Add Texture child**. Its **Image** row accepts local files and direct HTTP(S) image URLs. It has independent tint, transparency and UV controls. **Import from URL** also appears on each Material map row. The tools below edit Material maps from project files; `texture_inspect` also reports Texture images and settings under `image_texture`.
+
 ## Workflow
 
 1. Call `texture_inspect` with the target's `entity_id`. It returns direct `textures`, `resolved_textures`, and immediate `texture_children` in their override order. `editor_status` also exposes direct and resolved maps; `scene_summary` is saved data only.
-2. Use `texture_update` on an existing Texture child. Mesh and primitive targets are rejected; create a Texture child first. `maps` is a partial update: omitted slots stay unchanged; `null` clears one slot; `clear_maps:true` clears slots before applying the supplied ones. Optional `uv_scale`, `uv_offset`, `height_scale` and `emissive_strength` change controls without resetting other values.
-3. Use `texture_create_child` with the mesh/primitive's `entity_id`, optional `name`, and the same maps/controls. Creation and its initial material commit as one undoable edit. Use the returned child ID for later updates. Reparent it using `object_update` with `properties.parent` to move its effect. A child applies to its immediate parent only, never siblings or descendants; supplied slots combine with other Texture children. Older direct components remain readable for compatibility; author new maps only on Texture children. With multiple children, stable entity-ID order resolves duplicate slots and the last nonempty child's controls apply to the combined material. Prefer one child per mesh.
+2. Use `texture_update` on an existing Material child. Mesh and primitive targets are rejected; create a Material child first. `maps` is a partial update: omitted slots stay unchanged; `null` clears one slot; `clear_maps:true` clears slots before applying the supplied ones. Optional `uv_scale`, `uv_offset`, `height_scale` and `emissive_strength` change controls without resetting other values.
+3. Use `texture_create_child` with the mesh/primitive's `entity_id`, optional `name`, and the same maps/controls. Creation and its initial material commit as one undoable edit. Use the returned child ID for later updates. Reparent it using `object_update` with `properties.parent` to move its effect. A child applies to its immediate parent only, never siblings or descendants; supplied slots combine with other Material children. Older direct components remain readable for compatibility; author new maps only on Material children. With multiple children, stable entity-ID order resolves duplicate slots and the last nonempty child's controls apply to the combined material. Prefer one child per mesh.
 4. Inspect a fresh `viewport_capture` and recent `editor_status` logs. Check texture orientation, UV seams, repetition, normals, roughness and brightness under useful lighting. Set the object's `part_attributes.color` to `[1,1,1,1]` for untinted albedo.
 5. Save with `scene_save`; start a real playtest with `playtest_control`. Capture frames and check logs, then stop before editing again. `editor_undo` and `editor_redo` reverse material edits and child creation/movement. Do not hand-edit scene serialization or invent a gameplay `Material.set_texture` API.
 
 ```json
-{"entity_id":"<texture-child-id>","maps":{"BaseColor":"assets/brick_albedo.png","Normal":"assets/brick_normal.png","Roughness":"assets/brick_roughness.png"},"uv_scale":[2,2]}
+{"entity_id":"<material-child-id>","maps":{"BaseColor":"assets/brick_albedo.png","Normal":"assets/brick_normal.png","Roughness":"assets/brick_roughness.png"},"uv_scale":[2,2]}
 ```
 
 ```json
 {"entity_id":"<mesh-id>","name":"Brick surface","maps":{"BaseColor":"assets/brick_albedo.png","Emissive":"assets/glow.hdr"},"emissive_strength":2}
 ```
 
-The first example is for `texture_update`; the second is for `texture_create_child`. Clear a map with `{"entity_id":"<texture-child-id>","maps":{"Normal":null}}`. Responses identify the edited entity and `saved:false`; saving is a separate operation. Missing/corrupt images, invalid controls, unknown slots or invalid targets fail without partially editing the scene. A failed multi-image import may leave an unused copied asset; do not delete pre-existing assets to clean it up.
+The first example is for `texture_update`; the second is for `texture_create_child`. Clear a map with `{"entity_id":"<material-child-id>","maps":{"Normal":null}}`. Responses identify the edited entity and `saved:false`; saving is a separate operation. Missing/corrupt images, invalid controls, unknown slots or invalid targets fail without partially editing the scene. A failed multi-image import may leave an unused copied asset; do not delete pre-existing assets to clean it up.
 
 ## All slots are optional
 

@@ -1332,11 +1332,17 @@ fn edit_textures(
         .map_err(|e| e.to_string())?;
     let renderable = before.mesh.is_some() || before.primitive.is_some();
     if child && !renderable {
-        return Err("Choose a mesh or primitive to create a Texture child".into());
+        return Err("Choose a mesh or primitive to create a Material child".into());
     }
-    if !child && (renderable || before.textures.is_none()) {
+    if !child
+        && (renderable
+            || before
+                .textures
+                .as_ref()
+                .is_none_or(|surface| surface.image_texture.is_some()))
+    {
         return Err(
-            "Select a Texture child to update; use texture_create_child on a mesh or primitive"
+            "Select a Material child to update; use texture_create_child on a mesh or primitive"
                 .into(),
         );
     }
@@ -1384,14 +1390,14 @@ fn edit_textures(
     let id = if child {
         let snapshot = engine_world::EntitySnapshot {
             parent: Some(request.entity_id),
-            name: Some(request.name.unwrap_or_else(|| "Texture".into())),
+            name: Some(request.name.unwrap_or_else(|| "Material".into())),
             textures: Some(textures.clone()),
             ..Default::default()
         };
         let id = snapshot.id;
         document
             .edit_transaction(
-                "Agent create Texture child",
+                "Agent create Material child",
                 vec![engine_world::SceneEdit::Create { snapshot }],
             )
             .map_err(|e| e.to_string())?;

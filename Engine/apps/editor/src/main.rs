@@ -184,6 +184,7 @@ struct EditorApp {
     missing_dependencies: Vec<ScriptLanguage>,
     show_dependency_prompt: bool,
     scene_rename: Option<SceneRename>,
+    texture_import: Option<textures::TextureImport>,
 }
 
 impl EditorApp {
@@ -307,6 +308,7 @@ impl EditorApp {
             show_dependency_prompt,
             scene_rename: None,
             environment_selection: None,
+            texture_import: None,
         };
         app.log(
             if read_only {
@@ -1688,6 +1690,7 @@ impl eframe::App for EditorApp {
         }
         self.poll_background(ui.ctx());
         self.poll_agent_tools(ui.ctx());
+        self.finish_texture_import();
         let title = format!(
             "{} — Rustic Editor",
             self.document.project().metadata().name
@@ -1729,6 +1732,7 @@ impl eframe::App for EditorApp {
             document: &mut self.document,
             environment_selection: &mut self.environment_selection,
             project_root: &project_root,
+            texture_import: &mut self.texture_import,
             console: &mut self.console,
             project_tree: self.project_tree.as_ref(),
             project_filter: &mut self.project_filter,
@@ -1778,6 +1782,7 @@ struct EditorViewer<'a> {
     document: &'a mut AuthoringDocument,
     environment_selection: &'a mut Option<EnvironmentEntry>,
     project_root: &'a Path,
+    texture_import: &'a mut Option<textures::TextureImport>,
     console: &'a mut RuntimeConsole,
     project_tree: Option<&'a ProjectDirectory>,
     project_filter: &'a mut String,
@@ -2546,13 +2551,10 @@ impl EditorViewer<'_> {
                             .snapshot(*id)
                             .is_ok_and(|s| s.mesh.is_some() || s.primitive.is_some())
                     });
-                    for (label, icon, is_highlight) in [
-                        (
-                            "Texture (child of selected object)",
-                            Icon::SwatchBook,
-                            false,
-                        ),
-                        ("Highlight", Icon::Sparkles, true),
+                    for (label, icon, image_texture) in [
+                        ("Material", Icon::SwatchBook, Some(false)),
+                        ("Texture", Icon::Image, Some(true)),
+                        ("Highlight", Icon::Sparkles, None),
                     ] {
                         if ui
                             .add_enabled(
@@ -2565,10 +2567,9 @@ impl EditorViewer<'_> {
                             .clicked()
                             && let Some(parent) = renderable
                         {
-                            let result = if is_highlight {
-                                self.document.add_highlight_child(parent)
-                            } else {
-                                self.document.add_texture_child(parent)
+                            let result = match image_texture {
+                                Some(image) => self.document.add_surface_child(parent, image),
+                                None => self.document.add_highlight_child(parent),
                             };
                             match result {
                                 Ok(_) => self.request_preview = true,
@@ -4873,8 +4874,12 @@ fn scene_object_icon(snapshot: &engine_world::EntitySnapshot) -> Icon {
         Icon::Group
     } else if let Some(effect) = &snapshot.effect {
         effects::effect_icon(&effect.kind)
-    } else if snapshot.textures.is_some() {
-        Icon::SwatchBook
+    } else if let Some(surface) = &snapshot.textures {
+        if surface.image_texture.is_some() {
+            Icon::Image
+        } else {
+            Icon::SwatchBook
+        }
     } else {
         Icon::Crosshair
     }
@@ -6641,6 +6646,7 @@ mod explorer_tests {
         let folder = document.add_folder(None).unwrap();
         let root = document.project().root().to_path_buf();
         let mut viewer = EditorViewer {
+            texture_import: &mut None,
             document: &mut document,
             environment_selection: &mut None,
             project_root: &root,
@@ -6819,6 +6825,7 @@ mod explorer_tests {
         let tree = scan_project_directory(&root, &root);
         let mut action = None;
         let mut viewer = EditorViewer {
+            texture_import: &mut None,
             document: &mut document,
             environment_selection: &mut None,
             project_root: &root,
@@ -6920,6 +6927,7 @@ mod explorer_tests {
         let tree = scan_project_directory(&root, &root);
         let mut action = None;
         let mut viewer = EditorViewer {
+            texture_import: &mut None,
             document: &mut document,
             environment_selection: &mut None,
             project_root: &root,
@@ -7251,6 +7259,7 @@ mod explorer_tests {
         let mut action = None;
         {
             let mut viewer = EditorViewer {
+                texture_import: &mut None,
                 document: &mut document,
                 environment_selection: &mut None,
                 project_root: &root,

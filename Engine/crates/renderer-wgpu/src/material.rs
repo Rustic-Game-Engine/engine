@@ -232,6 +232,7 @@ fn safe_source(root: &Path, relative: &str) -> Result<std::path::PathBuf, Render
 )]
 fn overlay(base: &mut SurfaceTextures, instance: &SurfaceTextures) {
     base.maps.extend(instance.maps.clone());
+    base.image_texture.clone_from(&instance.image_texture);
     if instance.orm_map.is_some() {
         base.orm_map.clone_from(&instance.orm_map);
     }

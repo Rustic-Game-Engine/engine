@@ -832,6 +832,16 @@ fn decode_entity(entity: EntityWire, diagnostics: &mut Vec<SceneDiagnostic>) -> 
             }
         }
     }
+    if snapshot.name.as_deref() == Some("Texture")
+        && snapshot.mesh.is_none()
+        && snapshot.primitive.is_none()
+        && snapshot
+            .textures
+            .as_ref()
+            .is_some_and(|surface| surface.image_texture.is_none())
+    {
+        snapshot.name = Some("Material".into());
+    }
     if !snapshot.local_transform.is_finite() {
         diagnostics.push(SceneDiagnostic {
             severity: SceneDiagnosticSeverity::Error,
