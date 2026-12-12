@@ -2,6 +2,25 @@
 
 function createGameInput(canvas, maxEvents = 1024) {
   const keys = new Set();
+  // W3C standard mapping, indexed by Gamepad.buttons position.
+  const padButtons = ['South', 'East', 'West', 'North', 'LeftBumper', 'RightBumper', 'LeftTrigger', 'RightTrigger', 'Select', 'Start', 'LeftStick', 'RightStick', 'DPadUp', 'DPadDown', 'DPadLeft', 'DPadRight'];
+  function heldKeys() {
+    const held = new Set(keys);
+    if (!document.hasFocus() || document.hidden || document.activeElement !== canvas) return [...held];
+    let pads;
+    try {
+      pads = navigator.getGamepads?.() ?? [];
+    } catch {
+      return [...held]; // Permissions Policy may disable gamepads.
+    }
+    for (const pad of pads) {
+      if (!pad?.connected || pad.mapping !== "standard") continue;
+      padButtons.forEach((name, index) => {
+        if (pad.buttons[index]?.pressed) held.add("Gamepad" + name);
+      });
+    }
+    return [...held];
+  }
   const heldPointers = new Set();
   const pointers = [];
   const mouse = [];
@@ -106,7 +125,7 @@ function createGameInput(canvas, maxEvents = 1024) {
   }, { passive: false });
 
   return () => {
-    const input = { keys: [...keys], pointers: pointers.splice(0), mouse: mouse.splice(0), reset };
+    const input = { keys: heldKeys(), pointers: pointers.splice(0), mouse: mouse.splice(0), reset };
     reset = false;
     return input;
   };

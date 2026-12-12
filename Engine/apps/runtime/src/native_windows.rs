@@ -170,6 +170,11 @@ impl ApplicationHandler for DesktopGame {
             let previous_scene = game.view.scene.clone();
             let error = game.apply_view(view);
             let size = game.window.inner_size();
+            let pad_keys = if game.window.has_focus() {
+                engine_play::gamepad::held_keys()
+            } else {
+                BTreeSet::new()
+            };
             if let Ok(mut exchange) = self.exchange.lock() {
                 let feedback = exchange.feedback.entry(id).or_default();
                 feedback.extent = size.into();
@@ -181,6 +186,7 @@ impl ApplicationHandler for DesktopGame {
                     feedback.pointer.clear();
                     feedback.reset_pointer = true;
                 }
+                game.input.update_buttons(pad_keys, feedback);
                 if let Some(error) = error {
                     exchange.errors.push(error);
                 }
@@ -483,11 +489,31 @@ fn display_bounds(
 
 #[derive(Default)]
 struct WindowInput {
+    pad_keys: BTreeSet<String>,
     cursor: [f64; 2],
     mouse_down: bool,
 }
 
 impl WindowInput {
+    fn update_buttons(&mut self, held: BTreeSet<String>, feedback: &mut WindowFeedback) {
+        for key in self.pad_keys.symmetric_difference(&held) {
+            let state = if held.contains(key) {
+                KeyEventState::Pressed
+            } else {
+                KeyEventState::Released
+            };
+            queue_input(
+                feedback,
+                WindowInputEvent::Key(KeyEvent {
+                    key: key.clone(),
+                    state,
+                    repeat: false,
+                }),
+            );
+        }
+        self.pad_keys = held;
+    }
+
     fn event(
         &mut self,
         event: &WindowEvent,
@@ -509,6 +535,7 @@ impl WindowInput {
             }
             WindowEvent::Focused(false) => {
                 self.mouse_down = false;
+                self.pad_keys.clear();
                 queue_input(feedback, WindowInputEvent::FocusLost);
                 feedback.reset_pointer = true;
                 feedback.pointer.clear();
@@ -693,6 +720,29 @@ fn normalized(position: [f64; 2], size: PhysicalSize<u32>, aspect: f64) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_changes_send_one_press_and_one_release() {
+        let mut input = WindowInput::default();
+        let mut feedback = WindowFeedback::default();
+        for _ in 0..2 {
+            input.update_buttons(["GamepadSouth".to_owned()].into(), &mut feedback);
+        }
+        input.update_buttons(BTreeSet::new(), &mut feedback);
+        assert_eq!(feedback.input.len(), 2);
+        for (event, state) in feedback
+            .input
+            .iter()
+            .zip([KeyEventState::Pressed, KeyEventState::Released])
+        {
+            let WindowInputEvent::Key(key) = event else {
+                panic!("expected button event")
+            };
+            assert_eq!(key.key, "GamepadSouth");
+            assert_eq!(key.state, state);
+            assert!(!key.repeat);
+        }
+    }
 
     #[test]
     fn spanning_uses_the_union_of_displays_even_with_negative_origins() {

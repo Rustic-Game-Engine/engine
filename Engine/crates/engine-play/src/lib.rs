@@ -9,6 +9,8 @@ mod effect_services;
 mod entity_services;
 pub mod frame_ring;
 #[cfg(feature = "native")]
+pub mod gamepad;
+#[cfg(feature = "native")]
 pub mod local_ipc;
 pub mod native_windows;
 mod physics;

@@ -110,3 +110,19 @@ test("hosted games request and present frames at the viewport aspect", async t =
   });
   assert.ok(inputs.some(input => input.viewport[0] === 900 && input.viewport[1] === 300));
 });
+
+test("hosted controller input respects focus and browser permissions", async t => {
+  const { page } = await openPlayer(t);
+  await page.locator("#game").focus();
+  const states = await page.evaluate(() => {
+    const buttons = Array.from({ length: 16 }, (_, index) => ({ pressed: index === 15 }));
+    navigator.getGamepads = () => [{ connected: true, mapping: "standard", buttons }];
+    const held = takeInput().keys;
+    canvas.blur();
+    const blurred = takeInput().keys;
+    canvas.focus();
+    navigator.getGamepads = () => { throw new DOMException("denied", "SecurityError"); };
+    return [held, blurred, takeInput().keys];
+  });
+  assert.deepEqual(states, [["GamepadDPadRight"], [], []]);
+});

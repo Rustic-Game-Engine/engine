@@ -8,6 +8,7 @@ license policy on the complete transitive graph.
 |---|---|---|---|
 | `eframe` / `egui` | Native launcher and editor shells | MIT OR Apache-2.0 | Window creation errors return a failing process status; the data and process models remain testable without a physical window |
 | `winit` | Native New Window and Standalone runtime shells and `wgpu` surface ownership | MIT OR Apache-2.0 | Window/surface failures return a failing runtime status; process gates can suppress only the physical window while retaining IPC and simulation |
+| `gilrs` | Digital controller buttons in embedded Play and native game executables | MIT OR Apache-2.0 | If initialization fails, controller keys remain inactive and keyboard input continues |
 | `directories` | `engine-platform::PlatformPaths` user-directory discovery | MIT OR Apache-2.0 | Unavailable required paths are typed startup errors |
 | `crossbeam-channel` | Bounded logger and job queues behind engine-owned APIs | MIT OR Apache-2.0 | Full queues use documented non-blocking overflow/rejection behavior |
 | `parking_lot` | Private synchronization inside foundation services | MIT OR Apache-2.0 | No lock representation crosses a public/persistent boundary |

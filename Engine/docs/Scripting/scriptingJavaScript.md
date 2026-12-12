@@ -86,7 +86,7 @@ instance.add("Cube");
 instance.clone("assets/models/chair.obj", camera); // optional parent ID
 Game.setCurrentCamera(camera);
 
-if (rustic.key("KeyW").held) {
+if (rustic.key("KeyW").held || Gamepad.get_button("South")) {
   rustic.log("debug", "forward key is held");
 }
 ```
@@ -102,7 +102,7 @@ keys. Use `rustic.key(name).held` with `KeyW`, `KeyA`, `KeyS`, `KeyD`,
 `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `ShiftLeft`, or `ShiftRight`.
 The API exposes `pressed`, `released`, `key_events()`, `any_key_pressed()`, and
 named `input()` actions, but those values are not populated by the current Play
-bridge. Other key names and separate runtime windows do not forward input yet.
+bridge. For controllers, `Gamepad.get_button("South")` reads the bottom face button, equivalent to `rustic.key("GamepadSouth").held`.
 For focus and setup steps, see the [Lua input guide](scriptingLua.md#input); the
 input transport and limitations are the same for JavaScript.
 

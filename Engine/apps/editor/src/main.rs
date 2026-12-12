@@ -2270,6 +2270,9 @@ impl EditorViewer<'_> {
         } else {
             BTreeSet::new()
         };
+        if keyboard_active {
+            self.play_keys.extend(engine_play::gamepad::held_keys());
+        }
         self.play_keys.extend(keys);
     }
 

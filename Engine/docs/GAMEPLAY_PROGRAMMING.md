@@ -96,7 +96,9 @@ Model files from the Game Project Explorer can be instantiated directly, for exa
 the immutable play snapshot with their adjacent `.rmeta` files; the runtime never
 reads from or mutates the live project directory.
 
-**Current Play input:** The editor's embedded Play viewport forwards the held
+**Controller input** uses held keys such as `GamepadSouth` and `GamepadDPadUp`. Lua 5.4 and JavaScript also support `Gamepad.get_button("South")`. See the Lua input guide below for setup and supported positions.
+
+**Current Play keyboard input:** The editor's embedded Play viewport forwards the held
 state of WASD, arrow keys, and Shift to scripts while that viewport is hovered or
 focused. The supported names are `KeyW`, `KeyA`, `KeyS`, `KeyD`, `ArrowUp`,
 `ArrowDown`, `ArrowLeft`, `ArrowRight`, `ShiftLeft`, and `ShiftRight`.
