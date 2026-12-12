@@ -26,9 +26,10 @@ data. Use the `rustic-workspace` MCP tools to inspect or edit them; see
   schema live below `.rustic/generated/programming`.
 
 Use **Programming** to create a Global Startup, Scene Startup, or Object Component
-script in any supported language. Use **+ Add Component** in the Inspector or drag a
-script from Explorer onto the viewport to attach an existing script to the selected
-object. Use **Open Project in Code Editor**
+script. PHP and CSS use **Scene Startup Script**. HTML and UI JavaScript also support
+**Object Component Script**. Open the scene that uses the UI before creating or attaching it.
+Use **+ Add Component** in the Inspector or drag a gameplay script from Explorer
+onto the viewport to attach it to the selected object. Use **Open Project in Code Editor**
 or click a console source/frame to open the exact file, line, and column. Custom
 editor argument templates are arrays of native arguments and support `{file}`,
 `{line}`, `{column}`, `{project}`, and
@@ -72,7 +73,7 @@ The global `rustic` table exposes `entity_id`, `get_translation`, `set_translati
 `find_entity`, `get_attribute`/`GetAttribute`, `edit_attribute`/`EditAttribute`,
 `input`, `log`, `delta_time`, `fixed_delta_time`, `get_property`, `set_property`, and
 `set_enabled`. The built-in attributes are `Name`, `Position`, `Size`, `Color`,
-`CanTouch`, `CanCollide`, `Anchored`, `Friction`, and `Parent`.
+`CanTouch`, `CanCollide`, `DoubleSided`, `Anchored`, `Friction`, and `Parent`.
 Lua also provides `print(...)` for an info Console entry and `warn(...)` for a
 warning Console entry. Use `rustic.log(level, message)` to choose a different level.
 
@@ -282,31 +283,37 @@ Terminal. Agent integration failures are reported separately and can be retried 
 
 ## HTML/CSS content
 
-HTML/CSS/PHP UI content is confined to the project's `ui/` directory. `.html` and
-`.css` entries are structurally validated. Inline `<script>` lifecycle
-objects use the sandboxed JavaScript API. CSS-only entries are valid content behaviors
-with no callbacks. HTML and inline scripts have no DOM, network, filesystem, or Node
-APIs. Web entries participate in gameplay lifecycle and state updates; they never
-render or replace the editor shell.
+Keep the UI source files under `ui/`. Open the scene that should display the UI.
+In **Explorer**, right-click `ui/hud.html` and choose **Set As** →
+**Scene Startup Script**. Repeat for an external stylesheet such as `ui/hud.css`.
+Save the scene and press **Play**. For example, this HTML displays **Ready** while
+the scene is active and logs a message when the scene loads.
 
-The game viewport loads HTML/CSS and standalone PHP pages from `ui/` once when
-Play starts. For example, save `<?php echo '<p>Ready</p>';` as an unregistered
-`ui/hud.php`, install PHP CLI on `PATH`, restart the editor, and press **Play**;
-the viewport displays `Ready`. PHP pages run with their containing folder as the
-working directory. This is a basic text overlay, without browser DOM or interactive
-web controls. Restart Play after editing page content.
+```html
+<!doctype html>
+<html>
+<body>
+  <p>Ready</p>
+  <script>
+    globalThis.behavior = { Start() { rustic.log("info", "HUD loaded"); } };
+  </script>
+</body>
+</html>
+```
 
-PHP assets registered in `config/scripts.ron` are gameplay behaviors, including
-global, scene, and object scripts. The overlay does not execute them as standalone
-pages, even when unattached or disabled. Attach and enable these scripts through
-the editor to run their callbacks with the engine-provided `rustic.php` SDK.
-Keep standalone pages separate from registered behavior assets.
+The viewport displays text and simple control shapes from the active scene's
+enabled HTML links. Enabled CSS links in that scene supply basic background
+and text colors. Inline scripts use the sandboxed JavaScript API and follow
+the scene lifecycle. The viewport overlay has no browser DOM or interactive
+HTML controls. Restart Play after changing the HTML or CSS shown in the viewport.
 
-If Play reports `PHP UI ... failed`, the message includes the process exit status
-and any stderr/stdout output. A failure with no output explicitly says so; check
-the page and PHP CLI configuration. A missing CLI reports that PHP is required.
-Fix the reported page error and restart Play. Do not copy the gameplay SDK into
-a standalone page to run callbacks: those require the gameplay host.
+PHP UI scripts use the scene's gameplay callbacks through `rustic.php` and
+`rustic_run`. For an older `.php` page that printed markup directly, move its
+markup to a linked HTML file and put runtime logic in a scene-linked PHP behavior.
+If a HUD is missing, check that its scene is active and that the HTML and
+stylesheet are linked and enabled in that scene. If the Console reports an old
+global or object UI link, attach the source to the appropriate scene. The runtime
+skips the older link.
 
 ## Validation, diagnostics, and reload
 

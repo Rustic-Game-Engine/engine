@@ -1,7 +1,5 @@
-use engine_play::game_session::GameSession;
-use engine_play::pointer_input::PointerEvent;
+use engine_play::game_session::{GameInput, GameSession};
 use renderer_wgpu::{BackendRequest, SceneViewportRenderer};
-use serde::Deserialize;
 use std::cell::RefCell;
 use std::path::Path;
 #[path = "../../runtime/src/game_ui.rs"]
@@ -10,18 +8,12 @@ mod game_ui;
 struct BrowserGame {
     session: GameSession,
     renderer: SceneViewportRenderer,
+    scene_builder: renderer_wgpu::GameSceneBuilder,
     models: std::collections::BTreeMap<engine_core::AssetId, engine_assets::ModelArtifact>,
     ui: game_ui::GameUi,
+    pending_ui: Option<game_ui::UiFrame>,
 }
 thread_local! { static GAME: RefCell<Option<BrowserGame>> = const { RefCell::new(None) }; }
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Input {
-    keys: Vec<String>,
-    pointers: Vec<PointerEvent>,
-    reset: bool,
-}
 
 fn initialize() -> Result<(), String> {
     let root = Path::new("/game");
@@ -34,13 +26,18 @@ fn initialize() -> Result<(), String> {
     let mut renderer =
         SceneViewportRenderer::new(BackendRequest::OpenGl).map_err(|e| e.to_string())?;
     renderer.set_environment_root(root);
+    session.render_world(|world| {
+        world.submit_gpu_particle_feedback(renderer.gpu_particle_context(), &[]);
+    })?;
     let ui = game_ui::GameUi::load(root)?;
     GAME.with(|slot| {
         *slot.borrow_mut() = Some(BrowserGame {
             session,
             renderer,
+            scene_builder: renderer_wgpu::GameSceneBuilder::default(),
             models,
             ui,
+            pending_ui: None,
         })
     });
     Ok(())
@@ -65,15 +62,32 @@ pub extern "C" fn rustic_tick(width: u32, height: u32, seconds: f64) {
     let result = GAME.with(|slot| {
         let mut slot = slot.borrow_mut();
         let game = slot.as_mut().ok_or("Game did not initialize")?;
-        let input: Input =
+        let input: GameInput =
             serde_json::from_slice(&std::fs::read("/input.json").map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        game.session
-            .step(seconds, input.keys, input.pointers, input.reset)?;
-        let [width, height] = engine_play::game_view_extent([width, height]);
-        let scene = game.session.render_world(|world| {
-            renderer_wgpu::game_scene_with_models(world, 16.0 / 9.0, &game.models)
+        game.session.render_world(|world| {
+            world.submit_gpu_particle_feedback(game.renderer.gpu_particle_context(), &[]);
         })?;
+        game.session.step(seconds, input)?;
+        let [width, height] = engine_play::window_view_extent([width, height]);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "bounded render dimensions yield a representable projection aspect"
+        )]
+        let aspect = width as f32 / height as f32;
+        let root = Path::new("/game");
+        game.ui.update(root, game.session.web_ui_paths())?;
+        let (scene, effects, ui_frame) = game.session.render_world(|world| {
+            let scene = game.scene_builder.build(world, aspect, &game.models);
+            let ui_frame = game
+                .ui
+                .frame(root, world, scene.view_projection, [width, height]);
+            (scene, world.effect_frame().clone(), ui_frame)
+        })?;
+        let ui_frame = ui_frame?;
+        game.renderer
+            .set_effect_frame(&effects)
+            .map_err(|error| error.to_string())?;
         #[cfg(target_os = "emscripten")]
         {
             let audio: Vec<u8> = game
@@ -89,16 +103,28 @@ pub extern "C" fn rustic_tick(width: u32, height: u32, seconds: f64) {
         }
         let Some(mut frame) = game
             .renderer
-            .render(width, height, &scene)
+            .render_at_time(width, height, &scene, game.session.elapsed_seconds())
             .map_err(|e| e.to_string())?
         else {
+            // The browser renderer completes the submitted framebuffer asynchronously.
+            game.pending_ui.get_or_insert(ui_frame);
             return Ok(());
         };
-        game.ui.composite_rgba(width, height, &mut frame.rgba8)?;
+        let context = game.renderer.gpu_particle_context();
+        let acknowledgements = game.renderer.take_gpu_particle_acknowledgements();
+        game.session.render_world(|world| {
+            world.submit_gpu_particle_feedback(context, &acknowledgements);
+        })?;
+        let (width, height) = (frame.width, frame.height);
+        game.pending_ui
+            .take()
+            .unwrap_or(ui_frame)
+            .composite_rgba(&mut frame.rgba8)?;
         std::fs::write("/frame.rgba", frame.rgba8).map_err(|e| e.to_string())?;
         std::fs::write(
             "/frame.json",
-            serde_json::to_vec(&[width, height]).map_err(|e| e.to_string())?,
+            serde_json::to_vec(&(width, height, game.renderer.stats().frame_count))
+                .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         Ok::<(), String>(())

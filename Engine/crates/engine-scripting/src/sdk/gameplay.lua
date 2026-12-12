@@ -1,9 +1,34 @@
+Game.loading = {
+    timeLeft = function()
+        local seconds = rustic.query({op='loading_time_left'})
+        if type(seconds)=='number' then return seconds end
+    end,
+    loadScene = function(path) return rustic.query({op='loading_load_scene', path=path}) end,
+    loadScript = function(path) return rustic.query({op='loading_load_script', path=path}) end,
+    loadAsset = function(path) return rustic.query({op='loading_load_asset', path=path}) end,
+    finish = function(delay) return rustic.query({op='loading_finish', delay=delay}) end,
+}
 function Game.scene.load(scene) return rustic.query({op='scene_load' ,scene=scene}) end
 function Game.scene.unload(scene) return rustic.query({op='scene_unload' ,scene=scene}) end
 function Game.scene.switchTo(scene) return rustic.query({op='scene_switch' ,scene=scene}) end
 function Game.scene.isLoaded(scene) return rustic.query({op='scene_is_loaded' ,scene=scene}) end
 function Game.scene.getLoaded() return rustic.query({op='scene_loaded'}) end
 function Game.scene.getActive() local scene=rustic.query({op='scene_active'});if type(scene)=='string' then return scene end end
+function Game.scene.setWindowOptions(scene, options)
+    return rustic.query({op='window_scene_options',scene=scene,options=options})
+end
+function Game.scene.openInWindow(scene, options)
+    return rustic.query({op='window_open',scene=scene,options=options})
+end
+Game.window = {}
+function Game.window.isSupported() return rustic.query({op='window_supported'}) end
+function Game.window.current() return rustic.query({op='window_current'}) end
+function Game.window.configure(options, window)
+    return rustic.query({op='window_configure',options=options,window=window})
+end
+function Game.window.minimize(window) return rustic.query({op='window_minimize',window=window}) end
+function Game.window.restore(window) return rustic.query({op='window_restore',window=window}) end
+function Game.window.close(window) return rustic.query({op='window_close',window=window}) end
 -- Thin Lua binding: Rust owns all progress, curves, paths, and composition.
 function Game.scene.getEnvironment(field) return rustic.query(field and {op='scene_environment_field',field=field} or {op='scene_environment'}) end
 function Game.scene.setEnvironment(settings)
@@ -207,6 +232,8 @@ Camera.transition=function(o,position,rotation,fov,duration,e)
 end
 
 Input={}
+function Input.mouseButton(button) return rustic.query({op='input_mouse_button',button=button}) end
+function Input.mouseWheel() return rustic.query({op='input_mouse_wheel'}) end
 function Input.touches() return rustic.query({op='input_touches'}) end
 function Input.touchEvents() return rustic.query({op='input_touch_events'}) end
 function Input.clicks(object) return rustic.query({op='input_clicks',entity=object and entity(object)}) end
@@ -390,6 +417,22 @@ function Components.find_in_children(entity,name) return rustic.query({op="compo
 World={}
 function World.find_by_tag(name) return rustic.query({op="world_find_by_tag",name=name}) end
 function World.find_in_radius(center,radius) return rustic.query({op="world_find_in_radius",center=center,radius=radius}) end
+
+-- Scene effects extend the existing Effects tween helpers.
+function Effects.refreshProbe(entity) return rustic.query({op='effect_refresh_probe',entity=resolve_entity(entity)}) end
+function Effects.spawn(asset,position,lifetime,parent) return rustic.query({op='effect_spawn',asset=asset,parent=parent and resolve_entity(parent) or nil,position=position,lifetime=lifetime}) end
+function Effects.instantiate(asset,parent,position) return rustic.query({op='effect_instantiate',asset=asset,parent=parent and resolve_entity(parent) or nil,position=position or {0,0,0}}) end
+function Effects.types() return rustic.query({op='effect_types'}) end
+function Effects.sampleWind(position,time,layers) return rustic.query({op='effect_wind',position=position,time=time,layers=layers or 4294967295}) end
+function Effects.create(entity,kind) return rustic.query({op='effect_create',entity=resolve_entity(entity),kind=kind}) end
+function Effects.get(entity) return rustic.query({op='effect_get',entity=resolve_entity(entity)}) end
+function Effects.group(entity) return rustic.query({op='effect_group_get',entity=resolve_entity(entity)}) end
+function Effects.configureGroup(entity,settings) return rustic.query({op='effect_group_configure',entity=resolve_entity(entity),settings=settings}) end
+function Effects.configure(entity,settings) return rustic.query({op='effect_configure',entity=resolve_entity(entity),settings=settings}) end
+function Effects.state(entity) return rustic.query({op='effect_state',entity=resolve_entity(entity)}) end
+for _,action in ipairs({'play','pause','resume','stop','restart','reset','dispose'}) do
+    Effects[action]=function(entity) return rustic.query({op='effect_control',entity=resolve_entity(entity),action=action}) end
+end
 
 -- Game mirrors the existing rustic.game capture methods.
 function Game.startRecording(path,options) return rustic.game:startRecording(path,options) end
@@ -577,7 +620,7 @@ end
 function __rustic_path_method(proxy,name)
     local source=rawget(proxy,'__source')
     if source=='game.scene' then
-        for _,method in ipairs({'load','unload','switchTo','isLoaded','getLoaded','getActive'}) do
+        for _,method in ipairs({'load','unload','switchTo','isLoaded','getLoaded','getActive','setWindowOptions','openInWindow'}) do
             if name==method then return function(first,...) if first==proxy then return Game.scene[method](...) else return Game.scene[method](first,...) end end end
         end
     end
@@ -605,7 +648,7 @@ function __rustic_path_method(proxy,name)
     rawset(proxy,name,method)
     return method
 end
-game={scene=__rustic_object_path('game.scene'),rustic={files=__rustic_object_path('game.rustic.files')}}
+game={scene=__rustic_object_path('game.scene'),window=Game.window,rustic={files=__rustic_object_path('game.rustic.files')}}
 globalMethods.get_output_devices=globalMethods.getOutputDevices
 globalMethods.get_input_devices=globalMethods.getInputDevices
 globalMethods.set_output_device=globalMethods.setOutputDevice

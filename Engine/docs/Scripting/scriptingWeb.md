@@ -1,14 +1,11 @@
 # Scripting Rustic UI assets with HTML and CSS
 
-Web assets are `.html`, `.htm`, or `.css` files under `ui/`. The directory rule is
-enforced: they are not accepted as gameplay assets elsewhere. Rustic structurally
-validates the document and executes inline `<script>` content in the same bundled,
-sandboxed JavaScript behavior runtime used by `.js` scripts. It does **not** embed a
-browser renderer and does not replace the editor shell.
-
-Create the file with the Explorer so the editor registers its Asset ID and scope.
-Attach it as a global, scene, or object component through the editor; never insert a
-path or source string into scene metadata.
+Save HTML and CSS under `ui/`. Open the scene that should display the UI and use
+**Programming** → **Scene Startup Script** → **HTML/CSS/JavaScript** to create a
+linked HTML file. For an existing HTML, CSS or UI JavaScript file, right-click
+it in **Explorer** and choose **Set As** → **Scene Startup Script**. Save the scene
+and press **Play**. The game viewport draws basic text and control shapes from
+linked HTML and uses linked CSS for basic background and text colors.
 
 ## HTML behavior
 
@@ -45,6 +42,28 @@ Canonical callbacks are `Start`, `FixedUpdate`, `Update`, `OnEnable`, `OnDisable
 and `OnDestroy`; snake-case spellings remain compatible. Collision callbacks are not
 currently bound by the embedded Web/JavaScript adapter. Only methods actually present
 on `globalThis.behavior` run.
+
+
+## Scene-space UI
+
+Use a billboard for a world label that stays upright and faces the active game camera. Open an HTML file under `ui/` in **Explorer → Edit UI Visually**, enable **Scene Space**, then click **Save UI**. In source, the switch is the `data-rustic-ui-space="scene"` attribute on `<body>`. Set `data-rustic-ui-position` to three space-separated coordinates to place the panel in the world. The default position is the scene origin.
+
+Save this example as `ui/waypoint.html`. Right-click it in **Explorer** and choose **Set As → Scene Startup Script**. Save the scene and start Play with an active camera pointed toward `(0, 2, 0)` to see the label at that location.
+
+```html
+<!doctype html>
+<html>
+  <body data-rustic-ui-space="scene" data-rustic-ui-position="0 2 0">
+    <p>Waypoint</p>
+  </body>
+</html>
+```
+
+To make the label follow an object, select the object in the Scene viewport or Hierarchy. Right-click the HTML file in **Explorer**, then choose **Set As → Object Component Script**. This creates one billboard for each enabled attachment, even with **Scene Space** unchecked. In this mode the three coordinates are a world-axis offset from the owner's position. The default offset is `0 1.5 0`. If the same page is also linked as a scene startup script, remove that link when you want only the object billboard. Save the scene and restart Play after changing the page or attachment.
+
+Billboards have a 240 × 120 reference canvas scaled to the game viewport. They render over scene geometry and behind the screen HUD. They hide when their anchor is behind the camera or outside its near and far planes. Web behavior JavaScript in inline or linked `<script>` tags can move the owner or camera using the gameplay API. A standalone `.js` or `.mjs` object script runs behavior. Use an attached HTML page for visible content. The game UI renderer displays basic HTML text, button shapes and stylesheet colors. It provides no browser DOM or pointer interaction for controls.
+
+If a billboard is missing, check the active camera, the HTML body's content, the position or offset, and the attachment's **Enabled** setting. Check the Console for a page-load error if the position does not contain three finite numbers.
 
 ## Available inline JavaScript API
 
@@ -84,8 +103,7 @@ Inline code has no DOM, filesystem, network, Node APIs, processes, environment
 variables, package loading, or editor/backend access. Source must be UTF-8 and no
 larger than 1 MiB. Syntax/structure is validated before Play or reload. A validation
 failure leaves the previous good instance running; a callback failure disables only
-the failing behavior. Use Web assets for lifecycle-driven UI logic or future-facing
-content organization, not for browser rendering in the current release.
+the failing behavior. Use Web assets for lifecycle-driven JavaScript and basic screen or scene-space UI.
 
 ## Target another scene object
 
@@ -138,7 +156,7 @@ Start with a file such as `ui/hud.html`:
    stays the same. The editor excludes the element itself, its descendants, and
    parents that cannot legally contain it, such as images or buttons containing panels.
 
-Properties are grouped into **Layout**, **Text**, **Appearance**, **Layer order**,
+Each section shows property names and values in two columns. Properties are grouped into **Layout**, **Text**, **Appearance**, **Layer order**,
 and **HTML attributes**. Layout has **X position**, **Y position**, **Width**, and
 **Height**, in pixels. The canvas **Move** and **Scale** handles still work.
 **Layer order** includes numeric order and **Send to back / Bring to front**;
@@ -188,8 +206,7 @@ then inline styles. Text color and font size inherit from parents unless overrid
 full CSS specificity, `!important`, other CSS inheritance, flex/grid,
 percentage sizing, media queries, image rendering, DOM events and script execution
 are not supported by the preview. Image source and alt text can still be authored.
-Use positioned containers for nested layouts. This feature does not add browser UI
-rendering during Play.
+Use positioned containers for nested layouts. Use Play to check the game's simplified rendering and billboard placement.
 
 If the action is absent, check the extension and that the file is inside `ui/`.
 If CSS has no document choices, add a relative `<link rel="stylesheet" href="...">`
@@ -197,3 +214,60 @@ from an HTML file under `ui/`. If Save reports an external change, keep the docu
 open to retain your edits, or discard and reopen to load the disk version; Save
 will not overwrite that external version. Files must be UTF-8 and at most 1 MiB;
 paths and symlinks that leave `ui/` are rejected. Open failures appear in Terminal.
+
+
+## JavaScript in `ui/`
+
+Files ending in `.js` or `.mjs` under the project's top-level `ui/` folder,
+including subfolders, automatically use the Web/UI category. For example,
+`ui/hud.js` is UI code; `scripts/player.js` is gameplay JavaScript. Existing
+registrations adopt this category on load while preserving their asset IDs and
+attachments. Moving a registered script into or out of `ui/` updates its category.
+
+The folder selects the category, not when the script runs. In the Project Files
+panel, right-click `ui/hud.js`, choose **Set As**, then **Scene Startup Script**
+for a scene HUD. Save the scene and press Play.
+A helper included with `<script src="hud.js"></script>` in an attached HTML
+entry runs within that entry; attach it separately only if you want another instance.
+
+UI scripts keep the same sandboxed JavaScript APIs as gameplay scripts. They can
+read scene state exposed by gameplay objects and receive or emit `Events` signals.
+Each behavior has its own JavaScript globals; another script's private variables
+are not directly accessible. Publish the values needed by the UI through signals
+or engine-owned object state.
+
+For example, create `scripts/player.js` and attach it to an object named `Player`:
+
+```javascript
+globalThis.behavior = {
+  FixedUpdate() {
+    rustic.set_translation(3, 0, 0);
+    Events.emit("ScoreChanged", [7]);
+  }
+};
+```
+
+Create `ui/hud.js` and attach it as a scene startup script:
+
+```javascript
+globalThis.behavior = {
+  Start() {
+    Events.on("ScoreChanged", score => {
+      const position = rustic.get_object_attribute("Player", "Position");
+      rustic.log("info", `HUD score: ${score}; player x: ${position[0]}`);
+    });
+  }
+};
+```
+
+Play logs show `HUD score: 7; player x: 3`. Signals deliver during frame updates;
+a listener must be connected before emission, so publish current state after
+subscribing or read engine-owned state to initialize a HUD. If nothing runs,
+check the attachment, enabled state, active scene and script diagnostics. The
+folder alone does not start a script. Use the exact top-level `ui/` name;
+`scripts/ui/` remains gameplay code.
+
+UI JavaScript still uses the bundled behavior runtime: `document`, DOM updates,
+browser globals, Node APIs and ES module imports are unavailable. `.mjs` uses
+the same behavior format as `.js`. Use the supported engine APIs to consume
+state; this classification does not add a rendered HTML HUD.

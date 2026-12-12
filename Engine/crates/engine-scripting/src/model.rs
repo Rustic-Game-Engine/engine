@@ -6,7 +6,8 @@ use std::path::PathBuf;
 /// Where an engine-owned script instance participates in the lifecycle.
 ///
 /// Scope is attachment data, not a property of the source asset: the same script
-/// asset can safely be used by a scene and by one or more objects.
+/// gameplay asset can be used by a scene and by one or more objects. UI scripts
+/// support only scene attachments.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptScope {
@@ -130,6 +131,28 @@ pub enum ScriptLanguage {
 }
 
 impl ScriptLanguage {
+    pub const fn is_ui(self) -> bool {
+        matches!(self, Self::Php | Self::Web)
+    }
+
+    pub fn supports_scope(self, scope: ScriptScope, path: &std::path::Path) -> bool {
+        if matches!(scope, ScriptScope::Scene) || !(self.is_ui() || path.starts_with("ui")) {
+            return true;
+        }
+        matches!(scope, ScriptScope::Component)
+            && (self == Self::JavaScript
+                || (self == Self::Web
+                    && (path.as_os_str().is_empty()
+                        || path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| {
+                                ["html", "htm", "js", "mjs"]
+                                    .iter()
+                                    .any(|supported| ext.eq_ignore_ascii_case(supported))
+                            }))))
+    }
+
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Lua54 => "Lua 5.4",
@@ -141,7 +164,7 @@ impl ScriptLanguage {
             Self::CSharp => "C#",
             Self::Java => "Java",
             Self::Php => "PHP",
-            Self::Web => "HTML/CSS",
+            Self::Web => "HTML/CSS/JavaScript",
         }
     }
 
@@ -150,6 +173,7 @@ impl ScriptLanguage {
         match extension.as_str() {
             "lua" => Some(Self::Lua54),
             "luau" => Some(Self::Luau),
+            "js" | "mjs" if path.starts_with("ui") => Some(Self::Web),
             "js" | "mjs" => Some(Self::JavaScript),
             "py" => Some(Self::Python),
             "c" => Some(Self::C),
@@ -175,7 +199,7 @@ impl ScriptLanguage {
         if !self.accepts_path(path) {
             return false;
         }
-        if matches!(self, Self::Php | Self::Web) {
+        if self.is_ui() {
             return path
                 .components()
                 .next()
@@ -367,6 +391,20 @@ mod tests {
     #[test]
     fn web_languages_are_confined_to_the_ui_directory() {
         assert!(ScriptLanguage::Web.accepts_project_path(Path::new("ui/hud.html")));
+        for path in ["ui/hud.js", "ui/nested/hud.mjs", "ui/hud.JS"] {
+            assert_eq!(
+                ScriptLanguage::from_path(Path::new(path)),
+                Some(ScriptLanguage::Web)
+            );
+            assert!(ScriptLanguage::Web.accepts_project_path(Path::new(path)));
+            assert!(!ScriptLanguage::JavaScript.accepts_project_path(Path::new(path)));
+        }
+        for path in ["scripts/ui/hud.js", "ui-other/hud.js", "hud.js"] {
+            assert_eq!(
+                ScriptLanguage::from_path(Path::new(path)),
+                Some(ScriptLanguage::JavaScript)
+            );
+        }
         assert!(ScriptLanguage::Web.accepts_project_path(Path::new("ui/theme.css")));
         assert!(ScriptLanguage::Php.accepts_project_path(Path::new("ui/menu.php")));
         assert!(!ScriptLanguage::Web.accepts_project_path(Path::new("scripts/hud.html")));

@@ -7,6 +7,21 @@ use crate::{
 /// command batch and therefore cannot leave a partial hierarchy edit behind.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneEdit {
+    Material {
+        entity: EntityId,
+        before: Option<crate::AssetId>,
+        after: Option<crate::AssetId>,
+    },
+    EffectGroup {
+        entity: EntityId,
+        before: Option<crate::effects::EffectGroup>,
+        after: Option<crate::effects::EffectGroup>,
+    },
+    Effect {
+        entity: EntityId,
+        before: Option<crate::EffectComponent>,
+        after: Option<crate::EffectComponent>,
+    },
     Environment {
         before: crate::SceneEnvironment,
         after: crate::SceneEnvironment,
@@ -15,6 +30,11 @@ pub enum SceneEdit {
         entity: EntityId,
         before: Option<crate::Camera>,
         after: Option<crate::Camera>,
+    },
+    Highlight {
+        entity: EntityId,
+        before: Option<crate::Highlight>,
+        after: Option<crate::Highlight>,
     },
     Light {
         entity: EntityId,
@@ -84,9 +104,13 @@ impl SceneEdit {
 
     pub fn label(&self) -> &str {
         match self {
+            Self::Material { .. } => "Material source",
+            Self::EffectGroup { .. } => "Composite timeline",
+            Self::Effect { .. } => "Scene effect",
             Self::Environment { .. } => "Scene environment",
             Self::Camera { .. } => "Camera",
             Self::Light { .. } => "Light",
+            Self::Highlight { .. } => "Highlight",
             Self::Textures { .. } => "Surface textures",
             Self::Name { .. } => "Name",
             Self::Transform { .. } => "Transform",
@@ -102,10 +126,26 @@ impl SceneEdit {
 
     fn append_forward(&self, output: &mut Vec<WorldCommand>) {
         match self {
+            Self::Material { entity, after, .. } => output.push(WorldCommand::SetMaterial {
+                entity: *entity,
+                value: after.map(|asset| crate::Material { asset }),
+            }),
+            Self::EffectGroup { entity, after, .. } => output.push(WorldCommand::SetEffectGroup {
+                entity: *entity,
+                value: after.clone().map(Box::new),
+            }),
+            Self::Effect { entity, after, .. } => output.push(WorldCommand::SetEffect {
+                entity: *entity,
+                value: after.clone().map(Box::new),
+            }),
             Self::Environment { after, .. } => {
                 output.push(WorldCommand::SetEnvironment(after.clone()));
             }
             Self::Camera { entity, after, .. } => output.push(WorldCommand::SetCamera {
+                entity: *entity,
+                value: *after,
+            }),
+            Self::Highlight { entity, after, .. } => output.push(WorldCommand::SetHighlight {
                 entity: *entity,
                 value: *after,
             }),
@@ -157,10 +197,26 @@ impl SceneEdit {
 
     fn append_reverse(&self, output: &mut Vec<WorldCommand>) {
         match self {
+            Self::Material { entity, before, .. } => output.push(WorldCommand::SetMaterial {
+                entity: *entity,
+                value: before.map(|asset| crate::Material { asset }),
+            }),
+            Self::EffectGroup { entity, before, .. } => output.push(WorldCommand::SetEffectGroup {
+                entity: *entity,
+                value: before.clone().map(Box::new),
+            }),
+            Self::Effect { entity, before, .. } => output.push(WorldCommand::SetEffect {
+                entity: *entity,
+                value: before.clone().map(Box::new),
+            }),
             Self::Environment { before, .. } => {
                 output.push(WorldCommand::SetEnvironment(before.clone()));
             }
             Self::Camera { entity, before, .. } => output.push(WorldCommand::SetCamera {
+                entity: *entity,
+                value: *before,
+            }),
+            Self::Highlight { entity, before, .. } => output.push(WorldCommand::SetHighlight {
                 entity: *entity,
                 value: *before,
             }),

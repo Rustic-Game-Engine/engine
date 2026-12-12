@@ -55,6 +55,14 @@ final class SceneApi {
     public function isLoaded(string $scene):mixed{global $rustic;return $rustic->query(["op"=>"scene_is_loaded","scene"=>$scene]);}
     public function getLoaded():mixed{global $rustic;return $rustic->query(["op"=>"scene_loaded"]);}
     public function getActive():mixed{global $rustic;return $rustic->query(["op"=>"scene_active"]);}
+    public function setWindowOptions(string $scene, array $options): void {
+        global $rustic;
+        $rustic->query(["op"=>"window_scene_options","scene"=>$scene,"options"=>$options]);
+    }
+    public function openInWindow(string $scene, ?array $options=null): int {
+        global $rustic;
+        return $rustic->query(["op"=>"window_open","scene"=>$scene,"options"=>$options]);
+    }
     public function getEnvironmentField(string $field):mixed{global $rustic;return $rustic->query(["op"=>"scene_environment_field","field"=>$field]);}
     public function getEnvironment(): array { global $rustic; return $rustic->query(["op"=>"scene_environment"]); }
     public function setEnvironment(array $settings): array { global $rustic; return $rustic->query(["op"=>"scene_environment","settings"=>(object)$settings]); }
@@ -63,13 +71,38 @@ final class SceneApi {
     public function Find(string $path): ?string { return $this->state[$path] ?? null; }
     public function List(string $path="Game.scene"): array { return array_values(array_filter($this->state, fn($id,$name)=>str_starts_with($name,($path===""?"Game.scene":$path)."."), ARRAY_FILTER_USE_BOTH)); }
 }
+final class WindowApi {
+    public function isSupported(): bool { global $rustic; return $rustic->query(["op"=>"window_supported"]); }
+    public function current(): int { global $rustic; return $rustic->query(["op"=>"window_current"]); }
+    public function configure(array $options, ?int $window=null): void {
+        global $rustic;
+        $rustic->query(["op"=>"window_configure","options"=>$options,"window"=>$window]);
+    }
+    public function minimize(?int $window=null): void { global $rustic; $rustic->query(["op"=>"window_minimize","window"=>$window]); }
+    public function restore(?int $window=null): void { global $rustic; $rustic->query(["op"=>"window_restore","window"=>$window]); }
+    public function close(?int $window=null): void { global $rustic; $rustic->query(["op"=>"window_close","window"=>$window]); }
+}
+
+final class LoadingApi {
+    public function timeLeft(): ?float { global $rustic; return $rustic->query(["op"=>"loading_time_left"]); }
+    public function loadScene(string $path): string { global $rustic; return $rustic->query(["op"=>"loading_load_scene","path"=>$path]); }
+    public function loadScript(string $path): bool { global $rustic; return $rustic->query(["op"=>"loading_load_script","path"=>$path]); }
+    public function loadAsset(string $path): bool { global $rustic; return $rustic->query(["op"=>"loading_load_asset","path"=>$path]); }
+    public function finish(float $delay=0): bool { global $rustic; return $rustic->query(["op"=>"loading_finish","delay"=>$delay]); }
+}
 final class GameApi {
     function startRecording(?string $path=null,array $options=[]):CaptureHandle{global $rustic;return new CaptureHandle($rustic->query(["op"=>"capture_recording_start","path"=>$path,"source"=>$options["source"]??"game"]),true);}
     function stopRecording(?CaptureHandle $handle=null):void{global $rustic;$rustic->query(["op"=>"capture_recording_stop","id"=>$handle?->id]);}
     function startHotMic():CaptureHandle{global $rustic;return new CaptureHandle($rustic->query(["op"=>"capture_mic_start"]),false);}
     function stopHotMic(?CaptureHandle $handle=null):void{global $rustic;$rustic->query(["op"=>"capture_mic_stop","id"=>$handle?->id]);}
     public SceneApi $scene;
-    public function __construct(private InstanceApi $instance){ $this->scene=new SceneApi(); }
+    public WindowApi $window;
+    public LoadingApi $loading;
+    public function __construct(private InstanceApi $instance){
+        $this->scene=new SceneApi();
+        $this->window=new WindowApi();
+        $this->loading=new LoadingApi();
+    }
     public function setCurrentCamera(string $source): void { $this->instance->commands[]=["op"=>"set_current_camera","source"=>$source]; }
 }
 $instance = new InstanceApi();
@@ -211,6 +244,8 @@ final class Smooth{
     static function smoothDamp(float $c,float $t,float $v,float $s,float $dt):array{global $rustic;return $rustic->query(["op"=>"smooth_damp","current"=>$c,"target"=>$t,"velocity"=>$v,"smooth_time"=>$s,"delta"=>$dt]);}
 }
 final class Input{
+    static function mouseButton(string $button):array{global $rustic;return $rustic->query(["op"=>"input_mouse_button","button"=>$button]);}
+    static function mouseWheel():array{global $rustic;return $rustic->query(["op"=>"input_mouse_wheel"]);}
     static function touches():array{global $rustic;return $rustic->query(["op"=>"input_touches"]);}
     static function touchEvents():array{global $rustic;return $rustic->query(["op"=>"input_touch_events"]);}
     static function clicks(?string $entity=null):array{global $rustic;return $rustic->query(["op"=>"input_clicks","entity"=>$entity===null?null:Gameplay::entity($entity)]);}
@@ -240,6 +275,25 @@ final class Path{
     static function follow(?string $e,array $path,array $opts):GameplayHandle{return Gameplay::start(["kind"=>"path","entity"=>Gameplay::entity($e),"path"=>$path,"easing"=>$opts["easing"]??"Linear","orient_to_path"=>$opts["orientToPath"]??false]+array_intersect_key($opts,array_flip(["duration","speed"])),$opts["loop"]??false,0,$opts["pingPong"]??false);}
 }
 final class Effects{
+    static function types():array{global $rustic;return $rustic->query(["op"=>"effect_types"]);}
+    static function create(?string $entity,string $kind):array{global $rustic;return $rustic->query(["op"=>"effect_create","entity"=>Gameplay::entity($entity),"kind"=>$kind]);}
+    static function get(?string $entity):?array{global $rustic;return $rustic->query(["op"=>"effect_get","entity"=>Gameplay::entity($entity)]);}
+    static function group(?string $entity):?array{global $rustic;return $rustic->query(["op"=>"effect_group_get","entity"=>Gameplay::entity($entity)]);}
+    static function configure(?string $entity,array $settings):array{global $rustic;return $rustic->query(["op"=>"effect_configure","entity"=>Gameplay::entity($entity),"settings"=>$settings]);}
+    static function configureGroup(?string $entity,array $settings):array{global $rustic;return $rustic->query(["op"=>"effect_group_configure","entity"=>Gameplay::entity($entity),"settings"=>$settings]);}
+    static function refreshProbe(?string $entity):int{global $rustic;return $rustic->query(["op"=>"effect_refresh_probe","entity"=>Gameplay::entity($entity)]);}
+    static function state(?string $entity):string{global $rustic;return $rustic->query(["op"=>"effect_state","entity"=>Gameplay::entity($entity)]);}
+    static function instantiate(string $asset,?string $parent=null,array $position=[0,0,0]):string{global $rustic;return $rustic->query(["op"=>"effect_instantiate","asset"=>$asset,"parent"=>$parent===null?null:Gameplay::entity($parent),"position"=>$position]);}
+    static function spawn(string $asset,array $position,float $lifetime,?string $parent=null):string{global $rustic;return $rustic->query(["op"=>"effect_spawn","asset"=>$asset,"parent"=>$parent===null?null:Gameplay::entity($parent),"position"=>$position,"lifetime"=>$lifetime]);}
+    static function sampleWind(array $position,float $time,int $layers=4294967295):array{global $rustic;return $rustic->query(["op"=>"effect_wind","position"=>$position,"time"=>$time,"layers"=>$layers]);}
+    static function play(?string $entity):void{global $rustic;$rustic->query(["op"=>"effect_control","entity"=>Gameplay::entity($entity),"action"=>"play"]);}
+    static function pause(?string $entity):void{global $rustic;$rustic->query(["op"=>"effect_control","entity"=>Gameplay::entity($entity),"action"=>"pause"]);}
+    static function resume(?string $entity):void{global $rustic;$rustic->query(["op"=>"effect_control","entity"=>Gameplay::entity($entity),"action"=>"resume"]);}
+    static function stop(?string $entity):void{global $rustic;$rustic->query(["op"=>"effect_control","entity"=>Gameplay::entity($entity),"action"=>"stop"]);}
+    static function restart(?string $entity):void{global $rustic;$rustic->query(["op"=>"effect_control","entity"=>Gameplay::entity($entity),"action"=>"restart"]);}
+    static function reset(?string $entity):void{global $rustic;$rustic->query(["op"=>"effect_control","entity"=>Gameplay::entity($entity),"action"=>"reset"]);}
+    static function dispose(?string $entity):void{global $rustic;$rustic->query(["op"=>"effect_control","entity"=>Gameplay::entity($entity),"action"=>"dispose"]);}
+
     static function fade(?string $e,float $opacity,float $d,string $ease="Linear"):GameplayHandle{return Tween::to($e,"Opacity",$opacity,$d,$ease);}
     static function flash(?string $e,array $color,float $d,string $ease="Linear"):GameplayHandle{return Gameplay::start(Tween::action($e,"Color",$color,$d,$ease),false,1,true);}
     static function pulse(?string $e,array $scale,float $d,string $ease="Linear"):GameplayHandle{return Gameplay::start(Tween::action($e,"Scale",$scale,$d,$ease),false,1,true);}
@@ -357,7 +411,7 @@ final class ApiPath {
     public function __get(string $name): ApiPath { return $this->children[$name]??=new ApiPath($this->source.'.'.$name,$this->category,$this->category==='file'?($this->filePath? $this->filePath.'/':'').$name:null); }
     public function __call(string $name,array $args):mixed {
         global $Game,$instance;
-        if($this->source==='game.scene' && in_array($name,['load','unload','switchTo','isLoaded','getLoaded','getActive'],true))return $Game->scene->$name(...$args);
+        if($this->source==='game.scene' && in_array($name,['load','unload','switchTo','isLoaded','getLoaded','getActive','setWindowOptions','openInWindow'],true))return $Game->scene->$name(...$args);
         if($name==='EditAttribute'||$name==='edit_attribute'){$instance->commands[]=['op'=>'edit_attribute','source'=>$this->source,'name'=>$args[0],'value'=>$args[1]];return null;}
         $methods=$this->category==='scene'?["tweenTo"=>["Tween","to",0],"tweenMove"=>["Tween","move",0],"tweenRotate"=>["Tween","rotate",0],"tweenScale"=>["Tween","scale",0],"tweenAction"=>["Tween","action",0],"tweenToOptions"=>["Tween","toOptions",0],"movementMoveTo"=>["Movement","moveTo",0],"movementMove"=>["Movement","move",0],"movementRotateTo"=>["Movement","rotateTo",0],"movementLookAt"=>["Movement","lookAt",0],"movementFollow"=>["Movement","follow",0],"movementOrbit"=>["Movement","orbit",0],"movementMoveToOptions"=>["Movement","moveToOptions",0],"pathFollow"=>["Path","follow",0],"effectsFade"=>["Effects","fade",0],"effectsFlash"=>["Effects","flash",0],"effectsShake"=>["Effects","shake",0],"effectsPulse"=>["Effects","pulse",0],"cameraMoveTo"=>["Camera","moveTo",0],"cameraZoom"=>["Camera","zoom",0],"cameraFov"=>["Camera","fov",0],"cameraFollow"=>["Camera","follow",0],"cameraOrbit"=>["Camera","orbit",0],"cameraLookAt"=>["Camera","lookAt",0],"cameraShake"=>["Camera","shake",0],"cameraTransition"=>["Camera","transition",0],"physicsImpulse"=>["Physics","impulse",0],"physicsForce"=>["Physics","force",0],"physicsLaunch"=>["Physics","launch",0],"physicsKnockback"=>["Physics","knockback",0],"animationRegister"=>["Animation","register",0],"animationRegisterClip"=>["Animation","registerClip",0],"animationClips"=>["Animation","clips",0],"animationAction"=>["Animation","action",0],"animationPlay"=>["Animation","play",0],"animationBlend"=>["Animation","blend",0],"animationTransition"=>["Animation","transition",0],"animationIk"=>["Animation","ik",0],"animationFootPlacement"=>["Animation","footPlacement",0],"animationLookAt"=>["Animation","lookAt",0],"animationHeadTracking"=>["Animation","headTracking",0],"animationRecoil"=>["Animation","recoil",0],"animationAddMarker"=>["Animation","addMarker",0],"eventsConnect"=>["Events","connect",0],"tagsAdd"=>["Tags","add",0],"tagsRemove"=>["Tags","remove",0],"groupsAdd"=>["Groups","add",1],"hierarchySetParent"=>["Hierarchy","set_parent",0],"hierarchyGetChildren"=>["Hierarchy","get_children",0],"hierarchyDetach"=>["Hierarchy","detach",0],"entityDestroy"=>["Entity","destroy",0],"entityDestroyAfter"=>["Entity","destroy_after",0],"entityIsValid"=>["Entity","is_valid",0],"componentsHas"=>["Components","has",0],"componentsGetAll"=>["Components","get_all",0],"componentsFindInChildren"=>["Components","find_in_children",0],"tween"=>["Tween","to",0],"moveTo"=>["Movement","moveTo",0],"move"=>["Movement","move",0],"rotateTo"=>["Movement","rotateTo",0],"lookAt"=>["Movement","lookAt",0],"follow"=>["Movement","follow",0],"orbit"=>["Movement","orbit",0],"fade"=>["Effects","fade",0],"flash"=>["Effects","flash",0],"shake"=>["Effects","shake",0],"pulse"=>["Effects","pulse",0],"impulse"=>["Physics","impulse",0],"force"=>["Physics","force",0],"launch"=>["Physics","launch",0],"knockback"=>["Physics","knockback",0],"playAnimation"=>["Animation","play",0],"destroy"=>["Entity","destroy",0],"destroyAfter"=>["Entity","destroy_after",0],"isValid"=>["Entity","is_valid",0],"addTag"=>["Tags","add",0],"removeTag"=>["Tags","remove",0],"setParent"=>["Hierarchy","set_parent",0],"getChildren"=>["Hierarchy","get_children",0],"detach"=>["Hierarchy","detach",0],"hasComponent"=>["Components","has",0],"getComponents"=>["Components","get_all",0],"findInChildren"=>["Components","find_in_children",0],"followPath"=>["Path","follow",0]]:["audioPlay"=>["Audio","play",0],"audioPlayAt"=>["Audio","playAt",0],"audioLoad"=>["Audio","load",0],"animationLoad"=>["Animation","load",1],"play"=>["Audio","play",0],"playAt"=>["Audio","playAt",0],"load"=>["Audio","load",0],"loadAnimation"=>["Animation","load",1],"add"=>["instance","add",0],"clone"=>["instance","clone",0],"setSkyTexture"=>["scene","setSkyTexture",0]];
         if($this->category==='scene')$methods+=['clone'=>['instance','clone',0],'add'=>['instance','add',0],'setCurrentCamera'=>['Game','setCurrentCamera',0],'emit'=>['Events','emit',2]];
@@ -397,7 +451,8 @@ final class CanonicalGlobalApi {
 }
 final class CanonicalGame {
     public ApiPath $scene;
+    public WindowApi $window;
     public CanonicalGlobalApi $rustic;
-    public function __construct(){$this->scene=new ApiPath('game.scene','scene');$this->rustic=new CanonicalGlobalApi();}
+    public function __construct(){global $Game;$this->scene=new ApiPath('game.scene','scene');$this->window=$Game->window;$this->rustic=new CanonicalGlobalApi();}
 }
 $game=new CanonicalGame();

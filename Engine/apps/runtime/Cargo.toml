@@ -10,19 +10,19 @@ publish = false
 engine-assets = { path = "../../crates/engine-assets", version = "0.1.0" }
 engine-core = { path = "../../crates/engine-core", version = "0.1.0" }
 engine-play = { path = "../../crates/engine-play", version = "0.1.0" }
+engine-world = { path = "../../crates/engine-world", version = "0.1.0" }
 engine-scripting = { path = "../../crates/engine-scripting", version = "0.1.0" }
 renderer-wgpu = { path = "../../crates/renderer-wgpu", version = "0.1.0" }
 glam.workspace = true
 resvg.workspace = true
+epaint_default_fonts = "0.36.1"
+kuchikiki = "0.8.9-speedreader"
 winit.workspace = true
 tempfile.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-
-[dev-dependencies]
-engine-world = { path = "../../crates/engine-world", version = "0.1.0" }
 
 [lints]
 workspace = true

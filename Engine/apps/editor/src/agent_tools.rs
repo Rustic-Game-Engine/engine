@@ -7,8 +7,8 @@ use engine_core::EntityId;
 use engine_editor::{AuthoringDocument, EditorCamera};
 use engine_play::{ControlRequest, PlayMode};
 use engine_project::VirtualDirectory;
-use engine_scripting::GameSettings;
-use engine_world::LocalTransform;
+use engine_scripting::{GameSettings, ScriptLanguage, ScriptScope, load_manifest};
+use engine_world::{LocalTransform, ScriptComponent};
 use glam::{Mat4, Vec3};
 use renderer_wgpu::{
     BackendRequest, SceneViewportRenderer, ViewportMesh, ViewportScene, ViewportVertex,
@@ -101,12 +101,18 @@ impl EditorApp {
                 let objects = self.document.entity_snapshots().map_err(|e| e.to_string())?.iter().map(|s| json!({
                     "entity_id":s.id,"name":s.name,"folder":s.folder,"parent":s.parent,"translation":s.local_transform.translation.to_array(),
                     "rotation":s.local_transform.rotation.to_array(),"scale":s.local_transform.scale.to_array(),
-                    "part_attributes":s.part_attributes,"camera":s.camera,"light":s.light,"scripts":s.scripts,
+                    "part_attributes":s.part_attributes,"camera":s.camera,"light":s.light,"highlight":s.highlight,"effect":s.effect,"effect_group":s.effect_group,"scripts":s.scripts,
                     "mesh_asset":s.mesh.map(|m| m.asset),"material_asset":s.material.map(|m| m.asset),"primitive":s.primitive,
                     "textures":s.textures,"resolved_textures":self.document.world().resolved_textures(s.id)
                 })).collect::<Vec<_>>();
+                let environment = self
+                    .document
+                    .world()
+                    .environment()
+                    .settings_json()
+                    .map_err(|e| e.to_string())?;
                 Ok(
-                    json!({"scene":self.document.scene_path(),"environment":self.document.world().environment(),"modified":self.document.is_modified(),"objects":objects,
+                    json!({"scene":self.document.scene_path(),"environment":environment,"modified":self.document.is_modified(),"objects":objects,
                     "global_scripts":self.game_settings.global_scripts,"scene_scripts":self.document.scene_startup_scripts(),
                     "playtest":self.play.as_ref().map(|p| format!("{:?}", p.state())),"runtime_review_pending":self.pending_runtime_changes.is_some(),
                     "logs":self.console.entries().iter().rev().take(30).map(|e| json!({"severity":format!("{:?}",e.severity),"message":e.message})).collect::<Vec<_>>() }),
@@ -136,7 +142,7 @@ impl EditorApp {
                 collect_scene_paths(&scenes, &scenes, &mut paths, 0)?;
                 paths.sort();
                 Ok(
-                    json!({"scenes":paths,"active":self.document.scene_path().strip_prefix(&scenes).ok().map(slash_path),"start":self.document.project().start_scene_path().ok().and_then(|p| p.strip_prefix(&scenes).ok().map(slash_path))}),
+                    json!({"scenes":paths,"active":self.document.scene_path().strip_prefix(&scenes).ok().map(slash_path),"start":self.document.project().start_scene_path().ok().and_then(|p| p.strip_prefix(&scenes).ok().map(slash_path)),"loading":self.document.project().loading_scene_path().ok().flatten().and_then(|p| p.strip_prefix(&scenes).ok().map(slash_path))}),
                 )
             }
             "scene_create" => {
@@ -163,6 +169,17 @@ impl EditorApp {
                     .set_start_scene(Path::new(required(args, "path")?))
                     .map_err(|e| e.to_string())?;
                 Ok(json!({"start":args["path"]}))
+            }
+            "scene_set_loading" => {
+                let path = match &args["path"] {
+                    Value::String(path) => Some(Path::new(path)),
+                    Value::Null if args.get("path").is_some() => None,
+                    _ => return Err("path must be a scene path or null".into()),
+                };
+                self.document
+                    .set_loading_scene(path)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({"loading":args["path"]}))
             }
             "scene_save" => {
                 self.agent_save()?;
@@ -204,7 +221,14 @@ impl EditorApp {
                             {
                                 if !matches!(
                                     k.as_str(),
-                                    "color" | "anchored" | "can_touch" | "can_collide" | "friction"
+                                    "color"
+                                        | "anchored"
+                                        | "can_touch"
+                                        | "can_collide"
+                                        | "double_sided"
+                                        | "friction"
+                                        | "wind_drag"
+                                        | "visibility_layers"
                                 ) {
                                     return Err(format!("unknown part attribute: {k}"));
                                 }
@@ -234,11 +258,84 @@ impl EditorApp {
                             before: before.light,
                             after: decode(value)?,
                         }),
-                        "scripts" => edits.push(engine_world::SceneEdit::Scripts {
-                            entity: id,
-                            before: before.scripts.clone(),
-                            after: decode(value)?,
-                        }),
+                        "highlight" => {
+                            let before = before.highlight.ok_or("object is not a Highlight")?;
+                            let mut merged =
+                                serde_json::to_value(before).map_err(|e| e.to_string())?;
+                            for (key, value) in
+                                value.as_object().ok_or("highlight must be an object")?
+                            {
+                                let target = merged
+                                    .get_mut(key)
+                                    .ok_or_else(|| format!("unknown Highlight property: {key}"))?;
+                                *target = value.clone();
+                            }
+                            edits.push(engine_world::SceneEdit::Highlight {
+                                entity: id,
+                                before: Some(before),
+                                after: Some(decode(&merged)?),
+                            });
+                        }
+                        "effect" => {
+                            let after: Option<engine_world::EffectComponent> = decode(value)?;
+                            if let Some(effect) = &after {
+                                effect.validate()?;
+                            }
+                            edits.push(engine_world::SceneEdit::Effect {
+                                entity: id,
+                                before: before.effect.clone(),
+                                after,
+                            });
+                        }
+                        "effect_group" => {
+                            let after: Option<engine_world::effects::EffectGroup> = decode(value)?;
+                            if let Some(group) = &after {
+                                group.validate()?;
+                            }
+                            edits.push(engine_world::SceneEdit::EffectGroup {
+                                entity: id,
+                                before: before.effect_group.clone(),
+                                after,
+                            });
+                        }
+                        "material_asset" => {
+                            let after = checked_material(self.document.project().root(), value)?;
+                            edits.push(engine_world::SceneEdit::Material {
+                                entity: id,
+                                before: before.material.map(|material| material.asset),
+                                after,
+                            });
+                        }
+                        "scripts" => {
+                            let after: Vec<ScriptComponent> = decode(value)?;
+                            let manifest =
+                                self.document.project().root().join("config/scripts.ron");
+                            if manifest.is_file() {
+                                let bytes = std::fs::read(manifest).map_err(|e| e.to_string())?;
+                                let entries = load_manifest(&bytes)
+                                    .map_err(|e| e.to_string())?
+                                    .manifest
+                                    .scripts;
+                                for script in &after {
+                                    if !before.scripts.contains(script)
+                                        && let Some(entry) = entries
+                                            .iter()
+                                            .find(|entry| entry.id == script.script_id)
+                                    {
+                                        super::check_script_scope(
+                                            entry.language,
+                                            ScriptScope::Component,
+                                            &entry.relative_path,
+                                        )?;
+                                    }
+                                }
+                            }
+                            edits.push(engine_world::SceneEdit::Scripts {
+                                entity: id,
+                                before: before.scripts.clone(),
+                                after,
+                            });
+                        }
                         _ => return Err(format!("unsupported object property: {key}")),
                     }
                 }
@@ -273,10 +370,46 @@ impl EditorApp {
                     "folder" => object.folder = true,
                     "camera" => object.camera = Some(engine_world::Camera::default()),
                     "light" => object.light = Some(engine_world::Light::default()),
+                    "highlight" => {
+                        let owner = self
+                            .document
+                            .world()
+                            .snapshot(
+                                object
+                                    .parent
+                                    .ok_or("Highlight requires a mesh or primitive parent")?,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        if owner.mesh.is_none() && owner.primitive.is_none() {
+                            return Err("Highlight requires a mesh or primitive parent".into());
+                        }
+                        object.highlight = Some(engine_world::Highlight::default());
+                    }
                     "blockout" => {
                         object.primitive = Some(engine_world::Primitive::Cube { size: 1.0 });
                     }
-                    _ => return Err("kind must be empty, folder, camera, light or blockout".into()),
+                    _ => {
+                        return Err(
+                            "kind must be empty, folder, camera, light, highlight or blockout"
+                                .into(),
+                        );
+                    }
+                }
+                if let Some(value) = args.get("effect") {
+                    object.effect = decode(value)?;
+                    if let Some(effect) = &object.effect {
+                        effect.validate()?;
+                    }
+                }
+                if let Some(value) = args.get("effect_group") {
+                    object.effect_group = decode(value)?;
+                    if let Some(group) = &object.effect_group {
+                        group.validate()?;
+                    }
+                }
+                if let Some(value) = args.get("material_asset") {
+                    object.material = checked_material(self.document.project().root(), value)?
+                        .map(|asset| engine_world::Material { asset });
                 }
                 let id = object.id;
                 self.document
@@ -354,7 +487,9 @@ impl EditorApp {
                         .map_err(|e| e.to_string())?;
                 }
                 let (id, model) = import_model_asset(&root, relative)?;
-                self.model_assets.insert(id, model);
+                if self.model_assets.insert(id, model).is_some() {
+                    self.viewport_geometry.clear();
+                }
                 let entity = self
                     .document
                     .add_model(name, id, None, LocalTransform::IDENTITY)
@@ -474,8 +609,16 @@ impl EditorApp {
         agent_path(&root, Path::new("config/scripts.ron"), true)?;
         agent_path(&root, Path::new(engine_scripting::GAME_SETTINGS_FILE), true)?;
         let scope = required(args, "scope")?;
-        if !matches!(scope, "global" | "scene" | "object") {
-            return Err("scope must be global, scene or object".into());
+        let script_scope = match scope {
+            "global" => ScriptScope::Global,
+            "scene" => ScriptScope::Scene,
+            "object" => ScriptScope::Component,
+            _ => return Err("scope must be global, scene or object".into()),
+        };
+        let detach = args["detach"].as_bool().unwrap_or(false);
+        if !detach {
+            let language = ScriptLanguage::from_path(path).ok_or("Unsupported script type")?;
+            super::check_script_scope(language, script_scope, path)?;
         }
         let object = if scope == "object" {
             Some(
@@ -503,7 +646,6 @@ impl EditorApp {
             .transpose()?
             .unwrap_or_default();
         let id = engine_scripting::register_script_asset(&root, path).map_err(|e| e.to_string())?;
-        let detach = args["detach"].as_bool().unwrap_or(false);
         let reference = engine_scripting::ScriptReference {
             asset_id: id,
             enabled,
@@ -620,26 +762,30 @@ impl EditorApp {
             .iter()
             .enumerate()
             .map(|(i, m)| ViewportMesh {
+                double_sided: false,
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: i as u64,
                 mesh_key: i as u64,
-                vertices: m
-                    .positions
-                    .iter()
-                    .enumerate()
-                    .map(|(j, p)| ViewportVertex {
-                        uv: m.texcoords.get(j).copied().unwrap_or([0.0; 2]),
-                        position: *p,
-                        normal: m.normals.get(j).copied().unwrap_or([0.0, 1.0, 0.0]),
-                    })
-                    .collect(),
-                indices: m.indices.clone(),
+                geometry: renderer_wgpu::ViewportGeometry::new(
+                    m.positions
+                        .iter()
+                        .enumerate()
+                        .map(|(j, p)| ViewportVertex {
+                            uv: m.texcoords.get(j).copied().unwrap_or([0.0; 2]),
+                            position: *p,
+                            normal: m.normals.get(j).copied().unwrap_or([0.0, 1.0, 0.0]),
+                        })
+                        .collect(),
+                    m.indices.clone(),
+                ),
                 model: Mat4::IDENTITY.to_cols_array(),
                 color: [0.65, 0.65, 0.65, 1.0],
                 selected: false,
+                highlight: None,
             })
             .collect();
         let scene = ViewportScene {
+            default_sky: false,
             meshes,
             view_projection: camera.view_projection(1.0).to_cols_array(),
             camera_position: camera.position().to_array(),
@@ -807,6 +953,166 @@ mod authoring_flow_tests {
     use super::*;
     use engine_project::Project;
     #[test]
+    fn agent_ui_script_attachments_support_html_and_js_on_objects() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("game");
+        let project = Project::create(&root, "UI", engine_project::ProjectTemplate::Blank).unwrap();
+        let context = egui::Context::default();
+        let mut app = EditorApp::new(project, &context).unwrap();
+        let object = app
+            .agent_tool(
+                "object_create",
+                &json!({"name":"Player","kind":"empty"}),
+                &context,
+            )
+            .unwrap();
+        let entity_id = &object["entity_id"];
+
+        std::fs::create_dir_all(root.join("ui")).unwrap();
+        for (path, object_allowed) in [
+            ("ui/hud.html", true),
+            ("ui/hud.php", false),
+            ("ui/hud.js", true),
+        ] {
+            std::fs::write(root.join(path), "").unwrap();
+            assert!(
+                app.agent_script(&json!({"path":path,"scope":"global"}))
+                    .is_err()
+            );
+            let attachment = app
+                .agent_script(&json!({"path":path,"scope":"scene"}))
+                .unwrap();
+            assert_eq!(
+                app.agent_script(&json!({"path":path,"scope":"object","entity_id":entity_id}))
+                    .is_ok(),
+                object_allowed,
+            );
+            let mut script = ScriptComponent::new(decode(&attachment["script_id"]).unwrap());
+            script.enabled = false;
+            assert_eq!(
+                app.agent_tool(
+                    "object_update",
+                    &json!({"entity_id":entity_id,"properties":{"scripts":[script]}}),
+                    &context,
+                )
+                .is_ok(),
+                object_allowed,
+            );
+        }
+        assert_eq!(app.document.scene_startup_scripts().len(), 3);
+        assert!(app.game_settings.global_scripts.is_empty());
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "complete agent transaction, undo/redo and persistence flow"
+    )]
+    fn effect_authoring_tools_validate_and_undo_component_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = Project::create(
+            temp.path().join("effects"),
+            "Effects",
+            engine_project::ProjectTemplate::Blank,
+        )
+        .unwrap();
+        let context = egui::Context::default();
+        let mut app = EditorApp::new(project, &context).unwrap();
+        let object = app
+            .agent_tool(
+                "object_create",
+                &json!({"name":"Sparks","effect":{"kind":{"Particle":{"rate":60}}}}),
+                &context,
+            )
+            .unwrap();
+        let id: EntityId = decode(&object["entity_id"]).unwrap();
+        let original = app.document.world().effect(id).unwrap();
+        assert!(original.is_some());
+        assert!(
+            app.agent_tool(
+                "object_update",
+                &json!({"entity_id":id,"properties":{"effect":{"common":{"duration":0}}}}),
+                &context
+            )
+            .is_err()
+        );
+        assert_eq!(app.document.world().effect(id).unwrap(), original);
+        app.agent_tool(
+            "object_update",
+            &json!({"entity_id":id,"properties":{"effect":null}}),
+            &context,
+        )
+        .unwrap();
+        assert!(app.document.world().effect(id).unwrap().is_none());
+        app.agent_tool("editor_undo", &json!({}), &context).unwrap();
+        assert_eq!(app.document.world().effect(id).unwrap(), original);
+        let material_path = app.document.project().root().join("assets/Shared.material");
+        std::fs::write(
+            &material_path,
+            engine_assets::MaterialAsset::default().to_bytes().unwrap(),
+        )
+        .unwrap();
+        let meta = engine_assets::AssetMeta::new("rustic.material", 1);
+        engine_assets::save_meta(&engine_assets::sidecar_path(&material_path), &meta).unwrap();
+        app.agent_tool(
+            "object_update",
+            &json!({"entity_id":id,"properties":{
+                "effect_group":{"duration":2},"material_asset":meta.asset_id,
+                "part_attributes":{"visibility_layers":4}
+            }}),
+            &context,
+        )
+        .unwrap();
+        let authored = app.document.world().snapshot(id).unwrap();
+        assert!((authored.effect_group.as_ref().unwrap().duration - 2.0).abs() < f32::EPSILON);
+        assert_eq!(authored.material.unwrap().asset, meta.asset_id);
+        assert_eq!(authored.part_attributes.visibility_layers, 4);
+        assert!(
+            app.agent_tool(
+                "object_update",
+                &json!({"entity_id":id,"properties":{
+                    "effect_group":{"duration":0},"material_asset":null
+                }}),
+                &context
+            )
+            .is_err()
+        );
+        assert_eq!(app.document.world().snapshot(id).unwrap(), authored);
+        app.agent_tool("editor_undo", &json!({}), &context).unwrap();
+        assert!(
+            app.document
+                .world()
+                .snapshot(id)
+                .unwrap()
+                .effect_group
+                .is_none()
+        );
+        app.agent_tool("editor_redo", &json!({}), &context).unwrap();
+        app.agent_tool("scene_save", &json!({}), &context).unwrap();
+        let loaded =
+            engine_world::load_scene(&std::fs::read(app.document.scene_path()).unwrap()).unwrap();
+        assert_eq!(
+            loaded
+                .document
+                .entities
+                .iter()
+                .find(|e| e.id == id)
+                .unwrap()
+                .effect,
+            original
+        );
+        let restored = loaded
+            .document
+            .entities
+            .iter()
+            .find(|entity| entity.id == id)
+            .unwrap();
+        assert_eq!(restored.effect_group, authored.effect_group);
+        assert_eq!(restored.material, authored.material);
+        assert_eq!(restored.part_attributes.visibility_layers, 4);
+    }
+
+    #[test]
     #[allow(
         clippy::too_many_lines,
         reason = "exercise a complete agent authoring flow across models, scripts and scenes"
@@ -829,7 +1135,7 @@ mod authoring_flow_tests {
             )
             .unwrap();
         let id = object["entity_id"].clone();
-        app.agent_tool("object_update",&json!({"entity_id":id,"properties":{"translation":[2,3,4],"part_attributes":{"anchored":true}}}),&context).unwrap();
+        app.agent_tool("object_update",&json!({"entity_id":id,"properties":{"translation":[2,3,4],"part_attributes":{"anchored":true,"double_sided":true}}}),&context).unwrap();
         let object_id: EntityId = serde_json::from_value(id.clone()).unwrap();
         assert_eq!(
             app.document
@@ -864,6 +1170,21 @@ mod authoring_flow_tests {
                 .name
                 .as_deref(),
             Some("Player")
+        );
+        assert!(
+            app.document
+                .world()
+                .part_attributes(object_id)
+                .unwrap()
+                .double_sided
+        );
+        assert!(
+            app.agent_tool(
+                "object_update",
+                &json!({"entity_id":id,"properties":{"part_attributes":{"double_sided":"true"}}}),
+                &context
+            )
+            .is_err()
         );
         let root = app.document.project().root().to_path_buf();
         std::fs::create_dir_all(root.join("scripts")).unwrap();
@@ -1011,8 +1332,20 @@ fn edit_textures(
         .snapshot(request.entity_id)
         .map_err(|e| e.to_string())?;
     let renderable = before.mesh.is_some() || before.primitive.is_some();
-    if !renderable && (child || before.textures.is_none()) {
-        return Err("Choose a mesh or primitive, or update an existing Texture child".into());
+    if child && !renderable {
+        return Err("Choose a mesh or primitive to create a Material child".into());
+    }
+    if !child
+        && (renderable
+            || before
+                .textures
+                .as_ref()
+                .is_none_or(|surface| surface.image_texture.is_some()))
+    {
+        return Err(
+            "Select a Material child to update; use texture_create_child on a mesh or primitive"
+                .into(),
+        );
     }
     let mut textures = if child {
         engine_world::SurfaceTextures::default()
@@ -1058,14 +1391,14 @@ fn edit_textures(
     let id = if child {
         let snapshot = engine_world::EntitySnapshot {
             parent: Some(request.entity_id),
-            name: Some(request.name.unwrap_or_else(|| "Texture".into())),
+            name: Some(request.name.unwrap_or_else(|| "Material".into())),
             textures: Some(textures.clone()),
             ..Default::default()
         };
         let id = snapshot.id;
         document
             .edit_transaction(
-                "Agent create Texture child",
+                "Agent create Material child",
                 vec![engine_world::SceneEdit::Create { snapshot }],
             )
             .map_err(|e| e.to_string())?;
@@ -1088,34 +1421,34 @@ fn edit_environment(document: &mut AuthoringDocument, args: &Value) -> Result<Va
     if object.len() != 1 || !object.contains_key("settings") {
         return Err("provide only settings".into());
     }
-    let settings = args["settings"]
-        .as_object()
-        .ok_or("settings must be an object")?;
-    let before = document.world().environment().clone();
-    let mut merged = serde_json::to_value(&before).map_err(|e| e.to_string())?;
-    for (key, value) in settings {
-        if merged.get(key).is_none() {
-            return Err(format!("unknown environment field: {key}"));
+    let settings = &args["settings"];
+    let before = document.world().environment();
+    let mut after = before.patched_settings(settings)?;
+    let root = document.project().root();
+    for (value, panorama) in [
+        (&settings["sky_image"], &mut after.sky_image),
+        (
+            &settings["time"]["night_image"],
+            &mut after.time.night_image,
+        ),
+        (
+            &settings["time"]["sunrise_image"],
+            &mut after.time.sunrise_image,
+        ),
+        (
+            &settings["time"]["sunset_image"],
+            &mut after.time.sunset_image,
+        ),
+    ] {
+        if !value.is_null() && !panorama.is_empty() {
+            let source = agent_path(root, Path::new(panorama), false)?;
+            super::textures::validate_sky_panorama(&source)?;
+            *panorama = super::textures::import_texture(root, &source)?;
         }
-        merged[key] = value.clone();
     }
-    let mut after: engine_world::SceneEnvironment = decode(&merged)?;
-    if !after.is_valid() {
-        return Err("invalid environment settings".into());
-    }
-    if settings.contains_key("sky_image") && !after.sky_image.is_empty() {
-        let root = document.project().root();
-        let source = agent_path(root, Path::new(&after.sky_image), false)?;
-        let (width, height) = image::image_dimensions(&source).map_err(|e| e.to_string())?;
-        if width != height.saturating_mul(2) {
-            return Err("sky image must be a 2:1 equirectangular panorama".into());
-        }
-        after.sky_image = super::textures::import_texture(root, &source)?;
-    }
-    document
-        .set_environment(after.clone())
-        .map_err(|e| e.to_string())?;
-    Ok(json!({"environment":after,"saved":false}))
+    let environment = after.settings_json().map_err(|e| e.to_string())?;
+    document.set_environment(after).map_err(|e| e.to_string())?;
+    Ok(json!({"environment":environment,"saved":false}))
 }
 
 #[cfg(test)]
@@ -1155,15 +1488,32 @@ mod texture_flow_tests {
             )
             .unwrap();
         let id = created["entity_id"].clone();
-        app.agent_tool("texture_update",&json!({"entity_id":id,"maps":{"Normal":"assets/normal.png","Emissive":"assets/sky.hdr"}}),&context).unwrap();
+        assert!(
+            app.agent_tool(
+                "texture_update",
+                &json!({"entity_id":id,"maps":{"Normal":"assets/normal.png"}}),
+                &context,
+            )
+            .is_err()
+        );
+        let surface = app.agent_tool(
+            "texture_create_child",
+            &json!({"entity_id":id,"maps":{"Normal":"assets/normal.png","Emissive":"assets/sky.hdr"}}),
+            &context,
+        ).unwrap();
+        let surface_id = surface["entity_id"].clone();
         app.agent_tool(
             "texture_update",
-            &json!({"entity_id":id,"maps":{"Normal":null},"uv_scale":[2,3]}),
+            &json!({"entity_id":surface_id,"maps":{"Normal":null},"uv_scale":[2,3]}),
             &context,
         )
         .unwrap();
         let before = app
-            .agent_tool("texture_inspect", &json!({"entity_id":id}), &context)
+            .agent_tool(
+                "texture_inspect",
+                &json!({"entity_id":surface_id}),
+                &context,
+            )
             .unwrap();
         assert!(before["textures"]["maps"].get("Normal").is_none());
         assert_eq!(before["textures"]["maps"]["Emissive"], "assets/sky.hdr");
@@ -1178,11 +1528,15 @@ mod texture_flow_tests {
             json!({"unexpected":true}),
         ] {
             let mut args = bad;
-            args["entity_id"] = id.clone();
+            args["entity_id"] = surface_id.clone();
             assert!(app.agent_tool("texture_update", &args, &context).is_err());
             assert_eq!(
-                app.agent_tool("texture_inspect", &json!({"entity_id":id}), &context)
-                    .unwrap(),
+                app.agent_tool(
+                    "texture_inspect",
+                    &json!({"entity_id":surface_id}),
+                    &context
+                )
+                .unwrap(),
                 before
             );
         }
@@ -1200,9 +1554,13 @@ mod texture_flow_tests {
         let inspected = app
             .agent_tool("texture_inspect", &json!({"entity_id":id}), &context)
             .unwrap();
-        assert_eq!(
-            inspected["texture_children"][0]["entity_id"],
-            child["entity_id"]
+        assert!(inspected["textures"].is_null());
+        assert!(
+            inspected["texture_children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["entity_id"] == child["entity_id"])
         );
         assert_eq!(
             inspected["resolved_textures"]["maps"]["Normal"],
@@ -1231,14 +1589,23 @@ mod texture_flow_tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|o| o["entity_id"] == id && o["textures"].is_object())
+                .any(|o| o["entity_id"] == surface_id && o["textures"].is_object())
         );
-        app.agent_tool(
-            "environment_update",
-            &json!({"settings":{"enabled":true,"sky_image":"assets/sky.hdr","exposure":1}}),
-            &context,
-        )
-        .unwrap();
+        let sky = app
+            .agent_tool(
+                "environment_update",
+                &json!({"settings":{
+                    "enabled":true,"sky_image":"assets/sky.hdr","exposure":1,
+                    "clouds_enabled":true,"cloud_coverage":0.75,
+                    "time":{"enabled":true,"start_hour":18,"night_image":"assets/sky.hdr"}
+                }}),
+                &context,
+            )
+            .unwrap();
+        assert_eq!(sky["environment"]["clouds_enabled"], true);
+        assert_eq!(sky["environment"]["cloud_coverage"], 0.75);
+        assert_eq!(sky["environment"]["time"]["enabled"], true);
+        assert_eq!(sky["environment"]["time"]["night_image"], "assets/sky.hdr");
         assert_eq!(
             app.document.world().environment().sky_image,
             "assets/sky.hdr"
@@ -1256,7 +1623,7 @@ mod texture_flow_tests {
         assert!(
             app.agent_tool(
                 "environment_update",
-                &json!({"settings":{"sky_image":"assets/normal.png"}}),
+                &json!({"settings":{"time":{"sunrise_image":"assets/normal.png"}}}),
                 &context
             )
             .is_err()
@@ -1504,4 +1871,21 @@ mod scene_explorer_tests {
             assert_eq!(app.document.entity_snapshots().unwrap(), before);
         }
     }
+}
+
+fn checked_material(root: &Path, value: &Value) -> Result<Option<engine_core::AssetId>, String> {
+    let asset: Option<engine_core::AssetId> = decode(value)?;
+    if let Some(asset) = asset {
+        let path = crate::materials::find_material(root, asset)
+            .ok_or("material_asset must identify an existing project .material source")?;
+        let length = std::fs::metadata(&path)
+            .map_err(|error| error.to_string())?
+            .len();
+        if length > 4 * 1024 * 1024 {
+            return Err("material source exceeds 4MiB".into());
+        }
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        engine_assets::MaterialAsset::from_bytes(&bytes).map_err(|error| error.to_string())?;
+    }
+    Ok(asset)
 }

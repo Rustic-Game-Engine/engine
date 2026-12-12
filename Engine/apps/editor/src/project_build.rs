@@ -1,5 +1,6 @@
 //! Project distribution UI and shell-free packaging jobs.
 mod hosted;
+mod installer_ui;
 mod portable;
 use eframe::egui;
 use engine_editor::AuthoringDocument;
@@ -155,7 +156,7 @@ impl ProjectBuild {
                     field(ui, "Application name", &mut self.settings.name);
                     match self.settings.target {
                         Target::Windows => {
-                            ui.label("Packages the bundled Windows runtime and a snapshot of the current scene, scripts and assets. Distribute the entire output folder.");
+                            ui.label("Packages the bundled Windows runtime and a snapshot of the current scene, scripts and assets.");
                             ui.checkbox(&mut self.settings.installer, "Create a custom installer");
                             if self.settings.installer {
                                 ui.collapsing("Design installer", |ui| {
@@ -167,6 +168,7 @@ impl ProjectBuild {
                                     project_file_field(ui, "Wizard image (.bmp, project relative, optional)", &mut self.settings.banner, root, ("Wizard image", &["bmp"]), &mut self.status);
                                     ui.checkbox(&mut self.settings.modern, "Modern wizard style");
                                     ui.checkbox(&mut self.settings.desktop_shortcut, "Offer desktop shortcut");
+                                    ui.label("Custom C# or HTML/CSS/JavaScript UI: add scripts/install/installer.json to your project. Distribute the generated install/setup.exe.");
                                     field(ui, "Inno Setup compiler (ISCC.exe path)", &mut self.settings.compiler);
                                     ui.small("Leave ISCC.exe for automatic setup. Building finds or installs Inno Setup and adds it to your user PATH. First installation requires internet access.");
                                     ui.group(|ui| {
@@ -181,6 +183,9 @@ impl ProjectBuild {
                                         });
                                     });
                                     ui.small("Text preview. Inno Setup renders your icon and wizard image in the compiled installer. Installation is per user and includes an uninstaller.");
+                                });
+                                ui.collapsing("Design uninstaller", |ui| {
+                                    ui.label("Add scripts/uninstall/uninstaller.json to use a custom C# or HTML/CSS/JavaScript UI from Windows Installed Apps.");
                                 });
                             }
                         }
@@ -469,9 +474,20 @@ fn readiness(root: &Path, settings: &Settings) -> Vec<String> {
             }
             if settings.installer
                 && !automatic_compiler(&settings.compiler)
-                && find_program(&settings.compiler).is_none()
+                && !(Path::new(&settings.compiler).is_absolute()
+                    && Path::new(&settings.compiler).is_file())
             {
-                missing.push("The custom Inno Setup compiler path does not exist. Use ISCC.exe for automatic setup.".into());
+                missing.push("Enter an existing absolute path to ISCC.exe, or use ISCC.exe for automatic setup.".into());
+            }
+            if settings.installer
+                && let Err(error) = installer_ui::validate(root)
+            {
+                missing.push(error);
+            }
+            if settings.installer
+                && let Err(error) = installer_ui::validate_uninstaller(root)
+            {
+                missing.push(error);
             }
         }
         Target::Website => {
@@ -598,11 +614,9 @@ fn build(root: &Path, output: &Path, settings: &Settings, runtime: &Path) -> Res
                     }
                 }
             }
+            export_custom_installer(root, output, settings)?;
             if settings.installer {
                 let compiler = ensure_installer_compiler(&settings.compiler)?;
-                if !available(&compiler.to_string_lossy(), "/?") {
-                    return Err("Inno Setup compiler could not run. Check the custom compiler path or repair the Inno Setup installation.".into());
-                }
                 for (source, target, extension) in [
                     (&settings.license, "license.txt", ""),
                     (&settings.icon, "setup.ico", "ico"),
@@ -620,8 +634,13 @@ fn build(root: &Path, output: &Path, settings: &Settings, runtime: &Path) -> Res
                         fs::copy(path, output.join(target)).map_err(|e| e.to_string())?;
                     }
                 }
-                fs::write(output.join("installer.iss"), installer_script(settings))
-                    .map_err(|e| e.to_string())?;
+                let custom_uninstaller = installer_ui::export_uninstaller(root, output, settings)?;
+                fs::write(
+                    output.join("installer.iss"),
+                    installer_script(settings, custom_uninstaller),
+                )
+                .map_err(|e| e.to_string())?;
+                // ISCC exits with code 1 after printing help. Check the compile itself.
                 run_command(
                     Command::new(compiler)
                         .current_dir(output)
@@ -630,6 +649,7 @@ fn build(root: &Path, output: &Path, settings: &Settings, runtime: &Path) -> Res
                 if !output.join("setup.exe").is_file() {
                     return Err("Installer compiler did not produce setup.exe.".into());
                 }
+                installer_ui::export(root, output, settings)?;
             }
         }
         Target::Website if settings.website_mode == WebsiteMode::Hosted => {
@@ -716,14 +736,15 @@ fn build(root: &Path, output: &Path, settings: &Settings, runtime: &Path) -> Res
 }
 
 fn run_command(command: &mut Command) -> Result<(), String> {
+    let tool = command.get_program().to_string_lossy().into_owned();
     let output = command
         .output()
-        .map_err(|e| format!("Could not start build tool: {e}"))?;
+        .map_err(|e| format!("Could not start {tool}: {e}"))?;
     if output.status.success() {
         return Ok(());
     }
     Err(format!(
-        "Build tool exited with {}.\n{}\n{}",
+        "{tool} exited with {}.\n{}\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -805,7 +826,53 @@ fn collect_artifacts(
     Ok(())
 }
 
-fn installer_script(settings: &Settings) -> String {
+// Export a language-neutral companion host alongside the Windows game payload.
+fn export_custom_installer(root: &Path, output: &Path, settings: &Settings) -> Result<(), String> {
+    if installer_ui::enabled(root)? {
+        return Ok(());
+    }
+    let directory = output.join("scripts/install");
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    fs::write(
+        directory.join("server.py"),
+        include_str!("../../../scripts/install/server.py"),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        directory.join("index.html"),
+        include_str!("../../../scripts/install/index.html"),
+    )
+    .map_err(|e| e.to_string())?;
+    let config = serde_json::json!({
+        "title": settings.name.trim(), "payload": "../../game",
+        "location": format!("~/{}", settings.name.trim()), "allowLocationChange": true,
+        "window": {"width": 768, "height": 480}, "options": [],
+        "screens": [
+            {"kind": "welcome", "title": "Welcome", "text": settings.welcome},
+            {"kind": "location", "title": "Installation location"},
+            {"kind": "options", "title": "Options"},
+            {"kind": "install", "title": "Ready to install"}
+        ]
+    });
+    fs::write(
+        directory.join("installer.json"),
+        serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let hooks = root.join("scripts/install/hooks");
+    if hooks.is_dir() {
+        copy_tree(&hooks, &directory.join("hooks"), &[])?;
+    }
+    for name in ["installer.json", "index.html"] {
+        let custom = root.join("scripts/install").join(name);
+        if custom.is_file() {
+            fs::copy(custom, directory.join(name)).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn installer_script(settings: &Settings, custom_uninstaller: bool) -> String {
     let name = settings.name.trim();
     let style = if settings.modern { "modern" } else { "classic" };
     let mut script = format!(
@@ -844,10 +911,21 @@ UninstallFilesDir={{app}}\uninstall
 WelcomeLabel2={welcome}
 [Files]
 Source: "game\*"; DestDir: "{{app}}"; Flags: ignoreversion recursesubdirs createallsubdirs
-[Icons]
-Name: "{{group}}\{name}"; Filename: "{{app}}\{name}.exe"
 "#,
         welcome = settings.welcome
+    );
+    if custom_uninstaller {
+        script.push_str(
+            r#"Source: "uninstall-ui.exe"; DestDir: "{app}\uninstall"; Flags: ignoreversion
+"#,
+        );
+    }
+    let _ = write!(
+        script,
+        r#"
+[Icons]
+Name: "{{group}}\{name}"; Filename: "{{app}}\{name}.exe"
+"#
     );
     if settings.desktop_shortcut {
         let _ = write!(
@@ -857,6 +935,11 @@ Name: "{{group}}\{name}"; Filename: "{{app}}\{name}.exe"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 "#
         );
+    }
+    if custom_uninstaller {
+        script.push_str(include_str!(
+            "project_build/installer_templates/RegisterUninstaller.iss"
+        ));
     }
     script
 }
@@ -902,6 +985,38 @@ mod tests {
         }
     }
     #[test]
+    fn custom_installer_export_preserves_design_and_hook_files() {
+        let project = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        export_custom_installer(project.path(), output.path(), &Settings::default()).unwrap();
+        let bundle = output.path().join("scripts/install");
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(bundle.join("installer.json")).unwrap()).unwrap();
+        assert_eq!(config["payload"], "../../game");
+        assert!(bundle.join("server.py").is_file());
+        assert!(bundle.join("index.html").is_file());
+
+        let custom = project.path().join("scripts/install");
+        fs::create_dir_all(custom.join("hooks/nested")).unwrap();
+        fs::write(custom.join("hooks/nested/setup.py"), "print('setup')").unwrap();
+        fs::write(custom.join("installer.json"), r#"{"title":"Custom"}"#).unwrap();
+        fs::write(custom.join("index.html"), "<h1>Custom</h1>").unwrap();
+        export_custom_installer(project.path(), output.path(), &Settings::default()).unwrap();
+        assert_eq!(
+            fs::read(custom.join("installer.json")).unwrap(),
+            fs::read(bundle.join("installer.json")).unwrap()
+        );
+        assert_eq!(
+            fs::read(custom.join("index.html")).unwrap(),
+            fs::read(bundle.join("index.html")).unwrap()
+        );
+        assert_eq!(
+            fs::read(custom.join("hooks/nested/setup.py")).unwrap(),
+            fs::read(bundle.join("hooks/nested/setup.py")).unwrap()
+        );
+    }
+
+    #[test]
     fn installer_includes_designed_pages_and_per_user_installation() {
         let settings = Settings {
             name: "My Game".into(),
@@ -910,13 +1025,138 @@ mod tests {
             banner: "image.bmp".into(),
             ..Settings::default()
         };
-        let script = installer_script(&settings);
+        let script = installer_script(&settings, false);
         assert!(script.contains("LicenseFile=license.txt"));
         assert!(script.contains("SetupIconFile=setup.ico"));
         assert!(script.contains("WizardImageFile=wizard.bmp"));
         assert!(script.contains("PrivilegesRequired=lowest"));
         assert!(script.contains("{app}\\My Game.exe"));
         assert!(script.contains("WelcomeLabel2=Welcome"));
+        assert!(!script.contains("UninstallString"));
+        let custom = installer_script(&settings, true);
+        assert!(custom.contains(r#"Source: "uninstall-ui.exe"; DestDir: "{app}\uninstall""#));
+        assert!(custom.contains("ExpandConstant('{uninstallexe}')"));
+        assert!(custom.contains("'UninstallString', Command"));
+        assert!(!custom.contains("QuietUninstallString"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Inno Setup and the .NET SDK on a Windows desktop"]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep the Windows install, registry and removal assertions together"
+    )]
+    fn installed_apps_command_opens_the_custom_uninstaller() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let source = root.join("scripts/uninstall");
+        let output = temp.path().join("build");
+        let installed = temp.path().join("Test install with spaces");
+        let result = temp.path().join("result.txt");
+        let name = format!("Rustic Uninstaller Smoke {}", std::process::id());
+        let settings = Settings {
+            name: name.clone(),
+            desktop_shortcut: false,
+            ..Settings::default()
+        };
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(output.join("game")).unwrap();
+        fs::write(output.join("game").join(format!("{name}.exe")), "fixture").unwrap();
+        fs::write(
+            source.join("uninstaller.json"),
+            r#"{"kind":"csharp","entry":"UninstallerUi.cs"}"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("UninstallerUi.cs"),
+            r#"
+public sealed class UninstallerUi : Form {
+    public UninstallerUi(UninstallerContext context) {
+        Shown += async (_, _) => {
+            var code = await context.UninstallAsync();
+            var result = Environment.GetEnvironmentVariable("RUSTIC_UNINSTALL_TEST_RESULT")!;
+            File.WriteAllText(result + ".tmp", code + "\n" + context.InstallDirectory);
+            File.Move(result + ".tmp", result);
+            Close();
+        };
+    }
+}"#,
+        )
+        .unwrap();
+        assert!(installer_ui::export_uninstaller(&root, &output, &settings).unwrap());
+        fs::write(
+            output.join("installer.iss"),
+            installer_script(&settings, true),
+        )
+        .unwrap();
+        let compiler =
+            std::env::var_os("RUSTIC_TEST_ISCC").expect("set RUSTIC_TEST_ISCC to ISCC.exe");
+        run_command(
+            Command::new(compiler)
+                .current_dir(&output)
+                .arg("installer.iss"),
+        )
+        .unwrap();
+        run_command(
+            Command::new(output.join("setup.exe"))
+                .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
+                .arg(format!("/DIR={}", installed.display())),
+        )
+        .unwrap();
+        let key = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{name}_is1");
+        let native = installed.join("uninstall").join("unins000.exe");
+        let custom = installed.join("uninstall").join("uninstall-ui.exe");
+        let registered = Command::new("reg.exe")
+            .args(["query", &key, "/v", "UninstallString"])
+            .output()
+            .unwrap();
+        assert!(registered.status.success());
+        let registered = String::from_utf8_lossy(&registered.stdout);
+        let command = registered.split("REG_SZ").nth(1).unwrap().trim();
+        let (registered_custom, registered_native) = command
+            .strip_prefix('"')
+            .and_then(|command| command.strip_suffix('"'))
+            .and_then(|command| command.split_once("\" \""))
+            .expect("expected a quoted front end and a quoted Inno backend");
+        assert_eq!(
+            fs::canonicalize(registered_custom).unwrap(),
+            fs::canonicalize(&custom).unwrap()
+        );
+        assert_eq!(
+            fs::canonicalize(registered_native).unwrap(),
+            fs::canonicalize(&native).unwrap()
+        );
+        let saved = installed.join("player-save.txt");
+        fs::write(&saved, "keep this").unwrap();
+        run_command(
+            Command::new(registered_custom)
+                .arg(registered_native)
+                .env("RUSTIC_UNINSTALL_TEST_RESULT", &result),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while (!result.is_file() || native.is_file()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let result = fs::read_to_string(&result).unwrap();
+        let (code, directory) = result.split_once('\n').unwrap();
+        assert_eq!(code, "0");
+        assert_eq!(
+            fs::canonicalize(directory).unwrap(),
+            fs::canonicalize(&installed).unwrap()
+        );
+        assert!(!custom.exists());
+        assert!(!native.exists());
+        assert!(!installed.join(format!("{name}.exe")).exists());
+        assert_eq!(fs::read_to_string(saved).unwrap(), "keep this");
+        assert!(
+            !Command::new("reg.exe")
+                .args(["query", &key])
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     #[test]
     fn export_rejects_output_nested_in_source() {
@@ -954,6 +1194,10 @@ mod tests {
             document.snapshot_bytes().unwrap()
         );
         assert_eq!(verified.manifest().mode, PlayMode::Standalone);
+        assert_eq!(
+            verified.manifest().loading_scene.as_deref(),
+            Some(Path::new("scene/loading.scene")),
+        );
         assert_eq!(
             fs::read(packaged.join("assets/build/level.txt")).unwrap(),
             b"asset"

@@ -15,7 +15,7 @@ Play, New Window, and Standalone render the live scene through its current activ
 - Orthographic vertical size: changes the visible world-space height without perspective foreshortening.
 - Near/Far clip: limits visible depth.
 
-The game view keeps a fixed 16:9 aspect ratio with letterboxing and renders at the physical pixel size of the visible game area. Embedded Play follows the editor panel size and display scaling; New Window and Standalone follow their own window size and display scaling. Resizing requests a new render target instead of enlarging a fixed 640 by 360 image. Game frames are limited to 4096 pixels on either axis; larger views scale the bounded frame. Editor navigation and gizmos are separate from the game camera. Stop restores the editor view. Simulation changes to camera or parent transforms are reflected in subsequent game frames.
+A packaged desktop game fills its window. Its camera projection and object picking follow the window aspect ratio as you resize or maximise it. Embedded Play and editor-launched New Window retain a letterboxed 16:9 view. All views render at the physical pixel size of the visible game area. Resizing requests a new render target instead of enlarging a fixed 640 by 360 image. Game frames are limited to 4096 pixels on either axis; larger views scale the bounded frame. Editor navigation and gizmos are separate from the game camera. Stop restores the editor view. Simulation changes to camera or parent transforms are reflected in subsequent game frames.
 
 Selecting a camera displays a cyan frustum and center trajectory in the editor viewport. The guide follows the camera transform, projection, aspect ratio, clipping settings, and zoom. Very long far clipping distances are shortened in the editor guide so the scene remains usable; this does not change rendering.
 
@@ -69,6 +69,15 @@ vary in thickness. Visible selected surfaces are masked before the shell is draw
 so concave or overlapping parts cannot paint orange across the selected faces.
 If a selection fills the viewport with orange at a particular
 orbit angle, that is a rendering fault; it is not an outline or material setting.
+
+## Authored Highlights
+
+1. Click a mesh or primitive in the Scene viewport. You can select objects while **Move**, **Rotate**, or **Scale** is active. Dragging a handle edits the current object.
+2. In **Scene Explorer**, choose **+ Add → Highlight**. The editor adds and selects a child named **Highlight**.
+3. In **Properties**, turn **Outline** and **Fill** on or off independently. Set each effect's color and transparency. Transparency goes from `0` (opaque) to `1` (invisible). **Thickness** is the outline's approximate width in viewport pixels, from `0` to `32`.
+4. Save the scene. The effect appears in the Scene viewport and in Play. Undo and Redo work for creating the child and changing its properties.
+
+By default, foreground geometry hides both the fill and the outline. Enable **Always on Top** in the Highlight's **Properties** to draw both over foreground objects, even when they fully hide the parent. For example, place a wall between the camera and a highlighted cube, then toggle **Always on Top** to compare the two modes. The editor's orange selection outline can appear alongside it. If the effect is missing, check that the Highlight is directly under a mesh or primitive and that the effect is enabled with transparency below `1`. For an outline, also check that thickness is above `0`. Use one Highlight child per object. When several are present, the renderer uses the first one in stable entity order.
 
 ## Verification
 

@@ -174,7 +174,8 @@ paths are relative to the project's configured **scenes folder**:
 | --- | --- | --- |
 | `scene_create` | `{"path":"levels/forest.scene","name":"Forest"}` | Saves an empty scene; refuses overwrite; keeps the current scene active. |
 | `scene_switch` | `{"path":"levels/forest.scene"}` | Saves current edits and opens Forest in the editor. |
-| `scene_set_start` | `{"path":"levels/forest.scene"}` | Sets the launch scene without changing the active editor scene. |
+| `scene_set_start` | `{"path":"levels/forest.scene"}` | Sets the start scene without changing the open editor scene. |
+| `scene_set_loading` | `{"path":"loading.scene"}` | Assigns the startup loading scene. Use `{"path":null}` to clear the role. |
 | `scene_save` | `{}` | Saves all active authored scene data. |
 
 Stop play and resolve any runtime-change review before editing or switching.
@@ -237,7 +238,7 @@ These are `scene_create` paths relative to the configured scenes directory. Runt
 
 Keep progression, settings, selected map and transition destination in an appropriate global/session service when they must survive a switch. Keep map rules in scene scope and actor behavior in object scope. Do not preserve stale entity UUIDs or scene-owned object references across unload; reacquire destination objects after activation. Avoid attaching the same transition controller globally and to each scene, which can trigger duplicate transitions.
 
-Use Rustic's documented runtime behavior: `game.scene.load` explicitly retains a scene but does not activate it; `switchTo` selects it and can load a saved destination automatically. Automatically loaded scenes unload when switched away from; explicitly loaded scenes and the initial Play scene remain loaded until explicitly unloaded. Inactive retained scenes do not tick or render. Do not promise simultaneous gameplay/rendering of several loaded worlds or assume a persistent UI scene renders over a map. Choose intentional retention or reset behavior and release scenes that no longer need their state. Unloading the active scene clears selection, so arrange a valid destination rather than leaving a blank view. Switching to the same scene preserves its state; it is not a restart API. Consult the scene-lifecycle guide for the supported unload/reload sequence when a fresh restart is required.
+Use Rustic's documented runtime behavior: `game.scene.load` explicitly retains a scene but does not activate it; `switchTo` selects it and can load a saved destination automatically. Automatically loaded scenes unload when switched away from; explicitly loaded scenes and the initial Play scene remain loaded until explicitly unloaded. Retained scenes pause while undisplayed. Native desktop play can run additional scenes in separate windows through `game.scene.openInWindow`. A persistent UI scene requires its own window or UI authored for the current main scene. Choose intentional retention or reset behavior and release scenes that no longer need their state. Unloading the active scene clears selection, so arrange a valid destination rather than leaving a blank view. Switching to the same scene preserves its state; it is not a restart API. Consult the scene-lifecycle guide for the supported unload/reload sequence when a fresh restart is required.
 
 A loading screen must have time to become visible before requesting expensive destination work. Activation happens at runtime boundaries; switching twice in one callback is not evidence that the intermediate screen rendered. Verify an actual frame of Loading and then the destination. Do not invent an asynchronous loader, percentage API, background streaming or progress values. If the current loading API blocks, report that limitation and use truthful loading feedback; do not claim smooth animation or measured progress without evidence. Keep a recoverable menu/retry route for failed destinations instead of an endless spinner.
 
@@ -248,7 +249,7 @@ A loading screen must have time to become visible before requesting expensive de
 3. Open the intended destination using `scene_switch` with its returned/listed path, then refresh `editor_status`. All following object tools target that active scene. Never parent an object to a UUID from another scene or mistake creation for switching.
 4. Author meaningful folders and subfolders, camera, lighting, models, collision, UI and correctly scoped scripts. Build the actual screen/map, including usable entry/exit interactions. Save with `scene_save` before moving on.
 5. Use `scene_set_start` only when the requested flow needs a different launch scene, commonly MainMenu. Verify active and start paths independently with `scene_list`; the active editor scene is not necessarily the game's launch scene.
-6. Test each scene directly and then start from the intended launch scene. Starting Play uses the open editor scene, so open the launch scene to test the complete path. Exercise menu -> optional loading -> Map1 -> Map2, return to menu, failure/retry and a second traversal as applicable. Confirm fresh versus preserved state matches the design.
+6. Test each scene directly and then start from the intended launch scene. With startup roles configured, Play opens the assigned loading scene first and activates the start scene when its script calls `Game.loading.finish()`. Use `scene_list` to verify both roles. Exercise menu -> optional loading -> Map1 -> Map2, return to menu, failure/retry and a second traversal as applicable. Confirm fresh versus preserved state matches the design.
 7. Inspect `viewport_capture`, console messages, active/loaded scene state through documented APIs, and script attachments. Check that the correct camera/UI appears, controls work, scene-owned callbacks end when unloaded, and transitions do not loop or duplicate. Stop Play before fixes and resolve runtime-change review.
 
 Report the scenes created/reused, their paths and launch scene, the hierarchy organization, the transitions actually tested, and any remaining limitations. A successful tool response establishes only that operation; a saved scene alone does not establish a working player flow.
@@ -315,6 +316,12 @@ script ID and attaches it; no hand-authored registry IDs are needed.
 | Global | `{"path":"scripts/session.lua","scope":"global","execution_order":0,"enabled":true}` | Game/session services across scene switches; saves `settings.json` immediately. |
 | Scene | `{"path":"scripts/forest.lua","scope":"scene"}` | Scene startup/lifecycle; saved in the active scene with `scene_save`. |
 | Object | `{"path":"scripts/player.lua","scope":"object","entity_id":"<object UUID>"}` | Behavior on that object, called component scope by the runtime; saved with `scene_save`. |
+
+PHP, HTML/CSS, and scripts under `ui/` require `scope:"scene"`. For example,
+call `script_attach` with `{"path":"ui/hud.html","scope":"scene"}` and use
+`scene_save`. Use `detach:true` with the original scope to remove a legacy
+global or object UI attachment. Attach each HTML and CSS file used by the
+scene's viewport overlay.
 
 Global/scene references accept `enabled` and `execution_order`. Object attachments
 accept `enabled` and typed `properties`, using the existing script component

@@ -3,7 +3,7 @@ use engine_editor::{EditorCamera, GizmoOperation, GizmoSettings, GizmoSpace};
 use engine_world::{EntityId, LocalTransform};
 use glam::{Mat4, Quat, Vec3};
 use transform_gizmo_egui::{
-    Gizmo, GizmoConfig, GizmoExt, GizmoMode, GizmoOrientation, GizmoResult,
+    Gizmo, GizmoConfig, GizmoExt, GizmoInteraction, GizmoMode, GizmoOrientation, GizmoResult,
     math::{DMat4, DQuat, DVec3, Transform},
 };
 
@@ -18,6 +18,7 @@ pub struct Target {
 pub struct TransformWidget {
     gizmo: Gizmo,
     entity: Option<EntityId>,
+    owns_primary_press: bool,
 }
 
 impl TransformWidget {
@@ -25,14 +26,19 @@ impl TransformWidget {
         *self = Self::default();
     }
 
-    pub fn is_focused(&self) -> bool {
+    pub fn owns_primary_press(&self) -> bool {
+        self.owns_primary_press
+    }
+
+    #[cfg(test)]
+    fn is_focused(&self) -> bool {
         self.gizmo.is_focused()
     }
 
     pub fn interact(
         &mut self,
         ui: &mut egui::Ui,
-        rect: egui::Rect,
+        response: &egui::Response,
         camera: EditorCamera,
         target: Target,
         settings: GizmoSettings,
@@ -49,6 +55,7 @@ impl TransformWidget {
         if !world.is_finite() || !parent.inverse().is_finite() {
             return None;
         }
+        let rect = response.rect;
         let (scale, rotation, translation) = world.to_scale_rotation_translation();
         self.gizmo.update_config(GizmoConfig {
             view_matrix: DMat4::from_cols_array(
@@ -63,6 +70,7 @@ impl TransformWidget {
             )
             .into(),
             viewport: rect,
+            pixels_per_point: ui.pixels_per_point(),
             modes: match settings.operation {
                 GizmoOperation::Translate => GizmoMode::all_translate(),
                 GizmoOperation::Rotate => GizmoMode::all_rotate(),
@@ -83,7 +91,45 @@ impl TransformWidget {
             DQuat::from_array(rotation.to_array().map(f64::from)),
             DVec3::from_array(translation.to_array().map(f64::from)),
         );
-        let (_, transforms) = interact_in_viewport(ui, rect, &mut self.gizmo, &[target])?;
+        // Use the existing viewport response so empty space between handles
+        // remains clickable for scene selection.
+        let (cursor, pressed, down) = ui.input(|input| {
+            (
+                input.pointer.interact_pos().unwrap_or_default(),
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+            )
+        });
+        let hovered = response.contains_pointer() && ui.clip_rect().contains(cursor);
+        let result = self.gizmo.update(
+            GizmoInteraction {
+                cursor_pos: (cursor.x, cursor.y),
+                hovered,
+                drag_started: pressed && hovered,
+                dragging: down,
+            },
+            &[target],
+        );
+        if pressed {
+            self.owns_primary_press = hovered && self.gizmo.is_focused();
+        }
+        self.owns_primary_press &= down;
+        let draw = self.gizmo.draw();
+        ui.painter().with_clip_rect(rect).add(egui::Mesh {
+            indices: draw.indices,
+            vertices: draw
+                .vertices
+                .into_iter()
+                .zip(draw.colors)
+                .map(|(pos, [r, g, b, a])| egui::epaint::Vertex {
+                    pos: pos.into(),
+                    uv: egui::Pos2::default(),
+                    color: egui::Rgba::from_rgba_premultiplied(r, g, b, a).into(),
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let (_, transforms) = result?;
         let after = transforms.first()?;
         let translation = Vec3::from_array(DVec3::from(after.translation).as_vec3().to_array());
         let result_world = if settings.operation == GizmoOperation::Translate {
@@ -163,10 +209,10 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                    let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
                     result = widget.interact(
                         ui,
-                        rect,
+                        &response,
                         camera,
                         Target {
                             entity,
@@ -220,6 +266,68 @@ mod tests {
     }
 
     #[test]
+    fn viewport_receives_clicks_away_from_handles_with_each_transform_tool() {
+        for operation in [
+            GizmoOperation::Translate,
+            GizmoOperation::Rotate,
+            GizmoOperation::Scale,
+        ] {
+            let context = egui::Context::default();
+            let mut widget = TransformWidget::default();
+            let entity = EntityId::new();
+            let position = egui::pos2(100.0, 100.0);
+            let mut frame = |events| {
+                let mut viewport_clicked = false;
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let (_, response) = ui.allocate_exact_size(
+                            ui.available_size(),
+                            egui::Sense::click_and_drag(),
+                        );
+                        let had_gizmo_press = widget.owns_primary_press();
+                        let _ = widget.interact(
+                            ui,
+                            &response,
+                            EditorCamera::default(),
+                            Target {
+                                entity,
+                                world: Mat4::IDENTITY,
+                                parent: Mat4::IDENTITY,
+                            },
+                            GizmoSettings {
+                                operation,
+                                ..Default::default()
+                            },
+                        );
+                        viewport_clicked =
+                            !had_gizmo_press && !widget.owns_primary_press() && response.clicked();
+                    },
+                );
+                output.textures_delta.clear();
+                viewport_clicked
+            };
+            frame(vec![egui::Event::PointerMoved(position)]);
+            frame(vec![]);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            assert!(!frame(vec![button(true)]));
+            assert!(frame(vec![button(false)]));
+        }
+    }
+
+    #[test]
     fn selected_gizmo_does_not_steal_toolbar_hover_between_frames() {
         for dark in [true, false] {
             let context = egui::Context::default();
@@ -261,13 +369,13 @@ mod tests {
                                 clicked.push(button.clicked());
                             }
                         });
-                        let (canvas, _) = ui.allocate_exact_size(
+                        let (_, canvas) = ui.allocate_exact_size(
                             ui.available_size(),
                             egui::Sense::click_and_drag(),
                         );
                         let _ = widget.interact(
                             ui,
-                            canvas,
+                            &canvas,
                             EditorCamera::default(),
                             Target {
                                 entity,

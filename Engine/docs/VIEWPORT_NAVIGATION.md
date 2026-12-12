@@ -11,14 +11,21 @@ window loses focus.
 | --- | --- |
 | W / S | Move forward / backward. |
 | A / D | Move left / right. |
-| Q / E | Pan left / right horizontally. |
-| Middle, right or left drag away from a gizmo | Orbit. |
+| Q / E | Fly down / up along world vertical. |
+| Shift + movement key | Fly four times faster. |
+| Right or left drag away from a gizmo | Look around from the current camera position. |
+| Middle drag | Orbit around the current focus point. |
 | Shift + middle drag | Pan. |
 | Mouse wheel | Dolly. |
+| Left click an object | Select its mesh or primitive and edit it in Properties. Works with Move, Rotate, and Scale active. |
 | F | Frame the selected object. |
 | Home | Reset the editor camera. |
 
-Hold movement keys for continuous navigation; release them to stop. Only the
+Hold movement keys for continuous navigation; release them to stop. Flight moves
+at 5 world units per second (20 with Shift), independent of wheel zoom. For example,
+hold right drag to turn, then hold W to fly in the new facing direction; use E to
+rise and Q to descend. Looking around keeps the camera position fixed, while
+middle drag preserves the focus point for orbiting. Only the
 authoring camera moves. These controls do not move objects or the scene camera,
 and keyboard navigation is unavailable in the 2D authoring viewport. During Play,
 WASD is forwarded to gameplay scripts instead of navigating the authoring camera.
@@ -59,4 +66,4 @@ is a hierarchy viewer, not an executable visual scripting system.
 
 ## Resizing and display scaling
 
-The authoring viewport renders at its physical pixel size, including display DPI and editor UI scaling. While a resized frame renders in the background, the last completed frame retains its aspect ratio. The editor repaints when the renderer finishes and skips queued obsolete resize requests. To check sharpness, drag a viewport divider between wide and tall shapes and repeat after changing display scaling. Play, New Window, and Standalone retain a 16:9 game view and render at the physical size of the letterboxed area, up to 4096 pixels per axis.
+The authoring viewport renders at its physical pixel size, including display DPI and editor UI scaling. While a resized frame renders in the background, the last completed frame retains its aspect ratio. The editor repaints when the renderer finishes and skips queued obsolete resize requests. To check sharpness, drag a viewport divider between wide and tall shapes and repeat after changing display scaling. Embedded Play and New Window retain a letterboxed 16:9 game view. A packaged desktop game fills its window and updates the camera projection as you resize it. Game frames are capped at 4096 pixels per axis.

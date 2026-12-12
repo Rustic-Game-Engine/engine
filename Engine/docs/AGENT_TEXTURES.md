@@ -1,6 +1,8 @@
 # Author HDR/PBR textures with an AI agent
 
-The Rustic agent plugin can inspect and edit all 17 optional surface map slots, create Texture children and configure an HDR sky in the open editor. These are scene-authoring tools with validation, undo/redo and save support. They do not add a gameplay material scripting API or generate/download images.
+The Rustic agent plugin can inspect and edit all 17 optional surface map slots, create Material children and configure a sky and volumetric clouds in the open editor. These are scene-authoring tools with validation, undo/redo and save support. They do not add a gameplay material scripting API or generate/download images.
+
+Use the editor's **Add Texture child** for a single image with tint, transparency and independent UV controls. The editor accepts direct image URLs for both Texture images and Material maps. The agent editing tools take local project paths for Material maps. `texture_inspect` can also read a Texture child's `image_texture` settings. [Surface textures and PBR maps](SURFACE_TEXTURES.md)
 
 ## Setup
 
@@ -17,7 +19,7 @@ The tools execute on the editor thread. Read-only projects reject edits; texture
 | --- | --- | --- |
 | `texture_guide` | `{}` | Current PBR/HDR workflow, exact slot names, conventions, examples and limitations. |
 | `texture_inspect` | `{"entity_id":"<object-id>"}` | Direct `textures`, effective `resolved_textures`, and immediate `texture_children` in override order. |
-| `texture_update` | `entity_id`, optional `maps`, `clear_maps`, `uv_scale`, `uv_offset`, `height_scale`, `emissive_strength` | One undoable material edit on a mesh, primitive or existing Texture child. |
+| `texture_update` | `entity_id`, optional `maps`, `clear_maps`, `uv_scale`, `uv_offset`, `height_scale`, `emissive_strength` | One undoable material edit on an existing Material child. Mesh/primitive targets are rejected; use `texture_create_child` first. |
 | `texture_create_child` | Parent object's `entity_id`, optional `name`, and the same map/control arguments | Creates the child and initial material in one undoable edit; returns the child's `entity_id`. |
 | `environment_update` | `{"settings":{...}}` | Patches sky/atmosphere fields in one undoable edit. Read existing fields in `editor_status.environment`. |
 
@@ -25,11 +27,11 @@ The tools execute on the editor thread. Read-only projects reject edits; texture
 
 ## Assign surface maps
 
-Call `texture_update` with the target mesh or primitive's ID:
+Call `texture_create_child` with the mesh or primitive's ID, then use the returned Material child's ID for `texture_update`:
 
 ```json
 {
-  "entity_id": "<mesh-id>",
+  "entity_id": "<material-child-id>",
   "maps": {
     "BaseColor": "assets/stone_albedo.png",
     "Normal": "assets/stone_normal.png",
@@ -43,14 +45,14 @@ Call `texture_update` with the target mesh or primitive's ID:
 `maps` patches only supplied slots; unmentioned slots and controls remain unchanged. `null` clears one slot. `clear_maps:true` clears all previous slots before applying any supplied maps and retains the texture component and controls. For example:
 
 ```json
-{"entity_id":"<mesh-id>","maps":{"Normal":null},"emissive_strength":2}
+{"entity_id":"<material-child-id>","maps":{"Normal":null},"emissive_strength":2}
 ```
 
 Use the exact case-sensitive keys `BaseColor`, `Normal`, `Roughness`, `Metallic`, `AmbientOcclusion`, `Height`, `Emissive`, `Clearcoat`, `ClearcoatRoughness`, `ClearcoatNormal`, `Transmission`, `Thickness`, `SheenColor`, `SheenRoughness`, `Specular`, `SpecularColor`, and `Anisotropy`. Every slot is optional. Tools use explicit slot keys rather than filename inference; packed ORM images are not automatically split. See [Surface textures and PBR maps](SURFACE_TEXTURES.md) for channels, color spaces and rendering limits.
 
 Images are decoded before assignment. Unknown slots, invalid controls, missing/corrupt images and invalid targets fail without partially changing the scene. A failed multi-image import can leave an unused copied asset; do not remove existing user assets to clean it up.
 
-## Attach a Texture child
+## Attach a Material child
 
 Call `texture_create_child` with the parent mesh/primitive's ID:
 
@@ -68,7 +70,7 @@ Call `texture_create_child` with the parent mesh/primitive's ID:
 
 The returned child ID is the target for later `texture_update` calls. To move its effect, call `object_update` with the child's `entity_id` and `{"parent":"<other-mesh-id>"}` in `properties`.
 
-A Texture child applies only to its immediate parent. Its supplied maps override direct slots; empty slots retain the parent's maps. With several children, stable entity-ID order resolves duplicate slots, and the last nonempty child's controls apply to the combined material. Prefer one Texture child per object for predictable editing. `texture_inspect` shows the resulting maps and children.
+A Material child applies only to its immediate parent. Its supplied maps combine with the other Material children; empty slots leave other supplied maps intact. Older scenes can still resolve legacy direct maps, but author new maps on Material children. With several children, stable entity-ID order resolves duplicate slots, and the last nonempty child's controls apply to the combined material. Prefer one Material child per object for predictable editing. `texture_inspect` shows the resulting maps and children.
 
 ## Set an HDR sky
 
@@ -85,9 +87,32 @@ A surface map follows object UVs. A 2:1 equirectangular panorama belongs in the 
 }
 ```
 
-Other fields include `sky_color`, `rotation_degrees`, `ambient_color`, `sun_color`, `sun_intensity`, `sun_direction`, `haze_color`, `haze_density` and `haze_start`. Unspecified fields stay unchanged. Set `sky_image` to `""` to restore solid sky color. Environment validation rejects invalid directions, energy, exposure, colors and paths.
+Other fields include `sky_color`, `rotation_degrees`, `ambient_color`, `sun_color`, `sun_intensity`, `sun_direction`, `haze_color`, `haze_density` and `haze_start`. Unspecified fields stay unchanged. Set `sky_image` to `""` to show the configured solid color or daylight sky. Set `sky_procedural` to `true` to use daylight with custom lighting, or set `sky_hidden` to `true` to hide the background and clouds. Environment validation rejects invalid directions, energy, exposure, colors and paths.
+
+To enable clouds, call `environment_update` with `{"settings":{"clouds_enabled":true,"cloud_coverage":0.65,"cloud_density":1.2}}`. Adjust `cloud_altitude`, `cloud_thickness` and `cloud_scale` in world units. Look above the horizon in a fresh 3D viewport capture, then call `scene_save`.
 
 HDR preserves linear image values above one; it does not make one image into a complete PBR material. The sky currently does not supply image-based reflections on materials. Transmission/thickness approximate thin-surface lighting rather than refracted scene rendering; emissive maps do not light other objects. Height displaces existing vertices without tessellation or collider/picking changes.
+
+
+For a day/night cycle, use the existing `sky_image` for noon and pass the cycle settings under `time`:
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "time": {
+      "enabled": true,
+      "start_hour": 18,
+      "cycle_seconds": 24,
+      "night_image": "assets/sky/night.hdr",
+      "sunrise_image": "assets/sky/sunrise.hdr",
+      "sunset_image": "assets/sky/sunset.hdr"
+    }
+  }
+}
+```
+
+Every path must exist in the project and use a 2:1 panorama. Omitted time fields retain their values. Use `sky_turns_per_day` to set the rotation speed and direction. Capture the viewport at the selected start hour, then start Play and compare frames as the sky moves from sunset to night.
 
 ## Inspect, save and verify
 

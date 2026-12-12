@@ -6,8 +6,8 @@ use crate::{
 use engine_core::gameplay::{Delivery, GameplayRuntime, OperationState, Owner, Request};
 use engine_scripting::{
     ActionState, EngineValue, ExternalBehavior, GameSettings, GameplayHost, InputFrame,
-    JavaScriptBehavior, LuaBehavior, ScriptId, ScriptLanguage, ScriptReference, WebBehavior,
-    load_manifest,
+    JavaScriptBehavior, LuaBehavior, ScriptId, ScriptLanguage, ScriptReference, ScriptScope,
+    WebBehavior, load_manifest,
 };
 use engine_world::{EntityId, Mesh, SceneWorld, WorldCommand, load_scene};
 pub(crate) use scenes::RuntimeScripts;
@@ -99,7 +99,7 @@ impl RuntimeBehavior {
             Self::Web(old) => WebBehavior::load_shared(
                 old.script_id(),
                 source,
-                "hot-reload.html",
+                old.source_name(),
                 Arc::clone(&host),
                 200_000,
             )
@@ -220,10 +220,12 @@ impl RuntimeBehavior {
 
 struct GameplayContext {
     pointer_input: crate::pointer_input::PointerInput,
+    window_input: crate::window_input::WindowInput,
     scene: engine_core::SceneId,
     runtime: GameplayRuntime,
     physics: crate::physics::PhysicsWorld,
     audio: engine_core::gameplay::audio::Mixer,
+    effect_audio: crate::effect_audio::EffectAudioRuntime,
     audio_output: crate::audio_output::AudioOutput,
     audio_capture: crate::audio_capture::AudioCapture,
     clips: BTreeMap<(EntityId, String), engine_core::gameplay::animation::Clip>,
@@ -235,10 +237,12 @@ impl Default for GameplayContext {
     fn default() -> Self {
         Self {
             pointer_input: crate::pointer_input::PointerInput::default(),
+            window_input: crate::window_input::WindowInput::default(),
             scene: engine_core::SceneId::new(),
             runtime: GameplayRuntime::default(),
             physics: crate::physics::PhysicsWorld::default(),
             audio: engine_core::gameplay::audio::Mixer::default(),
+            effect_audio: crate::effect_audio::EffectAudioRuntime::default(),
             audio_output: crate::audio_output::AudioOutput::new(),
             audio_capture: crate::audio_capture::AudioCapture::default(),
             clips: BTreeMap::new(),
@@ -258,6 +262,7 @@ struct SceneRuntime {
     valid_scene: bool,
     name: String,
     global_behaviors: Vec<RuntimeBehavior>,
+    web_ui_paths: Vec<PathBuf>,
 }
 
 impl SceneRuntime {
@@ -297,6 +302,7 @@ impl SceneRuntime {
             scale: snapshot.local_transform.scale.to_array(),
             part_attributes: snapshot.part_attributes,
             scripts,
+            effect: snapshot.effect,
         }))
     }
     #[allow(clippy::too_many_lines)]
@@ -314,16 +320,15 @@ impl SceneRuntime {
         sort_script_references(&mut scene_startup_scripts);
         let world = Arc::clone(&loaded.world);
         let gameplay = Arc::clone(&loaded.gameplay);
-        let SceneIo {
-            logs,
-            dropped_logs,
-            input_keys,
-        } = io.clone();
+        let SceneIo { logs, dropped_logs } = io.clone();
+        let input_keys = Arc::clone(&loaded.input_keys);
         let model_library =
             engine_assets::load_model_library(snapshot_root).map_err(|e| e.to_string())?;
         {
             let mut world = world.lock().map_err(|_| "world lock poisoned")?;
             let mut context = gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
+            context.effect_audio.set_root(snapshot_root)?;
+            load_effect_assets(snapshot_root, &mut world, &logs, &dropped_logs);
             let entities = world.entity_ids().collect::<Vec<_>>();
             for entity in entities {
                 let Some(mesh) = world.mesh(entity).map_err(|e| e.to_string())? else {
@@ -344,6 +349,13 @@ impl SceneRuntime {
             Vec::new()
         };
         let entries: BTreeMap<_, _> = entries.into_iter().map(|entry| (entry.id, entry)).collect();
+        let web_ui_paths = scene_startup_scripts
+            .iter()
+            .filter(|reference| reference.enabled)
+            .filter_map(|reference| entries.get(&reference.asset_id))
+            .filter(|entry| entry.language == ScriptLanguage::Web)
+            .map(|entry| entry.relative_path.clone())
+            .collect();
         let mut snapshots = {
             let guard = world
                 .lock()
@@ -415,7 +427,15 @@ impl SceneRuntime {
                     );
                     continue;
                 };
-                let Some(source) = read_script_source(snapshot_root, entry, &logs, &dropped_logs)?
+                if !entry
+                    .language
+                    .supports_scope(ScriptScope::Component, &entry.relative_path)
+                {
+                    warn_ui_script_scope(entry, "an object component", &logs, &dropped_logs);
+                    continue;
+                }
+                let Some(source) =
+                    read_script_source(snapshot_root, entry, &logs, &dropped_logs, scenes)?
                 else {
                     continue;
                 };
@@ -446,6 +466,28 @@ impl SceneRuntime {
                 behaviors.push(behavior);
             }
         }
+        {
+            let mut world = world.lock().map_err(|_| "world lock poisoned")?;
+            world.propagate_transforms();
+            world.update_effects(0.0);
+            let mut context = gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
+            let events = world.take_effect_audio_events();
+            let audio_result = {
+                let GameplayContext {
+                    effect_audio,
+                    audio,
+                    scene,
+                    ..
+                } = &mut *context;
+                effect_audio.dispatch(*scene, &world, events, audio)
+            };
+            if let Err(error) = audio_result {
+                push_log(&logs, &dropped_logs, "warn", &error);
+            }
+            if let Err(error) = emit_effect_events(&world, &mut context.runtime.signals) {
+                push_log(&logs, &dropped_logs, "warn", &error);
+            }
+        }
         Ok(Self {
             gameplay,
             behaviors,
@@ -456,6 +498,7 @@ impl SceneRuntime {
             valid_scene,
             name: scene_name,
             global_behaviors,
+            web_ui_paths,
         })
     }
 
@@ -533,6 +576,14 @@ impl SceneRuntime {
                             ],
                         )?;
                     }
+                    world.propagate_transforms();
+                    #[allow(clippy::cast_possible_truncation, reason = "cosmetic simulation stores seconds as f32 and bounds its integration steps")]
+                    let effect_delta = scaled as f32;
+                    world.update_effects(effect_delta);
+                    let events=world.take_effect_audio_events();
+                    let audio_result={let GameplayContext{effect_audio,audio,scene,..}=&mut *context;effect_audio.dispatch(*scene,&world,events,audio)};
+                    if let Err(error)=audio_result{push_log(&self.logs,&self.dropped_logs,"warn",&error);}
+                    emit_effect_events(&world, &mut context.runtime.signals)?;
                     Ok(())
                 })
         {
@@ -540,7 +591,7 @@ impl SceneRuntime {
                 &self.logs,
                 &self.dropped_logs,
                 "error",
-                &format!("physics step failed: {error}"),
+                &format!("scene simulation step failed: {error}"),
             );
         }
     }
@@ -618,6 +669,14 @@ impl SceneRuntime {
         self.unregister_disabled();
     }
     pub fn stop(&mut self) {
+        if let Ok(mut context) = self.gameplay.lock() {
+            let GameplayContext {
+                effect_audio,
+                audio,
+                ..
+            } = &mut *context;
+            effect_audio.stop(audio);
+        }
         for behavior in &mut self.behaviors {
             let _ = behavior.on_disable();
             let _ = behavior.on_destroy();
@@ -796,7 +855,17 @@ fn load_startup_references(
             );
             continue;
         };
-        let Some(source) = read_script_source(snapshot_root, entry, logs, dropped_logs)? else {
+        let scope = if global {
+            ScriptScope::Global
+        } else {
+            ScriptScope::Scene
+        };
+        if !entry.language.supports_scope(scope, &entry.relative_path) {
+            warn_ui_script_scope(entry, "a global startup script", logs, dropped_logs);
+            continue;
+        }
+        let Some(source) = read_script_source(snapshot_root, entry, logs, dropped_logs, scenes)?
+        else {
             continue;
         };
         let host = RuntimeHost {
@@ -828,12 +897,38 @@ fn load_startup_references(
     Ok(())
 }
 
+fn warn_ui_script_scope(
+    entry: &engine_scripting::ScriptManifestEntry,
+    attachment: &str,
+    logs: &Arc<Mutex<VecDeque<(String, String)>>>,
+    dropped_logs: &Arc<Mutex<u64>>,
+) {
+    push_log(
+        logs,
+        dropped_logs,
+        "warn",
+        &format!(
+            "UI script {} is attached as {attachment}; attach it to a scene to run it",
+            entry.relative_path.display()
+        ),
+    );
+}
+
 fn read_script_source(
     snapshot_root: &Path,
     entry: &engine_scripting::ScriptManifestEntry,
     logs: &Arc<Mutex<VecDeque<(String, String)>>>,
     dropped_logs: &Arc<Mutex<u64>>,
-) -> Result<Option<Vec<u8>>, String> {
+    scenes: &Arc<Mutex<SceneRegistry>>,
+) -> Result<Option<Arc<[u8]>>, String> {
+    if let Some(source) = scenes
+        .lock()
+        .map_err(|_| "scene lock poisoned")?
+        .preloaded_scripts
+        .get(&entry.relative_path)
+    {
+        return Ok(Some(Arc::clone(source)));
+    }
     let source_path = snapshot_root.join(&entry.relative_path);
     let source = match std::fs::read(&source_path) {
         Ok(source) => source,
@@ -852,7 +947,11 @@ fn read_script_source(
         }
         Err(error) => return Err(format!("could not read {}: {error}", source_path.display())),
     };
-    if entry.language == ScriptLanguage::Web {
+    if entry.language == ScriptLanguage::Web
+        && entry.relative_path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+        })
+    {
         resolve_linked_web_scripts(
             snapshot_root,
             &entry.relative_path,
@@ -860,9 +959,9 @@ fn read_script_source(
             logs,
             dropped_logs,
         )
-        .map(Some)
+        .map(|source| Some(source.into()))
     } else {
-        Ok(Some(source))
+        Ok(Some(source.into()))
     }
 }
 
@@ -1040,6 +1139,7 @@ impl GameplayHost for RuntimeHost {
             {
                 self.world = Arc::clone(&scene.world);
                 self.gameplay = Arc::clone(&scene.gameplay);
+                self.input_keys = Arc::clone(&scene.input_keys);
                 self.scene_name.clone_from(&scene.name);
                 if let Ok(world) = self.world.lock() {
                     self.entity = world.entity_ids().next().unwrap_or_else(EntityId::new);
@@ -1047,6 +1147,7 @@ impl GameplayHost for RuntimeHost {
             } else {
                 self.world = Arc::clone(&registry.empty_world);
                 self.gameplay = Arc::clone(&registry.empty_gameplay);
+                self.input_keys = Arc::default();
                 self.scene_name.clear();
             }
         }
@@ -1089,9 +1190,19 @@ impl GameplayHost for RuntimeHost {
             .get("op")
             .and_then(serde_json::Value::as_str)
             .ok_or("query operation is missing")?;
+        if op.starts_with("loading_") {
+            return self.loading_query(op, &query);
+        }
         if op.starts_with("input_") {
             let context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
             return match op {
+                "input_mouse_button" => {
+                    let button = query.get("button").ok_or("mouse button is missing")?;
+                    let button =
+                        serde_json::from_value(button.clone()).map_err(|e| e.to_string())?;
+                    serde_json::to_value(context.window_input.button(button))
+                }
+                "input_mouse_wheel" => serde_json::to_value(context.window_input.frame_wheel),
                 "input_touches" => serde_json::to_value(context.pointer_input.touches()),
                 "input_touch_events" => serde_json::to_value(
                     context
@@ -1141,6 +1252,17 @@ impl GameplayHost for RuntimeHost {
                 .map_err(|_| "scene lock poisoned")?
                 .query(&self.snapshot_root, &query);
         }
+        if op.starts_with("window_") {
+            return self
+                .scenes
+                .lock()
+                .map_err(|_| "scene lock poisoned")?
+                .window_query(
+                    &self.snapshot_root,
+                    (!self.global).then_some(self.scene_name.as_str()),
+                    &query,
+                );
+        }
         if op == "scene_object" {
             let source = query
                 .get("source")
@@ -1174,6 +1296,10 @@ impl GameplayHost for RuntimeHost {
                 Some(EngineValue::Entity(Some(value))) => serde_json::json!(value),
             });
         }
+        if op.starts_with("effect_") {
+            let mut world = self.world.lock().map_err(|_| "world lock poisoned")?;
+            return crate::effect_services::query(&mut world, query);
+        }
         if crate::entity_services::handles(op) {
             let mut world = self.world.lock().map_err(|_| "world lock poisoned")?;
             return crate::entity_services::query(&mut world, query);
@@ -1183,10 +1309,19 @@ impl GameplayHost for RuntimeHost {
                 .world
                 .lock()
                 .map_err(|_| "runtime world lock poisoned")?;
-            let value = serde_json::to_value(world.environment()).map_err(|e| e.to_string())?;
             let field = query["field"]
                 .as_str()
                 .ok_or("environment field must be a string")?;
+            if field == "wind_velocity" {
+                let context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
+                return Ok(serde_json::json!(
+                    context.physics.wind_velocity(&world).to_array()
+                ));
+            }
+            let value = world
+                .environment()
+                .settings_json()
+                .map_err(|e| e.to_string())?;
             return value
                 .get(field)
                 .cloned()
@@ -1197,24 +1332,16 @@ impl GameplayHost for RuntimeHost {
                 .world
                 .lock()
                 .map_err(|_| "runtime world lock poisoned")?;
-            let mut value = serde_json::to_value(world.environment()).map_err(|e| e.to_string())?;
             if let Some(patch) = query.get("settings") {
-                let fields = patch
-                    .as_object()
-                    .ok_or("environment settings must be an object")?;
-                for (name, setting) in fields {
-                    let slot = value
-                        .get_mut(name)
-                        .ok_or_else(|| format!("unknown environment setting `{name}`"))?;
-                    *slot = setting.clone();
-                }
-                let environment: engine_world::SceneEnvironment = serde_json::from_value(value)
-                    .map_err(|e| format!("invalid environment settings: {e}"))?;
+                let environment = world.environment().patched_settings(patch)?;
                 world
                     .apply_commands(&[WorldCommand::SetEnvironment(environment)])
                     .map_err(|e| e.to_string())?;
             }
-            return serde_json::to_value(world.environment()).map_err(|e| e.to_string());
+            return world
+                .environment()
+                .settings_json()
+                .map_err(|e| e.to_string());
         }
         if op == "operation_state" {
             let context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
@@ -2075,7 +2202,9 @@ impl GameplayHost for RuntimeHost {
             "cantouch" => EngineValue::Boolean(snapshot.part_attributes.can_touch),
             "cancollide" => EngineValue::Boolean(snapshot.part_attributes.can_collide),
             "anchored" => EngineValue::Boolean(snapshot.part_attributes.anchored),
+            "doublesided" => EngineValue::Boolean(snapshot.part_attributes.double_sided),
             "friction" => EngineValue::Number(f64::from(snapshot.part_attributes.friction)),
+            "winddrag" => EngineValue::Number(f64::from(snapshot.part_attributes.wind_drag)),
             "parent" => EngineValue::Entity(snapshot.parent),
             _ => return Ok(None),
         };
@@ -2118,7 +2247,11 @@ impl GameplayHost for RuntimeHost {
                     parent,
                 }])
             }
-            (property @ ("color" | "cantouch" | "cancollide" | "anchored" | "friction"), value) => {
+            (
+                property @ ("color" | "cantouch" | "cancollide" | "anchored" | "doublesided"
+                | "friction" | "winddrag"),
+                value,
+            ) => {
                 let mut attributes = world
                     .part_attributes(self.entity)
                     .map_err(|error| error.to_string())?;
@@ -2130,7 +2263,8 @@ impl GameplayHost for RuntimeHost {
                     ("cantouch", EngineValue::Boolean(value)) => attributes.can_touch = value,
                     ("cancollide", EngineValue::Boolean(value)) => attributes.can_collide = value,
                     ("anchored", EngineValue::Boolean(value)) => attributes.anchored = value,
-                    ("friction", EngineValue::Number(value))
+                    ("doublesided", EngineValue::Boolean(value)) => attributes.double_sided = value,
+                    ("friction" | "winddrag", EngineValue::Number(value))
                         if value.is_finite() && (0.0..=10.0).contains(&value) =>
                     {
                         #[allow(
@@ -2138,16 +2272,26 @@ impl GameplayHost for RuntimeHost {
                             reason = "coefficient is bounded to 0..10"
                         )]
                         {
-                            attributes.friction = value as f32;
+                            if property == "friction" {
+                                attributes.friction = value as f32;
+                            } else {
+                                attributes.wind_drag = value as f32;
+                            }
                         }
                     }
-                    ("friction", EngineValue::Integer(value)) if (0..=10).contains(&value) => {
+                    ("friction" | "winddrag", EngineValue::Integer(value))
+                        if (0..=10).contains(&value) =>
+                    {
                         #[allow(
                             clippy::cast_precision_loss,
                             reason = "coefficient is bounded to 0..10"
                         )]
                         {
-                            attributes.friction = value as f32;
+                            if property == "friction" {
+                                attributes.friction = value as f32;
+                            } else {
+                                attributes.wind_drag = value as f32;
+                            }
                         }
                     }
                     _ => return Err(format!("attribute `{name}` type mismatch")),
@@ -2167,13 +2311,14 @@ impl GameplayHost for RuntimeHost {
         ActionState::default()
     }
     fn input_frame(&self) -> InputFrame {
-        InputFrame {
-            keys: self
-                .input_keys
-                .lock()
-                .map_or_else(|_| BTreeSet::new(), |keys| keys.clone()),
-            ..InputFrame::default()
+        let mut frame = self.gameplay.lock().map_or_else(
+            |_| InputFrame::default(),
+            |context| context.window_input.keys.clone(),
+        );
+        if let Ok(keys) = self.input_keys.lock() {
+            frame.keys.extend(keys.iter().cloned());
         }
+        frame
     }
     fn log(&mut self, level: &str, message: &str) -> Result<(), String> {
         let mut logs = self.logs.lock().map_err(|_| "script log lock poisoned")?;
@@ -2276,9 +2421,74 @@ impl RuntimeHost {
         world.find_path(source).map_err(|error| error.to_string())
     }
 
+    fn loading_query(
+        &self,
+        op: &str,
+        query: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let mut registry = self.scenes.lock().map_err(|_| "scene lock poisoned")?;
+        if !matches!(op, "loading_load_script" | "loading_load_asset") {
+            return registry.loading_query(&self.snapshot_root, &self.scene_name, query);
+        }
+        if !registry.is_startup_loading(&self.scene_name) {
+            return Err("loading tools require the active startup loading scene".into());
+        }
+        let path = query["path"]
+            .as_str()
+            .ok_or("expected a project-relative path")?;
+        if op == "loading_load_asset" {
+            if !registry.preloaded_assets.contains_key(path) {
+                drop(registry);
+                let result = self.import_source(path)?;
+                self.scenes
+                    .lock()
+                    .map_err(|_| "scene lock poisoned")?
+                    .preloaded_assets
+                    .insert(path.into(), Arc::new(result));
+            }
+        } else if !registry.preloaded_scripts.contains_key(Path::new(path)) {
+            drop(registry);
+            let manifest_path = self.snapshot_root.join("config/scripts.ron");
+            let bytes = std::fs::read(manifest_path).map_err(|e| e.to_string())?;
+            let manifest = load_manifest(&bytes).map_err(|e| e.to_string())?;
+            let entry = manifest
+                .manifest
+                .scripts
+                .into_iter()
+                .find(|entry| entry.relative_path == Path::new(path))
+                .ok_or("the script must be registered and present in the play snapshot")?;
+            let source = read_script_source(
+                &self.snapshot_root,
+                &entry,
+                &self.logs,
+                &self.dropped_logs,
+                &self.scenes,
+            )?
+            .ok_or("the script is missing from the play snapshot")?;
+            self.scenes
+                .lock()
+                .map_err(|_| "scene lock poisoned")?
+                .preloaded_scripts
+                .insert(entry.relative_path, source);
+        }
+        Ok(serde_json::json!(true))
+    }
+
     fn import_source(&self, source: &str) -> Result<engine_assets::DerivedArtifact, String> {
+        if let Some(asset) = self
+            .scenes
+            .lock()
+            .map_err(|_| "scene lock poisoned")?
+            .preloaded_assets
+            .get(source)
+            .cloned()
+        {
+            return Ok((*asset).clone());
+        }
+
         let relative = Path::new(source);
-        if relative.is_absolute()
+        if source.contains('\\')
+            || relative.is_absolute()
             || relative
                 .components()
                 .any(|p| !matches!(p, Component::Normal(_)))
@@ -2374,6 +2584,135 @@ impl RuntimeHost {
             }),
             ..engine_world::EntitySnapshot::default()
         }))
+    }
+}
+
+fn emit_effect_events(
+    world: &SceneWorld,
+    signals: &mut engine_core::gameplay::Signals,
+) -> Result<(), String> {
+    for event in &world.effect_frame().events {
+        let name = match event.kind {
+            engine_world::effects::EffectEventKind::Birth => "EffectBirth",
+            engine_world::effects::EffectEventKind::Collision => "EffectCollision",
+            engine_world::effects::EffectEventKind::Death => "EffectDeath",
+            engine_world::effects::EffectEventKind::Completed => "EffectCompleted",
+        };
+        signals.emit(
+            &engine_core::gameplay::Signal {
+                name: name.into(),
+                source: Some(event.entity),
+            },
+            vec![engine_core::gameplay::Payload::Value(
+                engine_core::gameplay::Value::Vector(event.position.as_dvec3().to_array()),
+            )],
+        )?;
+    }
+    Ok(())
+}
+
+/// Effect sources are indexed through the same authoritative stable sidecars as
+/// other assets. Invalid or missing cosmetics log a warning and retain the scene.
+fn load_effect_assets(
+    root: &Path,
+    world: &mut SceneWorld,
+    logs: &Arc<Mutex<VecDeque<(String, String)>>>,
+    dropped_logs: &Arc<Mutex<u64>>,
+) {
+    let scan = match engine_assets::scan_sidecars(root) {
+        Ok(scan) => scan,
+        Err(error) => {
+            push_log(
+                logs,
+                dropped_logs,
+                "warn",
+                &format!("effect asset scan skipped: {error}"),
+            );
+            return;
+        }
+    };
+    for (path, error) in &scan.corrupt {
+        if path.to_string_lossy().ends_with(".effect.rmeta") {
+            push_log(
+                logs,
+                dropped_logs,
+                "warn",
+                &format!("effect metadata {} skipped: {error}", path.display()),
+            );
+        }
+    }
+    for paths in scan.duplicates.values() {
+        if paths.iter().any(|p| {
+            p.extension()
+                .and_then(|v| v.to_str())
+                .is_some_and(|v| v.eq_ignore_ascii_case("effect"))
+        }) {
+            push_log(
+                logs,
+                dropped_logs,
+                "warn",
+                "effect assets with duplicate stable IDs were skipped; regenerate metadata for copied assets",
+            );
+        }
+    }
+    let mut referenced_assets = BTreeSet::new();
+    for entry in scan.entries {
+        if !entry
+            .source_relative
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(|v| v.eq_ignore_ascii_case("effect"))
+        {
+            continue;
+        }
+        let path = root.join(&entry.source_relative);
+        let loaded = (|| {
+            let metadata = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if !metadata.is_file() || metadata.file_type().is_symlink() {
+                return Err("effect source must be a regular file".to_string());
+            }
+            if metadata.len() > 4 * 1024 * 1024 {
+                return Err("effect asset exceeds 4 MiB".to_string());
+            }
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let asset = engine_world::effects::EffectAsset::from_bytes(&bytes)?;
+            for effect in &asset.effects {
+                referenced_assets.extend(crate::effect_services::references(effect));
+            }
+            world
+                .register_effect_asset(entry.meta.asset_id, asset)
+                .map_err(|e| e.to_string())
+        })();
+        if let Err(error) = loaded {
+            push_log(
+                logs,
+                dropped_logs,
+                "warn",
+                &format!(
+                    "effect asset {} skipped: {error}",
+                    entry.source_relative.display()
+                ),
+            );
+        }
+    }
+    referenced_assets.extend(
+        world
+            .entity_ids()
+            .filter_map(|id| world.effect(id).ok().flatten())
+            .flat_map(|effect| crate::effect_services::references(&effect)),
+    );
+    let missing = referenced_assets
+        .into_iter()
+        .filter(|id| !world.has_effect_asset(*id));
+    for id in missing {
+        push_log(
+            logs,
+            dropped_logs,
+            "warn",
+            &format!(
+                "scene references missing effect asset {id}; authored settings are retained, referenced child effects cannot spawn"
+            ),
+        );
     }
 }
 
@@ -2544,40 +2883,41 @@ mod tests {
     )]
     fn pointer_input_bindings_deliver_clicks_and_touch_queries_in_available_adapters() {
         use crate::pointer_input::{PointerDevice, PointerEvent, PointerPhase};
+        use crate::window_input::{MouseButton, WindowInputEvent};
         let fixtures: &[(ScriptLanguage, &str, &[u8])] = &[
             (ScriptLanguage::Lua54,"input.lua",br"return {Start=function()
                 Input.onClick(rustic.entity_id(),function(id,pos,device,pressure) assert(id=='finger' and pos[1]==0.5 and device=='touch');rustic.log('info','clicked') end)
                 Input.onTouchStart(function() rustic.log('info','touch start') end)
-            end,Update=function() assert(#Input.touches()==0 and #Input.touchEvents()==2 and #Input.clicks(rustic.entity_id())==1) end}"),
+            end,Update=function() assert(#Input.touches()==0 and #Input.touchEvents()==2 and #Input.clicks(rustic.entity_id())==1 and Input.mouseButton('right').clicked and Input.mouseWheel().y==-2) end}"),
             (ScriptLanguage::Luau,"input.luau",br"return {Start=function()
                 Input.onClick(rustic.entity_id(),function() rustic.log('info','clicked') end)
                 Input.onTouchStart(function() rustic.log('info','touch start') end)
-            end,Update=function() assert(#Input.touches()==0 and #Input.touchEvents()==2 and #Input.clicks(rustic.entity_id())==1) end}"),
-            (ScriptLanguage::JavaScript,"input.js",br"globalThis.behavior={Start(){Input.onClick(rustic.entity_id(),(id,pos,device)=>{if(id!=='finger'||pos[0]!==0.5||device!=='touch')throw Error('payload');rustic.log('info','clicked');});Input.onTouchStart(()=>rustic.log('info','touch start'));},Update(){if(Input.touches().length!==0||Input.touchEvents().length!==2||Input.clicks(rustic.entity_id()).length!==1)throw Error('input snapshot');}};"),
-            (ScriptLanguage::Web,"input.html",br"<!doctype html><html><head><title>Input</title></head><body><script>globalThis.behavior={Start(){Input.onClick(rustic.entity_id(),()=>rustic.log('info','clicked'));Input.onTouchStart(()=>rustic.log('info','touch start'));},Update(){if(Input.touchEvents().length!==2||Input.clicks().length!==1)throw Error('input snapshot');}};</script></body></html>"),
+            end,Update=function() assert(#Input.touches()==0 and #Input.touchEvents()==2 and #Input.clicks(rustic.entity_id())==1 and Input.mouseButton('right').clicked and Input.mouseWheel().y==-2) end}"),
+            (ScriptLanguage::JavaScript,"input.js",br"globalThis.behavior={Start(){Input.onClick(rustic.entity_id(),(id,pos,device)=>{if(id!=='finger'||pos[0]!==0.5||device!=='touch')throw Error('payload');rustic.log('info','clicked');});Input.onTouchStart(()=>rustic.log('info','touch start'));},Update(){if(Input.touches().length!==0||Input.touchEvents().length!==2||Input.clicks(rustic.entity_id()).length!==1||!Input.mouseButton('right').clicked||Input.mouseWheel().y!==-2)throw Error('input snapshot');}};"),
+            (ScriptLanguage::Web,"input.html",br"<!doctype html><html><head><title>Input</title></head><body><script>globalThis.behavior={Start(){Input.onClick(rustic.entity_id(),()=>rustic.log('info','clicked'));Input.onTouchStart(()=>rustic.log('info','touch start'));},Update(){if(Input.touchEvents().length!==2||Input.clicks().length!==1||!Input.mouseButton('right').clicked||Input.mouseWheel().y!==-2)throw Error('input snapshot');}};</script></body></html>"),
             (ScriptLanguage::Python,"input.py",br"from rustic import rustic,Input,run
 def on_start():
     Input.onClick(rustic.entity_id(),lambda *args: rustic.log('info','clicked'))
     Input.onTouchStart(lambda *args: rustic.log('info','touch start'))
 def update(dt):
-    assert len(Input.touches())==0 and len(Input.touchEvents())==2 and len(Input.clicks(rustic.entity_id()))==1
+    assert len(Input.touches())==0 and len(Input.touchEvents())==2 and len(Input.clicks(rustic.entity_id()))==1 and Input.mouseButton('right')['clicked'] and Input.mouseWheel()['y']==-2
 run(globals())"),
             (ScriptLanguage::C,"input.c",br#"#include "rustic.h"
 void clicked(const RusticValue *args,size_t n){if(n!=4||strcmp(args[0].string,"finger")||args[1].vector[0]!=0.5)r_fail("payload");rustic.log("info","clicked");}
 void touch(const RusticValue *args,size_t n){(void)args;(void)n;rustic.log("info","touch start");}
 void start(void){Input.onClick(rustic.entity_id(),clicked);Input.onTouchStart(touch);}
-void update(double dt){(void)dt;RusticPointerEvents events=Input.touchEvents();RusticObjectClicks clicks=Input.clicks(NULL);if(Input.touches().count!=0||events.count!=2||clicks.count!=1||strcmp(events.items[0].id,"finger")||strcmp(clicks.items[0].pointer.device,"touch"))r_fail("input snapshot");}
+void update(double dt){(void)dt;RusticPointerEvents events=Input.touchEvents();RusticObjectClicks clicks=Input.clicks(NULL);if(Input.touches().count!=0||events.count!=2||clicks.count!=1||strcmp(events.items[0].id,"finger")||strcmp(clicks.items[0].pointer.device,"touch")||!Input.mouseButton("right").clicked||Input.mouseWheel().y!=-2)r_fail("input snapshot");}
 int main(void){return rustic_run((RusticBehavior){.on_start=start,.update=update});}"#),
             (ScriptLanguage::Cpp,"input.cpp",br#"#include "rustic.hpp"
 void start(){Input::onClick(rustic.entity_id(),[](const RusticValue::Array&){rustic.log("info","clicked");});Input::onTouchStart([](const RusticValue::Array&){rustic.log("info","touch start");});}
-void update(double){if(Input::touches().array().size()!=0||Input::touchEvents().array().size()!=2||Input::clicks().array().size()!=1)throw std::runtime_error("input snapshot");}
+void update(double){if(Input::touches().array().size()!=0||Input::touchEvents().array().size()!=2||Input::clicks().array().size()!=1||!Input::mouseButton("right").object().at("clicked").boolean()||Input::mouseWheel().object().at("y").number()!=-2)throw std::runtime_error("input snapshot");}
 int main(){return rustic_run(RusticBehavior{.on_start=start,.update=update});}"#),
             (ScriptLanguage::CSharp,"input.cs",br#"using static Rustic;
-Run((callback,dt)=>{if(callback=="on_start"){Input.onClick(rustic.entity_id(),a=>rustic.log("info","clicked"));Input.onTouchStart(a=>rustic.log("info","touch start"));}if(callback=="update"&&(Input.touches().GetArrayLength()!=0||Input.touchEvents().GetArrayLength()!=2||Input.clicks().GetArrayLength()!=1))throw new System.Exception("input snapshot");});"#),
-            (ScriptLanguage::Java,"RusticBehavior.java",br#"class RusticBehavior extends Rustic{public static void main(String[]args)throws Exception{run((callback,dt)->{if(callback.equals("on_start")){Input.onClick(rustic.entity_id(),a->rustic.log("info","clicked"));Input.onTouchStart(a->rustic.log("info","touch start"));}if(callback.equals("update")&&(((java.util.List<?>)Input.touches()).size()!=0||((java.util.List<?>)Input.touchEvents()).size()!=2||((java.util.List<?>)Input.clicks()).size()!=1))throw new RuntimeException("input snapshot");});}}"#),
+Run((callback,dt)=>{if(callback=="on_start"){Input.onClick(rustic.entity_id(),a=>rustic.log("info","clicked"));Input.onTouchStart(a=>rustic.log("info","touch start"));}if(callback=="update"&&(Input.touches().GetArrayLength()!=0||Input.touchEvents().GetArrayLength()!=2||Input.clicks().GetArrayLength()!=1||!Input.mouseButton("right").GetProperty("clicked").GetBoolean()||Input.mouseWheel().GetProperty("y").GetDouble()!=-2))throw new System.Exception("input snapshot");});"#),
+            (ScriptLanguage::Java,"RusticBehavior.java",br#"class RusticBehavior extends Rustic{public static void main(String[]args)throws Exception{run((callback,dt)->{if(callback.equals("on_start")){Input.onClick(rustic.entity_id(),a->rustic.log("info","clicked"));Input.onTouchStart(a->rustic.log("info","touch start"));}if(callback.equals("update")&&(((java.util.List<?>)Input.touches()).size()!=0||((java.util.List<?>)Input.touchEvents()).size()!=2||((java.util.List<?>)Input.clicks()).size()!=1||!((Boolean)((java.util.Map<?,?>)Input.mouseButton("right")).get("clicked"))||((Number)((java.util.Map<?,?>)Input.mouseWheel()).get("y")).doubleValue()!=-2))throw new RuntimeException("input snapshot");});}}"#),
             (ScriptLanguage::Php,"input.php",br"<?php
 require_once __DIR__.'/rustic.php';
-rustic_run(['on_start'=>function(){global $rustic;Input::onClick($rustic->entity_id(),fn(...$args)=>$rustic->log('info','clicked'));Input::onTouchStart(fn(...$args)=>$rustic->log('info','touch start'));},'update'=>function($dt){if(count(Input::touches())!==0||count(Input::touchEvents())!==2||count(Input::clicks())!==1)throw new Exception('input snapshot');}]);"),
+rustic_run(['on_start'=>function(){global $rustic;Input::onClick($rustic->entity_id(),fn(...$args)=>$rustic->log('info','clicked'));Input::onTouchStart(fn(...$args)=>$rustic->log('info','touch start'));},'update'=>function($dt){if(count(Input::touches())!==0||count(Input::touchEvents())!==2||count(Input::clicks())!==1||!Input::mouseButton('right')['clicked']||Input::mouseWheel()['y']!=-2)throw new Exception('input snapshot');}]);"),
         ];
         for &(language, name, source) in fixtures {
             if !matches!(
@@ -2636,6 +2976,17 @@ rustic_run(['on_start'=>function(){global $rustic;Input::onClick($rustic->entity
                 .collect();
             {
                 let mut context = gameplay.lock().unwrap();
+                for down in [true, false] {
+                    context.window_input.event(WindowInputEvent::MouseButton {
+                        button: MouseButton::Right,
+                        down,
+                        inside: true,
+                    });
+                }
+                context
+                    .window_input
+                    .event(WindowInputEvent::MouseWheel { x: 0.0, y: -2.0 });
+                context.window_input.begin_frame();
                 let GameplayContext {
                     pointer_input,
                     runtime,
@@ -2658,6 +3009,237 @@ rustic_run(['on_start'=>function(){global $rustic;Input::onClick($rustic->entity
                 "{}",
                 language.display_name()
             );
+        }
+    }
+
+    #[test]
+    fn bundled_effects_showcase_runs_real_scripts_and_replays_without_saving_runtime_state() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scene-effects/project");
+        let path = root.join("scene/showcase.scene");
+        let bytes = std::fs::read(&path).unwrap();
+        let scene = load_scene(&bytes).unwrap().document;
+        assert_eq!(
+            scene
+                .entities
+                .iter()
+                .filter_map(|e| e.effect.as_ref().map(|e| e.kind.name()))
+                .collect::<BTreeSet<_>>()
+                .len(),
+            26
+        );
+        let flash = scene
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.effect.as_ref().is_some_and(|e| {
+                    matches!(e.kind, engine_world::effects::EffectKind::ScreenFlash(_))
+                })
+            })
+            .unwrap();
+        let config = flash.effect.as_ref().unwrap();
+        assert!(
+            !config.common.looping,
+            "showcase needs an observable one-shot to verify replay"
+        );
+        let mut runtime = RuntimeScripts::load(&root, &bytes).unwrap();
+        for _ in 0..90 {
+            runtime.fixed_update(1.0 / 60.0);
+            runtime.frame_update(1.0 / 60.0);
+        }
+        {
+            let world = runtime.active.world.lock().unwrap();
+            assert!(!world.effect_frame().particles.is_empty());
+            assert_eq!(
+                world.effect_state(flash.id).unwrap(),
+                Some(engine_world::effects::PlaybackState::Completed)
+            );
+        }
+        runtime.set_input_keys(vec!["ArrowUp".into()]);
+        runtime.fixed_update(1.0 / 60.0);
+        runtime.frame_update(1.0 / 60.0);
+        assert_eq!(
+            runtime
+                .active
+                .world
+                .lock()
+                .unwrap()
+                .effect_state(flash.id)
+                .unwrap(),
+            Some(engine_world::effects::PlaybackState::Playing)
+        );
+        runtime.set_input_keys(Vec::new());
+        runtime.stop();
+        let errors = runtime
+            .drain_logs()
+            .into_iter()
+            .filter(|(level, _)| level == "error")
+            .collect::<Vec<_>>();
+        assert!(errors.is_empty(), "showcase runtime errors: {errors:?}");
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn effect_runtime_configuration_is_visible_to_live_editor_inspection() {
+        let temp = tempfile::tempdir().unwrap();
+        let entity = EntitySnapshot {
+            effect: Some(engine_world::EffectComponent::new(
+                engine_world::effects::EffectKind::Weather(
+                    engine_world::effects::WeatherVolume::default(),
+                ),
+            )),
+            ..Default::default()
+        };
+        let id = entity.id;
+        let mut scene = SceneDocument::new("Weather");
+        scene.entities.push(entity);
+        let runtime = RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+        let mut host = environment_host(&runtime.active.world);
+        host.gameplay_query(serde_json::json!({"op":"effect_configure","entity":id,"settings":{"kind":{"Weather":{"intensity":0.25}}}})).unwrap();
+        let live = runtime.live_entity(id).unwrap().unwrap();
+        let engine_world::effects::EffectKind::Weather(weather) = live.effect.unwrap().kind else {
+            panic!("weather component missing");
+        };
+        assert!((weather.intensity - 0.25).abs() < f32::EPSILON);
+        let engine_world::effects::EffectKind::Weather(authored) =
+            scene.entities[0].effect.as_ref().unwrap().kind.clone()
+        else {
+            panic!("authored component changed");
+        };
+        assert!((authored.intensity - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn effect_asset_sidecars_load_by_stable_id_and_invalid_cosmetics_only_warn() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sparks.effect");
+        let asset = engine_world::effects::EffectAsset::new(
+            "Sparks",
+            vec![engine_world::EffectComponent::default()],
+        );
+        std::fs::write(&path, asset.to_bytes().unwrap()).unwrap();
+        let meta = engine_assets::AssetMeta::new("rustic.effect", 1);
+        engine_assets::save_meta(&engine_assets::sidecar_path(&path), &meta).unwrap();
+        let invalid = temp.path().join("invalid.effect");
+        std::fs::write(&invalid, b"invalid RON").unwrap();
+        engine_assets::save_meta(
+            &engine_assets::sidecar_path(&invalid),
+            &engine_assets::AssetMeta::new("rustic.effect", 1),
+        )
+        .unwrap();
+        let logs = Arc::new(Mutex::new(VecDeque::new()));
+        let dropped = Arc::new(Mutex::new(0));
+        let mut world = SceneWorld::new();
+        load_effect_assets(temp.path(), &mut world, &logs, &dropped);
+        assert!(world.has_effect_asset(meta.asset_id));
+        assert!(
+            logs.lock()
+                .unwrap()
+                .iter()
+                .any(|(level, message)| level == "warn" && message.contains("invalid.effect"))
+        );
+        let root = world
+            .instantiate_effect_asset(meta.asset_id, None, engine_world::LocalTransform::IDENTITY)
+            .unwrap();
+        assert_eq!(world.descendants(root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn non_looping_effect_completion_uses_existing_scene_signal_delivery() {
+        let mut effect = engine_world::EffectComponent::default();
+        effect.common.looping = false;
+        effect.common.duration = 0.1;
+        let entity = EntitySnapshot {
+            effect: Some(effect),
+            ..Default::default()
+        };
+        let id = entity.id;
+        let mut world = SceneWorld::new();
+        world
+            .apply_commands(&[WorldCommand::Spawn(Box::new(entity))])
+            .unwrap();
+        world.propagate_transforms();
+        let owner = Owner {
+            entity_bound: true,
+            scene: engine_core::SceneId::new(),
+            entity: id,
+            script: ScriptId::new(),
+        };
+        let mut signals = engine_core::gameplay::Signals::default();
+        signals
+            .connect(
+                owner,
+                "complete".into(),
+                engine_core::gameplay::Signal {
+                    name: "EffectCompleted".into(),
+                    source: Some(id),
+                },
+                true,
+            )
+            .unwrap();
+        world.update_effects(0.2);
+        emit_effect_events(&world, &mut signals).unwrap();
+        let delivered = signals.drain(owner);
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].source, Some(id));
+        world.update_effects(0.2);
+        emit_effect_events(&world, &mut signals).unwrap();
+        assert!(signals.drain(owner).is_empty());
+    }
+
+    #[test]
+    fn scene_effects_wrappers_mutate_the_same_live_component() {
+        let fixtures: &[(ScriptLanguage, &str, &[u8])] = &[
+            (ScriptLanguage::Lua54, "effects.lua", br"return {Start=function()
+                Effects.create(nil,'Particle')
+                Effects.configure(nil,{common={looping=false},kind={Particle={rate=55}}})
+                assert(Effects.get(nil).kind.Particle.rate==55)
+                assert(#Effects.types()==26)
+                Effects.play(nil); Effects.pause(nil)
+                assert(Effects.state(nil)=='Paused')
+            end}"),
+            (ScriptLanguage::JavaScript, "effects.js", br"globalThis.behavior={Start(){
+                Effects.create(null,'Particle');
+                Effects.configure(null,{common:{looping:false},kind:{Particle:{rate:55}}});
+                if(Effects.get(null).kind.Particle.rate!==55 || Effects.types().length!==26)throw Error('config');
+                Effects.play(null);Effects.pause(null);
+                if(Effects.state(null)!=='Paused')throw Error('state');
+            }};"),
+            (ScriptLanguage::Python, "effects.py", br"from rustic import *
+def on_start():
+    Effects.create(None,'Particle')
+    Effects.configure(None,{'common':{'looping':False},'kind':{'Particle':{'rate':55}}})
+    assert Effects.get().get('kind').get('Particle').get('rate')==55
+    assert len(Effects.types())==26
+    Effects.play(); Effects.pause()
+    assert Effects.state()=='Paused'
+run(globals())"),
+        ];
+        for (language, name, source) in fixtures {
+            if *language == ScriptLanguage::Python
+                && !engine_scripting::probe_language_toolchain(*language).available
+            {
+                continue;
+            }
+            let mut world = SceneWorld::new();
+            let entity = EntitySnapshot::default();
+            let id = entity.id;
+            world
+                .apply_commands(&[WorldCommand::Spawn(Box::new(entity))])
+                .unwrap();
+            let world = Arc::new(Mutex::new(world));
+            let mut host = environment_host(&world);
+            host.entity = id;
+            let mut behavior =
+                RuntimeBehavior::load(*language, ScriptId::new(), source, name, Box::new(host))
+                    .unwrap();
+            behavior
+                .on_start()
+                .unwrap_or_else(|e| panic!("{} effects: {e}", language.display_name()));
+            assert!(matches!(
+                world.lock().unwrap().effect(id).unwrap().unwrap().kind,
+                engine_world::effects::EffectKind::Particle(_)
+            ));
         }
     }
 
@@ -3549,12 +4131,26 @@ rustic_run(['on_start'=>function(){global $rustic;$rustic->EditAttribute("Fricti
             let mut body = EntitySnapshot::default();
             body.primitive = Some(engine_world::Primitive::Cube { size: 1.0 });
             body.local_transform.translation.y = 1.0;
-            body.scripts.push(ScriptComponent::new(script));
             let id = body.id;
             let mut scene = SceneDocument::new("Physics");
-            scene.entities = vec![floor, body];
+            if language.is_ui() {
+                scene.startup_scripts.push(ScriptReference::new(script));
+                scene.entities = vec![body];
+            } else {
+                body.scripts.push(ScriptComponent::new(script));
+                scene.entities = vec![floor.clone(), body];
+            }
             let mut runtime =
                 RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+            if language.is_ui() {
+                runtime
+                    .active
+                    .world
+                    .lock()
+                    .unwrap()
+                    .apply_commands(&[WorldCommand::Spawn(Box::new(floor))])
+                    .unwrap();
+            }
             for _ in 0..2 {
                 runtime.fixed_update(1.0 / 60.0);
                 runtime.frame_update(1.0 / 60.0);
@@ -4025,6 +4621,7 @@ rustic_run(['on_start'=>'on_start']);"#),
             valid_scene: true,
             name: "Test".into(),
             global_behaviors: Vec::new(),
+            web_ui_paths: Vec::new(),
         };
         world.lock().unwrap().destroy_entity(id).unwrap();
         scripts.fixed_update(0.01);
@@ -4113,6 +4710,52 @@ rustic_run(['on_start'=>'on_start']);"#),
     }
 
     #[test]
+    fn double_sided_attribute_accepts_only_booleans() {
+        let mut scene = SceneWorld::new();
+        let entity = EntitySnapshot::default();
+        let id = entity.id;
+        scene
+            .apply_commands(&[WorldCommand::Spawn(Box::new(entity))])
+            .unwrap();
+        let world = Arc::new(Mutex::new(scene));
+        let mut host = environment_host(&world);
+        host.entity = id;
+        host.entity_bound = true;
+        assert_eq!(
+            host.attribute("DoubleSided").unwrap(),
+            Some(EngineValue::Boolean(false))
+        );
+        host.edit_attribute("Double sided", EngineValue::Boolean(true))
+            .unwrap();
+        assert_eq!(
+            host.attribute("double_sided").unwrap(),
+            Some(EngineValue::Boolean(true))
+        );
+        assert!(
+            host.edit_attribute("DoubleSided", EngineValue::String("false".into()))
+                .is_err()
+        );
+        assert!(
+            world
+                .lock()
+                .unwrap()
+                .part_attributes(id)
+                .unwrap()
+                .double_sided
+        );
+        host.edit_attribute("DoubleSided", EngineValue::Boolean(false))
+            .unwrap();
+        assert!(
+            !world
+                .lock()
+                .unwrap()
+                .part_attributes(id)
+                .unwrap()
+                .double_sided
+        );
+    }
+
+    #[test]
     fn audio_device_queries_validate_ids_and_report_headless_hosts() {
         let world = Arc::new(Mutex::new(SceneWorld::new()));
         let mut host = environment_host(&world);
@@ -4140,6 +4783,67 @@ rustic_run(['on_start'=>'on_start']);"#),
     }
 
     #[test]
+    fn scripts_can_set_and_sample_wind_and_enable_body_drag() {
+        let fixtures: &[(ScriptLanguage, &str, &[u8])] = &[
+            (
+                ScriptLanguage::Lua54,
+                "wind.lua",
+                br#"return {Start=function()
+                Game.scene.setEnvironment({wind={strength={8,8},direction={0,0}}})
+                assert(Game.scene.getEnvironment("wind_velocity")[3] == -8)
+                rustic.EditAttribute("WindDrag", 1)
+            end}"#,
+            ),
+            (
+                ScriptLanguage::JavaScript,
+                "wind.js",
+                br#"globalThis.behavior={Start(){
+                Game.scene.setEnvironment({wind:{strength:[8,8],direction:[0,0]}});
+                if(Game.scene.getEnvironment("wind_velocity")[2]!==-8) throw Error("wrong wind");
+                rustic.EditAttribute("WindDrag", 1);
+            }};"#,
+            ),
+            (
+                ScriptLanguage::C,
+                "wind.c",
+                br#"#include "rustic.h"
+void start(void){
+    Game.scene.setWind(true,8,8,0,0);
+    RusticValue wind=Game.scene.getEnvironment("wind_velocity");
+    if(wind.type!=RUSTIC_VECTOR||wind.length!=3||wind.vector[2]!=-8)r_fail("wrong wind");
+    rustic.edit_attribute("WindDrag",(RusticValue){.type=RUSTIC_NUMBER,.number=1});
+}
+int main(void){return rustic_run((RusticBehavior){.on_start=start});}"#,
+            ),
+        ];
+        for (language, name, source) in fixtures {
+            if !engine_scripting::probe_language_toolchain(*language).available {
+                continue;
+            }
+            let entity = EntitySnapshot {
+                primitive: Some(engine_world::Primitive::Cube { size: 1.0 }),
+                ..EntitySnapshot::default()
+            };
+            let id = entity.id;
+            let mut scene = SceneWorld::new();
+            scene
+                .apply_commands(&[WorldCommand::Spawn(Box::new(entity))])
+                .unwrap();
+            let world = Arc::new(Mutex::new(scene));
+            let mut host = environment_host(&world);
+            host.entity = id;
+            host.entity_bound = true;
+            RuntimeBehavior::load(*language, ScriptId::new(), source, name, Box::new(host))
+                .unwrap()
+                .on_start()
+                .unwrap();
+            let scene = world.lock().unwrap();
+            assert!(scene.environment().wind.is_some());
+            assert!((scene.part_attributes(id).unwrap().wind_drag - 1.0).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
     fn environment_patches_validate_atomically_and_preserve_other_settings() {
         let world = Arc::new(Mutex::new(SceneWorld::new()));
         let mut host = environment_host(&world);
@@ -4148,11 +4852,14 @@ rustic_run(['on_start'=>'on_start']);"#),
             "rotation_degrees":45, "exposure":2, "ambient_color":[0.4,0.5,0.6],
             "ambient_intensity":0.5, "sun_color":[1,0.9,0.8], "sun_intensity":2,
             "sun_direction":[1,2,3], "haze_color":[0.2,0.3,0.4],
-            "haze_density":0.02, "haze_start":20
+            "haze_density":0.02, "haze_start":20,
+            "clouds_enabled":true, "cloud_coverage":0.75, "cloud_altitude":250,
+            "time":{"enabled":true,"start_hour":18,"cycle_seconds":24},
+            "wind":{"enabled":true,"strength":[7,7],"direction":[0,0]}
         });
         let expected: engine_world::SceneEnvironment =
             serde_json::from_value(settings.clone()).unwrap();
-        let expected = serde_json::to_value(expected).unwrap();
+        let expected = expected.settings_json().unwrap();
         assert_eq!(
             host.gameplay_query(serde_json::json!({"op":"scene_environment","settings":settings}))
                 .unwrap(),
@@ -4170,6 +4877,13 @@ rustic_run(['on_start'=>'on_start']);"#),
             serde_json::json!({"sky_image":null}),
             serde_json::json!({"enabled":1}),
             serde_json::json!({"haze_start":"20"}),
+            serde_json::json!({"clouds_enabled":false,"cloud_thickness":0}),
+            serde_json::json!({"cloud_coverage":1.1}),
+            serde_json::json!({"time":{"start_hour":25}}),
+            serde_json::json!({"time":{"night_image":"../sky.hdr"}}),
+            serde_json::json!({"time":{"unknown":1}}),
+            serde_json::json!({"wind":{"direction":[370,0]}}),
+            serde_json::json!({"wind":{"strength":[-1,4]}}),
             serde_json::json!({"sun_intensity":1e100}),
             serde_json::json!({"unknown":1}),
             serde_json::json!([]),
@@ -4181,9 +4895,18 @@ rustic_run(['on_start'=>'on_start']);"#),
             );
             assert_eq!(world.lock().unwrap().environment(), &before);
         }
-        let updated = host.gameplay_query(serde_json::json!({"op":"scene_environment","settings":{"sky_image":"assets/night.hdr"}})).unwrap();
+        let updated = host
+            .gameplay_query(serde_json::json!({"op":"scene_environment","settings":{
+                "sky_image":"assets/night.hdr", "time":{"start_hour":6}
+            }}))
+            .unwrap();
         assert_eq!(updated["sky_image"], "assets/night.hdr");
         assert_eq!(updated["sun_intensity"], expected["sun_intensity"]);
+        assert_eq!(updated["cloud_coverage"], 0.75);
+        assert_eq!(updated["clouds_enabled"], true);
+        assert_eq!(updated["time"]["start_hour"], 6.0);
+        assert_eq!(updated["time"]["cycle_seconds"], 24.0);
+        assert_eq!(updated["time"]["enabled"], true);
         assert_eq!(
             host.gameplay_query(serde_json::json!({"op":"scene_environment"}))
                 .unwrap(),
@@ -5013,7 +5736,67 @@ rustic_run(["on_start"=>"on_start"]);"#),
     }
 
     #[test]
-    fn linked_web_script_executes_on_its_attached_entity() {
+    fn ui_javascript_receives_gameplay_signals_reads_scene_state_and_reloads() {
+        for path in ["ui/hud.js", "ui/nested/hud.mjs"] {
+            let temp = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(temp.path().join("scripts")).unwrap();
+            std::fs::create_dir_all(temp.path().join("ui/nested")).unwrap();
+            std::fs::write(
+                temp.path().join("scripts/player.js"),
+                br"globalThis.behavior={
+                FixedUpdate(){rustic.set_translation(3,0,0);Events.emit('score',[7]);}
+            };",
+            )
+            .unwrap();
+            let ui_source = br"globalThis.behavior={Start(){Events.on('score',score=>{
+                const position=rustic.get_object_attribute('Player','Position');
+                rustic.log('info',score+':'+position[0]);
+            });}};";
+            std::fs::write(temp.path().join(path), ui_source).unwrap();
+            let player_id =
+                engine_scripting::register_script_asset(temp.path(), "scripts/player.js").unwrap();
+            let ui_id = engine_scripting::register_script_asset(temp.path(), path).unwrap();
+            let manifest =
+                load_manifest(&std::fs::read(temp.path().join("config/scripts.ron")).unwrap())
+                    .unwrap()
+                    .manifest;
+            assert_eq!(
+                manifest
+                    .scripts
+                    .iter()
+                    .find(|e| e.id == ui_id)
+                    .unwrap()
+                    .language,
+                ScriptLanguage::Web
+            );
+            let scene = SceneDocument {
+                environment: engine_world::SceneEnvironment::default(),
+                id: engine_core::SceneId::new(),
+                name: "UI bridge".into(),
+                startup_scripts: vec![ScriptReference::new(ui_id)],
+                entities: vec![EntitySnapshot {
+                    name: Some("Player".into()),
+                    scripts: vec![ScriptComponent::new(player_id)],
+                    ..EntitySnapshot::default()
+                }],
+                instances: Vec::new(),
+            };
+            GameSettings::default().save(temp.path()).unwrap();
+            let mut runtime =
+                RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+            runtime.fixed_update(0.016);
+            runtime.frame_update(0.016);
+            assert_eq!(runtime.drain_logs(), vec![("info".into(), "7:3".into())]);
+            assert!(runtime.reload(ui_id, b"globalThis.behavior={").is_err());
+            runtime.reload(ui_id, ui_source).unwrap();
+            runtime.fixed_update(0.016);
+            runtime.frame_update(0.016);
+            assert_eq!(runtime.drain_logs(), vec![("info".into(), "7:3".into())]);
+        }
+    }
+
+    #[test]
+    fn linked_web_script_supports_enabled_object_and_scene_attachments() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(temp.path().join("config")).unwrap();
         std::fs::create_dir_all(temp.path().join("ui")).unwrap();
@@ -5022,14 +5805,8 @@ rustic_run(["on_start"=>"on_start"]);"#),
             scripts: vec![ScriptComponent::new(script_id)],
             ..EntitySnapshot::default()
         };
-        let scene = SceneDocument {
-            environment: engine_world::SceneEnvironment::default(),
-            id: engine_core::SceneId::new(),
-            name: "Linked web script".into(),
-            startup_scripts: Vec::new(),
-            entities: vec![actor.clone()],
-            instances: Vec::new(),
-        };
+        let mut scene = SceneDocument::new("Linked web script");
+        scene.entities.push(actor.clone());
         save_manifest_atomic(
             &temp.path().join("config/scripts.ron"),
             &ScriptManifest {
@@ -5044,7 +5821,12 @@ rustic_run(["on_start"=>"on_start"]);"#),
             },
         )
         .unwrap();
-        GameSettings::default().save(temp.path()).unwrap();
+        GameSettings {
+            global_scripts: vec![ScriptReference::new(script_id)],
+            ..GameSettings::default()
+        }
+        .save(temp.path())
+        .unwrap();
         std::fs::write(
             temp.path().join("ui/index.html"),
             br#"<!doctype html><html><body><script src="missing.js">throw new Error('do not run fallback');</script><script src="behavior.js"></script><script>globalThis.behavior.OnCreate=function(){rustic.log('info', 'inline ran');};</script></body></html>"#,
@@ -5056,7 +5838,38 @@ rustic_run(["on_start"=>"on_start"]);"#),
         )
         .unwrap();
 
+        let runtime = RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+        assert!(runtime.web_ui_paths().is_empty());
+        let logs = runtime.drain_logs();
+        assert!(
+            logs.iter()
+                .any(|(_, message)| message.contains("attach it to a scene"))
+        );
+        assert!(
+            logs.iter()
+                .any(|(_, message)| message.contains("missing.js"))
+        );
+        assert!(logs.contains(&("info".into(), "inline ran".into())));
+        runtime
+            .render_world(|world| {
+                let translation = world.world_transform(actor.id).unwrap().0.w_axis.truncate();
+                assert_eq!(translation, glam::Vec3::new(9.0, 0.0, 0.0));
+            })
+            .unwrap();
+
+        GameSettings::default().save(temp.path()).unwrap();
+        scene.entities[0].scripts.clear();
+        scene.startup_scripts.push(ScriptReference {
+            enabled: false,
+            ..ScriptReference::new(script_id)
+        });
+        let runtime = RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+        assert!(runtime.web_ui_paths().is_empty());
+        assert!(runtime.drain_logs().is_empty());
+
+        scene.startup_scripts[0].enabled = true;
         let mut runtime = RuntimeScripts::load(temp.path(), &scene.to_bytes().unwrap()).unwrap();
+        assert_eq!(runtime.web_ui_paths(), &[PathBuf::from("ui/index.html")]);
         let logs = runtime.drain_logs();
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].0, "warn");

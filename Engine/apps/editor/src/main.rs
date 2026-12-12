@@ -1,5 +1,7 @@
 mod agent_tools;
+mod effects;
 mod explorer_selection;
+mod materials;
 mod play_session;
 mod pointer_input;
 mod project_build;
@@ -9,7 +11,9 @@ mod textures;
 mod transform_widget;
 mod ui_designer;
 mod ui_theme;
+use ui_theme::{property_row, property_table, property_widget};
 mod viewport_keyboard;
+mod viewport_pointer;
 
 use eframe::egui;
 use egui::emath::GuiRounding as _;
@@ -138,6 +142,7 @@ struct EditorApp {
     updates: engine_desktop::DesktopUpdates,
     update_close_requested: bool,
     document: AuthoringDocument,
+    environment_selection: Option<EnvironmentEntry>,
     project_lock: Option<engine_editor::ProjectLock>,
     dock: Tree<EditorTab>,
     workspace: EditorWorkspace,
@@ -156,8 +161,7 @@ struct EditorApp {
     external_scene_change_pending: bool,
     project_filter: String,
     preview: Option<egui::TextureHandle>,
-    viewport_request: SyncSender<ViewportRenderRequest>,
-    preview_result: Receiver<ViewportRenderResult>,
+    viewport_worker: Option<ViewportRendererWorker>,
     preview_status: String,
     preview_dirty: bool,
     camera: EditorCamera,
@@ -168,6 +172,8 @@ struct EditorApp {
     scene_graph: scene_graph::SceneGraph,
     ui_designer: ui_designer::UiDesigner,
     render_world: RenderWorldBuffer,
+    viewport_geometry: renderer_wgpu::ViewportGeometryCache,
+    effect_preview: effects::EffectPreview,
     model_assets: BTreeMap<AssetId, ModelArtifact>,
     detach_inspector: bool,
     game_settings: GameSettings,
@@ -178,6 +184,7 @@ struct EditorApp {
     missing_dependencies: Vec<ScriptLanguage>,
     show_dependency_prompt: bool,
     scene_rename: Option<SceneRename>,
+    texture_import: Option<textures::TextureImport>,
 }
 
 impl EditorApp {
@@ -228,7 +235,7 @@ impl EditorApp {
             });
         let project_scan = Some(spawn_project_scan(document.project().root().to_path_buf()));
         let scene_disk_snapshot = std::fs::read(document.scene_path()).ok();
-        let (viewport_request, preview_result) =
+        let viewport_worker =
             spawn_viewport_renderer(document.project().root().to_path_buf(), context.clone());
         let game_settings = GameSettings::load(document.project().root()).unwrap_or_default();
         if !read_only
@@ -277,8 +284,7 @@ impl EditorApp {
             external_scene_change_pending: false,
             project_filter: String::new(),
             preview: None,
-            viewport_request,
-            preview_result,
+            viewport_worker: Some(viewport_worker),
             preview_status: "Preparing loaded-scene render…".to_owned(),
             preview_dirty: false,
             camera: EditorCamera::default(),
@@ -289,6 +295,8 @@ impl EditorApp {
             scene_graph: scene_graph::SceneGraph::default(),
             ui_designer: ui_designer::UiDesigner::default(),
             render_world: RenderWorldBuffer::new(),
+            viewport_geometry: renderer_wgpu::ViewportGeometryCache::default(),
+            effect_preview: effects::EffectPreview::default(),
             model_assets,
             detach_inspector: false,
             game_settings,
@@ -299,6 +307,8 @@ impl EditorApp {
             missing_dependencies,
             show_dependency_prompt,
             scene_rename: None,
+            environment_selection: None,
+            texture_import: None,
         };
         app.log(
             if read_only {
@@ -361,20 +371,33 @@ impl EditorApp {
         }
         self.agent_frame = None;
         self.preview_dirty = true;
-        let scene = viewport_scene(
+        self.effect_preview
+            .update(&self.document, self.camera.position());
+        let mut scene = viewport_scene(
             &self.document,
             self.camera,
             self.viewport_extent,
             &mut self.render_world,
+            &mut self.viewport_geometry,
             &self.model_assets,
         );
+        let effects = self.effect_preview.runtime.frame().clone();
+        renderer_wgpu::append_mesh_particle_models(&mut scene, &effects, &self.model_assets);
+        renderer_wgpu::append_effect_frame(&mut scene, &effects);
+        if self.effect_preview.show_bounds {
+            effects::append_bounds(&mut scene, &self.document);
+        }
         let request = ViewportRenderRequest {
             sequence: self.agent_frame_sequence + 1,
             width: self.viewport_extent[0],
             height: self.viewport_extent[1],
             scene,
+            effects,
         };
-        match self.viewport_request.try_send(request) {
+        let Some(worker) = &self.viewport_worker else {
+            return;
+        };
+        match worker.requests.try_send(request) {
             Ok(()) => {
                 self.agent_frame_sequence += 1;
                 self.preview_dirty = false;
@@ -387,6 +410,10 @@ impl EditorApp {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "poll independent worker replies and renderer acknowledgements once per frame"
+    )]
     fn poll_background(&mut self, context: &egui::Context) {
         if let Some(receiver) = &self.project_scan
             && let Ok(project_tree) = receiver.try_recv()
@@ -410,8 +437,14 @@ impl EditorApp {
         context.request_repaint_after(Duration::from_secs(1));
         // Completion notifications can coalesce into one UI repaint. Consume the
         // newest result so an older extent cannot hide the finished resize.
-        let preview = self.preview_result.try_iter().last();
-        if let Some((sequence, result)) = preview.filter(|_| self.play.is_none()) {
+        let preview = self
+            .viewport_worker
+            .as_ref()
+            .and_then(|worker| worker.results.try_iter().last());
+        if let Some((sequence, result, feedback)) = preview.filter(|_| self.play.is_none()) {
+            if let Some((context, acks)) = feedback {
+                self.effect_preview.submit_gpu_feedback(context, &acks);
+            }
             match result {
                 Ok(Some(frame)) => {
                     self.agent_frame =
@@ -431,7 +464,9 @@ impl EditorApp {
                         frame.adapter.backend,
                         frame.digest_hex()
                     );
-                    self.log(Severity::Info, "renderer", self.preview_status.clone());
+                    if !self.effect_preview.playing {
+                        self.log(Severity::Info, "renderer", self.preview_status.clone());
+                    }
                 }
                 Ok(None) => {
                     "Viewport suspended while minimized".clone_into(&mut self.preview_status);
@@ -445,6 +480,7 @@ impl EditorApp {
                 self.refresh_preview();
             }
         }
+        self.poll_effect_preview(context);
         if self.preview_dirty && self.play.is_none() {
             self.refresh_preview();
         }
@@ -479,12 +515,25 @@ impl EditorApp {
                 self.console.push(ConsoleEntry::from_runtime(event));
             }
             if play.has_exited().unwrap_or(true) {
-                self.log(
-                    Severity::Error,
-                    "runtime",
-                    "Runtime exited; authoring document is intact",
-                );
-                self.play = None;
+                if play.stopped() {
+                    self.stop_play();
+                } else {
+                    self.log(
+                        Severity::Error,
+                        "runtime",
+                        "Runtime exited; authoring document is intact",
+                    );
+                    self.play = None;
+                }
+            }
+        }
+    }
+
+    fn poll_effect_preview(&mut self, context: &egui::Context) {
+        if self.play.is_none() && self.effect_preview.playing {
+            context.request_repaint_after(Duration::from_millis(33));
+            if self.effect_preview.last_tick.elapsed() >= Duration::from_millis(33) {
+                self.preview_dirty = true;
             }
         }
     }
@@ -589,6 +638,7 @@ impl EditorApp {
         }
         match self.document.switch_scene(relative_path) {
             Ok(()) => {
+                self.environment_selection = None;
                 self.scene_disk_snapshot = std::fs::read(self.document.scene_path()).ok();
                 self.external_scene_change_pending = false;
                 self.last_scene_scan = Instant::now();
@@ -633,6 +683,30 @@ impl EditorApp {
                     "scene",
                     format!("Start scene set to {}", path.display()),
                 );
+            }
+            Err(error) => self.log(Severity::Error, "scene", error.to_string()),
+        }
+    }
+
+    fn set_loading_scene(&mut self, path: Option<&Path>) {
+        if self.play.is_some() || self.pending_runtime_changes.is_some() {
+            return;
+        }
+        let was_modified = self.document.is_modified();
+        let scene_existed = self.document.scene_path().is_file();
+        match self.document.set_loading_scene(path) {
+            Ok(()) => {
+                if (was_modified && !self.document.is_modified())
+                    || (!scene_existed && self.document.scene_path().is_file())
+                {
+                    self.scene_disk_snapshot = std::fs::read(self.document.scene_path()).ok();
+                    self.external_scene_change_pending = false;
+                }
+                let message = path.map_or_else(
+                    || "Loading screen cleared".to_owned(),
+                    |path| format!("Loading screen set to {}", path.display()),
+                );
+                self.log(Severity::Info, "scene", message);
             }
             Err(error) => self.log(Severity::Error, "scene", error.to_string()),
         }
@@ -709,6 +783,9 @@ impl EditorApp {
         match action {
             Some(ProjectFileAction::ChangeScene(path)) => self.change_scene(&path, context),
             Some(ProjectFileAction::SetStartScene(path)) => self.set_start_scene(&path),
+            Some(ProjectFileAction::SetLoadingScene(path)) => {
+                self.set_loading_scene(path.as_deref());
+            }
             Some(ProjectFileAction::RenameScene(path)) => {
                 if !self.document.is_read_only()
                     && self.play.is_none()
@@ -758,6 +835,7 @@ impl EditorApp {
                 }
                 self.scene_disk_snapshot = std::fs::read(self.document.scene_path()).ok();
                 self.model_assets = load_project_model_assets(&project_root);
+                self.viewport_geometry.clear();
                 self.project_scan = Some(spawn_project_scan(project_root));
                 self.last_project_scan = Instant::now();
                 self.refresh_preview();
@@ -1035,6 +1113,10 @@ impl EditorApp {
     }
 
     fn create_gameplay_script(&mut self, language: ScriptLanguage, scope: ScriptScope) {
+        if let Err(error) = check_script_scope(language, scope, Path::new("")) {
+            self.log(Severity::Error, "programming", error);
+            return;
+        }
         if self.document.is_read_only() {
             self.log(
                 Severity::Error,
@@ -1064,11 +1146,7 @@ impl EditorApp {
         };
         let id = ScriptId::new();
         let (extension, source) = gameplay_script_template(language);
-        let directory = if matches!(language, ScriptLanguage::Php | ScriptLanguage::Web) {
-            "ui"
-        } else {
-            "scripts"
-        };
+        let directory = if language.is_ui() { "ui" } else { "scripts" };
         let relative = PathBuf::from(format!(
             "{directory}/behavior_{}.{}",
             unix_millis(),
@@ -1132,6 +1210,16 @@ impl EditorApp {
     }
 
     fn attach_script_asset(&mut self, id: ScriptId, scope: ScriptScope) -> Result<(), String> {
+        let path = self.document.project().root().join("config/scripts.ron");
+        let manifest = load_manifest(&std::fs::read(path).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?
+            .manifest;
+        let entry = manifest
+            .scripts
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| format!("unknown script asset {id}"))?;
+        check_script_scope(entry.language, scope, &entry.relative_path)?;
         match scope {
             ScriptScope::Global => {
                 if self
@@ -1162,27 +1250,20 @@ impl EditorApp {
                 let entity = self.document.selected().ok_or_else(|| {
                     "Select an object before attaching a component script".to_owned()
                 })?;
-                let relative = self.document.project().root().join("config/scripts.ron");
-                let manifest =
-                    load_manifest(&std::fs::read(relative).map_err(|error| error.to_string())?)
-                        .map_err(|error| error.to_string())?
-                        .manifest;
-                let path = manifest
-                    .scripts
-                    .iter()
-                    .find(|entry| entry.id == id)
-                    .ok_or_else(|| format!("unknown script asset {id}"))?
-                    .relative_path
-                    .clone();
-                attach_script_to_entity(&mut self.document, entity, &path)
+                attach_script_to_entity(&mut self.document, entity, &entry.relative_path)
             }
         }
     }
 
     fn attach_project_script(&mut self, relative_path: &Path, scope: ScriptScope) {
-        let result = register_script_asset(self.document.project().root(), relative_path)
-            .map_err(|error| error.to_string())
-            .and_then(|id| self.attach_script_asset(id, scope));
+        let result = (|| {
+            let language =
+                ScriptLanguage::from_path(relative_path).ok_or("Unsupported script type")?;
+            check_script_scope(language, scope, relative_path)?;
+            let id = register_script_asset(self.document.project().root(), relative_path)
+                .map_err(|error| error.to_string())?;
+            self.attach_script_asset(id, scope)
+        })();
         match result {
             Ok(()) => self.log(
                 Severity::Info,
@@ -1293,7 +1374,10 @@ impl EditorApp {
                             ScriptLanguage::Java,
                             ScriptLanguage::Php,
                             ScriptLanguage::Web,
-                        ] {
+                        ]
+                        .into_iter()
+                        .filter(|language| language.supports_scope(scope, Path::new("")))
+                        {
                             if ui
                                 .add_enabled(
                                     !self.document.is_read_only(),
@@ -1320,10 +1404,13 @@ impl EditorApp {
                         ("Object Component", ScriptScope::Component),
                     ] {
                         ui.menu_button(label, |ui| {
-                            if entries.is_empty() {
-                                ui.weak("No script assets in this project");
+                            let scripts = entries.iter().filter(|entry| {
+                                entry.language.supports_scope(scope, &entry.relative_path)
+                            });
+                            if scripts.clone().next().is_none() {
+                                ui.weak("No script assets for this scope");
                             }
-                            for entry in &entries {
+                            for entry in scripts {
                                 if ui
                                     .button(entry.relative_path.display().to_string())
                                     .clicked()
@@ -1558,6 +1645,9 @@ impl Drop for EditorApp {
         if let Some(play) = self.play.take() {
             let _ = play.stop();
         }
+        if let Some(worker) = self.viewport_worker.take() {
+            worker.shutdown();
+        }
         self.workspace.ui_scale = self.workspace.ui_scale.clamp(0.75, 2.5);
         let _ = self
             .workspace
@@ -1600,6 +1690,7 @@ impl eframe::App for EditorApp {
         }
         self.poll_background(ui.ctx());
         self.poll_agent_tools(ui.ctx());
+        self.finish_texture_import();
         let title = format!(
             "{} — Rustic Editor",
             self.document.project().metadata().name
@@ -1612,10 +1703,13 @@ impl eframe::App for EditorApp {
         }
         egui::Panel::top("editor-toolbar").show(ui, |ui| self.top_bar(ui));
         if self.detach_inspector {
-            let selection = self
-                .document
-                .selected()
-                .map_or_else(|| "No selection".to_owned(), |id| format!("Selected {id}"));
+            let selection = match self.document.selected() {
+                Some(id) => format!("Selected {id}"),
+                None => self
+                    .environment_selection
+                    .map_or("No selection", EnvironmentEntry::name)
+                    .to_owned(),
+            };
             ui.ctx().show_viewport_deferred(
                 egui::ViewportId::from_hash_of("rustic-detached-inspector"),
                 egui::ViewportBuilder::default()
@@ -1636,7 +1730,9 @@ impl eframe::App for EditorApp {
         let mut project_file_action = None;
         let mut viewer = EditorViewer {
             document: &mut self.document,
+            environment_selection: &mut self.environment_selection,
             project_root: &project_root,
+            texture_import: &mut self.texture_import,
             console: &mut self.console,
             project_tree: self.project_tree.as_ref(),
             project_filter: &mut self.project_filter,
@@ -1654,14 +1750,20 @@ impl eframe::App for EditorApp {
             gizmo_widget: &mut self.gizmo_widget,
             scene_graph: &mut self.scene_graph,
             ui_designer: &mut self.ui_designer,
+            effect_preview: &mut self.effect_preview,
             model_assets: &mut self.model_assets,
+            viewport_geometry: &mut self.viewport_geometry,
             project_file_action: &mut project_file_action,
         };
         ui_theme::workspace(ui, |ui| self.dock.ui(&mut viewer, ui));
+        viewer.material_editor(ui.ctx());
         viewer.flush_play_input();
         let request_preview = viewer.request_preview;
         drop(viewer);
         self.apply_deferred_project_action(project_file_action, ui.ctx());
+        if self.document.selected().is_some() {
+            self.environment_selection = None;
+        }
         if request_preview {
             self.refresh_preview();
         }
@@ -1678,7 +1780,9 @@ impl eframe::App for EditorApp {
 
 struct EditorViewer<'a> {
     document: &'a mut AuthoringDocument,
+    environment_selection: &'a mut Option<EnvironmentEntry>,
     project_root: &'a Path,
+    texture_import: &'a mut Option<textures::TextureImport>,
     console: &'a mut RuntimeConsole,
     project_tree: Option<&'a ProjectDirectory>,
     project_filter: &'a mut String,
@@ -1696,8 +1800,49 @@ struct EditorViewer<'a> {
     gizmo_widget: &'a mut transform_widget::TransformWidget,
     scene_graph: &'a mut scene_graph::SceneGraph,
     ui_designer: &'a mut ui_designer::UiDesigner,
+    effect_preview: &'a mut effects::EffectPreview,
     model_assets: &'a mut BTreeMap<AssetId, ModelArtifact>,
+    viewport_geometry: &'a mut renderer_wgpu::ViewportGeometryCache,
     project_file_action: &'a mut Option<ProjectFileAction>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnvironmentEntry {
+    Environment,
+    Sky,
+    Fog,
+    Clouds,
+    Wind,
+}
+
+impl EnvironmentEntry {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Environment => "Environment",
+            Self::Sky => "Sky",
+            Self::Fog => "Fog",
+            Self::Clouds => "Clouds",
+            Self::Wind => "Wind",
+        }
+    }
+
+    const fn icon(self) -> Icon {
+        match self {
+            Self::Environment => Icon::Sun,
+            Self::Sky => Icon::Sunrise,
+            Self::Fog => Icon::CloudFog,
+            Self::Clouds => Icon::Cloud,
+            Self::Wind => Icon::Wind,
+        }
+    }
+
+    fn is_present(self, env: &engine_world::SceneEnvironment) -> bool {
+        match self {
+            Self::Clouds => env.has_clouds(),
+            Self::Wind => env.wind.is_some(),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1837,7 +1982,7 @@ impl EditorViewer<'_> {
         response.clone().on_hover_text(if is_2d {
             "Orthographic 2D authoring viewport; drop content to select it"
         } else {
-            "LMB click select/drag look · MMB orbit · Shift+MMB or Q/E pan · WASD move · wheel zoom · F frame · Home reset"
+            "LMB click select · LMB/RMB drag look · MMB orbit · Shift+MMB pan · WASD fly · Q/E down/up · Shift faster · wheel zoom · F frame · Home reset"
         });
         let pixels_per_point = ui.ctx().pixels_per_point();
         let extent = [
@@ -1865,14 +2010,68 @@ impl EditorViewer<'_> {
             }
             self.play_viewport_input(ui, &response);
         } else if !is_2d {
-            let was_dragging = self.gizmo_drag.is_some();
-            self.gizmo_overlay(ui, response.rect);
-            if !was_dragging && self.gizmo_drag.is_none() && !self.gizmo_widget.is_focused() {
+            let had_gizmo_press = self.gizmo_widget.owns_primary_press();
+            self.gizmo_overlay(ui, &response);
+            if !had_gizmo_press && !self.gizmo_widget.owns_primary_press() {
                 self.viewport_input(ui, &response);
             }
         }
+        if !is_2d
+            && !self.playing
+            && !self.document.is_read_only()
+            && let Some(payload) = response.dnd_release_payload::<effects::PresetDrop>()
+        {
+            match self.document.add_effect_asset(&payload.0, None) {
+                Ok(id) => {
+                    self.model_assets
+                        .extend(load_project_model_assets(self.project_root));
+                    let position = ui
+                        .input(|input| input.pointer.interact_pos())
+                        .and_then(|point| {
+                            viewport_ground_position(*self.camera, response.rect, point)
+                        })
+                        .unwrap_or(self.camera.focus);
+                    let _ = self.document.set_transform(
+                        id,
+                        LocalTransform {
+                            translation: position,
+                            ..LocalTransform::IDENTITY
+                        },
+                    );
+                    self.request_preview = true;
+                }
+                Err(error) => self.console.push(simple_console(
+                    Severity::Error,
+                    "effects.asset",
+                    error.to_string(),
+                )),
+            }
+        }
         if let Some(ViewportDrop::File(path)) = dropped.as_deref() {
-            if path.extension().is_some_and(|extension| {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("effect"))
+                && !is_2d
+                && !self.playing
+            {
+                let result =
+                    effects::load_effect_asset(self.project_root, path).and_then(|asset| {
+                        self.document
+                            .add_effect_asset(&asset, selected_scene_folder(self.document))
+                            .map_err(|e| e.to_string())
+                    });
+                match result {
+                    Ok(_) => {
+                        self.model_assets
+                            .extend(load_project_model_assets(self.project_root));
+                        self.request_preview = true;
+                    }
+                    Err(error) => {
+                        self.console
+                            .push(simple_console(Severity::Error, "effects.asset", error));
+                    }
+                }
+            } else if path.extension().is_some_and(|extension| {
                 extension.eq_ignore_ascii_case("scene") || extension.eq_ignore_ascii_case("rscene")
             }) {
                 let relative = path
@@ -1925,7 +2124,9 @@ impl EditorViewer<'_> {
                                 .document
                                 .add_model(name, asset_id, parent, transform)
                                 .map_err(|error| error.to_string())?;
-                            self.model_assets.insert(asset_id, model);
+                            if self.model_assets.insert(asset_id, model).is_some() {
+                                self.viewport_geometry.clear();
+                            }
                             Ok(entity)
                         },
                     ) {
@@ -1943,8 +2144,11 @@ impl EditorViewer<'_> {
                         }
                     }
                 }
-            } else if ScriptLanguage::from_path(path).is_some() {
-                if let Some(entity) = self.document.selected() {
+            } else if let Some(language) = ScriptLanguage::from_path(path) {
+                if let Err(error) = check_script_scope(language, ScriptScope::Component, path) {
+                    self.console
+                        .push(simple_console(Severity::Warning, "programming", error));
+                } else if let Some(entity) = self.document.selected() {
                     match attach_script_to_entity(self.document, entity, path) {
                         Ok(()) => self.console.push(simple_console(
                             Severity::Info,
@@ -2082,13 +2286,13 @@ impl EditorViewer<'_> {
     }
 
     fn viewport_input(&mut self, ui: &egui::Ui, response: &egui::Response) {
-        let hovered = response.hovered();
+        let hovered = response.contains_pointer();
         if hovered && ui.input(|input| input.pointer.any_pressed()) {
             response.request_focus();
         }
         let pointer_delta = ui.input(|input| input.pointer.delta());
         let shift = ui.input(|input| input.modifiers.shift);
-        if response.dragged_by(egui::PointerButton::Middle) {
+        if viewport_pointer::dragged(response, egui::PointerButton::Middle) {
             if shift {
                 self.camera.pan(
                     Vec2::new(pointer_delta.x, pointer_delta.y),
@@ -2107,8 +2311,16 @@ impl EditorViewer<'_> {
                 self.request_preview = true;
             }
         }
+        let look_drag = viewport_pointer::dragged(response, egui::PointerButton::Secondary);
+        let primary_drag = viewport_pointer::dragged(response, egui::PointerButton::Primary);
+        if look_drag || (primary_drag && self.gizmo_drag.is_none()) {
+            self.camera
+                .look(Vec2::new(pointer_delta.x, pointer_delta.y));
+            self.request_preview = true;
+        }
         let keyboard_active = viewport_keyboard::active(response);
         if keyboard_active {
+            let mut moving = false;
             ui.input(|input| {
                 if input.key_pressed(egui::Key::F) {
                     self.frame_selected();
@@ -2120,7 +2332,8 @@ impl EditorViewer<'_> {
                 let motion = Vec3::new(
                     f32::from(input.key_down(egui::Key::D))
                         - f32::from(input.key_down(egui::Key::A)),
-                    0.0,
+                    f32::from(input.key_down(egui::Key::E))
+                        - f32::from(input.key_down(egui::Key::Q)),
                     f32::from(input.key_down(egui::Key::W))
                         - f32::from(input.key_down(egui::Key::S)),
                 );
@@ -2128,29 +2341,17 @@ impl EditorViewer<'_> {
                     self.camera.fly(
                         motion.normalize(),
                         input.stable_dt,
-                        self.camera.distance.max(1.0),
+                        if shift { 20.0 } else { 5.0 },
                     );
                     self.request_preview = true;
-                    ui.ctx().request_repaint();
-                }
-                let horizontal_pan = f32::from(input.key_down(egui::Key::E))
-                    - f32::from(input.key_down(egui::Key::Q));
-                if horizontal_pan != 0.0 {
-                    self.camera.pan(
-                        Vec2::new(-horizontal_pan * 600.0 * input.stable_dt, 0.0),
-                        response.rect.height(),
-                    );
-                    self.request_preview = true;
-                    ui.ctx().request_repaint();
+                    moving = true;
                 }
             });
-        }
-        if response.dragged_by(egui::PointerButton::Secondary)
-            || (response.dragged_by(egui::PointerButton::Primary) && self.gizmo_drag.is_none())
-        {
-            self.camera
-                .orbit(Vec2::new(pointer_delta.x, pointer_delta.y));
-            self.request_preview = true;
+            // Input holds the context lock; requesting a repaint inside that
+            // closure would lock the same context again and stall navigation.
+            if moving {
+                ui.ctx().request_repaint();
+            }
         }
         if response.clicked_by(egui::PointerButton::Primary)
             && let Some(position) = response.interact_pointer_pos()
@@ -2167,6 +2368,10 @@ impl EditorViewer<'_> {
             let preserve = ui.input(|input| input.modifiers.shift || input.modifiers.command);
             if picked.is_some() || !preserve {
                 self.document.select(picked);
+                *self.environment_selection = None;
+                if picked.is_some() {
+                    self.ui_designer.properties_active = false;
+                }
                 self.request_preview = true;
             }
         }
@@ -2185,7 +2390,7 @@ impl EditorViewer<'_> {
         self.request_preview = true;
     }
 
-    fn gizmo_overlay(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+    fn gizmo_overlay(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
         if self.document.is_read_only() {
             self.gizmo_widget.reset();
             return;
@@ -2200,13 +2405,16 @@ impl EditorViewer<'_> {
         let Ok(world) = self.document.world().world_transform(entity) else {
             return;
         };
+        if self.effect_handle_gizmo(ui, response, &snapshot, world.0) {
+            return;
+        }
         let parent = snapshot
             .parent
             .and_then(|id| self.document.world().world_transform(id).ok())
             .map_or(Mat4::IDENTITY, |world| world.0);
         if let Some(after) = self.gizmo_widget.interact(
             ui,
-            rect,
+            response,
             *self.camera,
             transform_widget::Target {
                 entity,
@@ -2278,18 +2486,24 @@ impl EditorViewer<'_> {
                         if self.project_tree.is_none() {
                             ui.label("Scanning project scenes…");
                         }
+                        let project = self.document.project();
+                        let loading = project.loading_scene_path().ok().flatten();
+                        let start = project.start_scene_path().ok();
                         for path in paths {
                             let selected = active.as_ref() == Some(&path);
-                            let is_start = self
-                                .document
-                                .project()
-                                .start_scene_path()
-                                .is_ok_and(|start| start == scenes.join(&path));
+                            let full_path = scenes.join(&path);
+                            let role = if start.as_ref() == Some(&full_path) {
+                                Some(StartupSceneRole::Start)
+                            } else if loading.as_ref() == Some(&full_path) {
+                                Some(StartupSceneRole::Loading)
+                            } else {
+                                None
+                            };
                             if let Some(action) = scene_picker_entry(
                                 ui,
                                 &path,
                                 selected,
-                                is_start,
+                                role,
                                 !self.document.is_read_only(),
                             ) {
                                 *self.project_file_action = Some(action);
@@ -2310,6 +2524,7 @@ impl EditorViewer<'_> {
         let snapshots = self.document.entity_snapshots();
         let entity_count = snapshots.as_ref().map_or(0, Vec::len);
         let selected_folder = selected_scene_folder(self.document);
+        let mut expand_environment = false;
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(format!("{entity_count} entities"))
@@ -2317,8 +2532,10 @@ impl EditorViewer<'_> {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("+ Add", |ui| {
+                    self.add_effect_menu(ui, selected_folder);
+                    expand_environment = self.add_environment_menu(ui);
                     if ui
-                        .add_enabled(!self.document.is_read_only(), egui::Button::new("Folder"))
+                        .add_enabled(!self.document.is_read_only(), Icon::Folder.button("Folder"))
                         .clicked()
                     {
                         match self.document.add_folder(selected_folder) {
@@ -2331,35 +2548,49 @@ impl EditorViewer<'_> {
                         }
                         ui.close();
                     }
-                    if ui
-                        .add_enabled(
-                            !self.document.is_read_only()
-                                && !self.playing
-                                && self.document.selected().is_some_and(|id| {
-                                    self.document
-                                        .world()
-                                        .snapshot(id)
-                                        .is_ok_and(|s| s.mesh.is_some() || s.primitive.is_some())
-                                }),
-                            egui::Button::new("Texture (child of selected object)"),
-                        )
-                        .clicked()
-                    {
-                        if let Some(parent) = self.document.selected() {
-                            match self.document.add_texture_child(parent) {
+                    let renderable = self.document.selected().filter(|id| {
+                        self.document
+                            .world()
+                            .snapshot(*id)
+                            .is_ok_and(|s| s.mesh.is_some() || s.primitive.is_some())
+                    });
+                    for (label, icon, image_texture) in [
+                        ("Material", Icon::SwatchBook, Some(false)),
+                        ("Texture", Icon::Image, Some(true)),
+                        ("Highlight", Icon::Sparkles, None),
+                    ] {
+                        if ui
+                            .add_enabled(
+                                !self.document.is_read_only()
+                                    && !self.playing
+                                    && renderable.is_some(),
+                                icon.button(label),
+                            )
+                            .on_hover_text("Add under the selected 3D object")
+                            .clicked()
+                            && let Some(parent) = renderable
+                        {
+                            let result = match image_texture {
+                                Some(image) => self.document.add_surface_child(parent, image),
+                                None => self.document.add_highlight_child(parent),
+                            };
+                            match result {
                                 Ok(_) => self.request_preview = true,
                                 Err(error) => self.console.push(simple_console(
                                     Severity::Error,
-                                    "textures",
+                                    "editor",
                                     error.to_string(),
                                 )),
                             }
+                            ui.close();
                         }
-                        ui.close();
                     }
                     ui.separator();
-                    for (label, is_camera) in [("Camera", true), ("Light", false)] {
-                        if ui.button(label).clicked() {
+                    for (label, icon, is_camera) in [
+                        ("Camera", Icon::Video, true),
+                        ("Light", Icon::SunDim, false),
+                    ] {
+                        if ui.add(icon.button(label)).clicked() {
                             let transform = if is_camera {
                                 camera_placement(*self.camera)
                             } else {
@@ -2382,7 +2613,10 @@ impl EditorViewer<'_> {
                     }
                     for (name, primitive) in primitive_palette() {
                         if ui
-                            .add_enabled(!self.document.is_read_only(), egui::Button::new(name))
+                            .add_enabled(
+                                !self.document.is_read_only(),
+                                primitive_icon(&primitive).button(name),
+                            )
                             .clicked()
                         {
                             match self
@@ -2409,19 +2643,44 @@ impl EditorViewer<'_> {
             .show(ui, |ui| match snapshots {
                 Ok(snapshots) => {
                     let background = explorer_tree_background(ui, "scene-tree-background");
+                    let environment = self.scene_environment_tree(ui, expand_environment);
                     let (root, dropped) =
                         ui.dnd_drop_zone::<SceneTreeDrag, _>(egui::Frame::NONE, |ui| {
-                            render_scene_hierarchy(
-                                ui,
-                                &snapshots,
-                                None,
-                                self.document.selected(),
-                                !self.document.is_read_only() && !self.playing,
-                                self.gizmo.space,
-                            )
+                            let mut result = SceneTreeResponse::default();
+                            let mut workspace_clicked = false;
+                            let mut workspace =
+                                egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    ui.ctx(),
+                                    ui.make_persistent_id("scene-workspace"),
+                                    true,
+                                )
+                                .show_header(ui, |ui| {
+                                    workspace_clicked = ui
+                                        .add(Icon::Globe.button("Workspace").frame(false))
+                                        .clicked();
+                                });
+                            if workspace_clicked {
+                                workspace.toggle();
+                            }
+                            workspace.body(|ui| {
+                                result = render_scene_hierarchy(
+                                    ui,
+                                    &snapshots,
+                                    None,
+                                    self.document.selected(),
+                                    !self.document.is_read_only() && !self.playing,
+                                    self.gizmo.space,
+                                );
+                            });
+                            result
                         });
-                    let dropped =
-                        dropped.or_else(|| background.dnd_release_payload::<SceneTreeDrag>());
+                    let dropped = dropped.or_else(|| {
+                        if environment.contains_pointer() {
+                            None
+                        } else {
+                            background.dnd_release_payload::<SceneTreeDrag>()
+                        }
+                    });
                     background.context_menu(|ui| {
                         let enabled = !self.playing
                             && !self.document.is_read_only()
@@ -2430,7 +2689,7 @@ impl EditorViewer<'_> {
                                     .is_some()
                             });
                         if ui
-                            .add_enabled(enabled, egui::Button::new("Paste at Scene Root"))
+                            .add_enabled(enabled, egui::Button::new("Paste into Workspace"))
                             .clicked()
                         {
                             self.apply_scene_tree_action(ui, SceneTreeAction::Paste(None));
@@ -2439,6 +2698,7 @@ impl EditorViewer<'_> {
                     });
                     if let Some(id) = root.inner.clicked {
                         self.document.select(Some(id));
+                        *self.environment_selection = None;
                         self.request_preview = true;
                     }
                     if let Some(action) = root.inner.action {
@@ -2466,6 +2726,84 @@ impl EditorViewer<'_> {
             });
     }
 
+    fn add_environment_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let env = self.document.world().environment();
+        let can_edit = !self.document.is_read_only() && !self.playing;
+        for entry in [EnvironmentEntry::Clouds, EnvironmentEntry::Wind] {
+            if entry.is_present(env)
+                || !ui
+                    .add_enabled(can_edit, entry.icon().button(entry.name()))
+                    .clicked()
+            {
+                continue;
+            }
+            let mut env = env.clone();
+            if entry == EnvironmentEntry::Wind {
+                env.wind = Some(engine_world::SceneWind::default());
+            } else {
+                env.clouds_added = true;
+                env.clouds_enabled = true;
+            }
+            ui.close();
+            if self.apply_environment(env) {
+                self.select_environment(entry);
+                return true;
+            }
+            return false;
+        }
+        false
+    }
+
+    fn scene_environment_tree(&mut self, ui: &mut egui::Ui, expand: bool) -> egui::Response {
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id("scene-environment"),
+            true,
+        );
+        if expand {
+            state.set_open(true);
+        }
+        let (_, header, body) = state
+            .show_header(ui, |ui| {
+                self.environment_row(ui, EnvironmentEntry::Environment);
+            })
+            .body(|ui| {
+                for entry in [
+                    EnvironmentEntry::Sky,
+                    EnvironmentEntry::Fog,
+                    EnvironmentEntry::Clouds,
+                    EnvironmentEntry::Wind,
+                ] {
+                    if entry.is_present(self.document.world().environment()) {
+                        self.environment_row(ui, entry);
+                    }
+                }
+            });
+        if let Some(body) = body {
+            header.response.union(body.response)
+        } else {
+            header.response
+        }
+    }
+
+    fn environment_row(&mut self, ui: &mut egui::Ui, entry: EnvironmentEntry) {
+        let selected =
+            *self.environment_selection == Some(entry) && self.document.selected().is_none();
+        if ui
+            .add(entry.icon().button(entry.name()).selected(selected))
+            .clicked()
+        {
+            self.select_environment(entry);
+        }
+    }
+
+    fn select_environment(&mut self, entry: EnvironmentEntry) {
+        self.document.select(None);
+        *self.environment_selection = Some(entry);
+        self.ui_designer.properties_active = false;
+        self.request_preview = true;
+    }
+
     fn apply_scene_tree_action(&mut self, ui: &egui::Ui, action: SceneTreeAction) {
         if let SceneTreeAction::Space(entity, space) = action {
             self.document.select(Some(entity));
@@ -2477,10 +2815,31 @@ impl EditorViewer<'_> {
             return;
         }
         let clipboard_id = egui::Id::new("scene-clipboard");
+        let reload_effect_models = matches!(
+            &action,
+            SceneTreeAction::EffectPreset(..) | SceneTreeAction::EffectFile(..)
+        );
         let result = match action {
             SceneTreeAction::TextureFiles(entity, paths) => {
                 self.assign_texture_files(entity, &paths);
                 return;
+            }
+            SceneTreeAction::EffectPreset(entity, asset) => self
+                .document
+                .add_effect_asset(&asset, Some(entity))
+                .map(|_| ()),
+            SceneTreeAction::EffectFile(entity, path) => {
+                match effects::load_effect_asset(self.project_root, &path) {
+                    Ok(asset) => self
+                        .document
+                        .add_effect_asset(&asset, Some(entity))
+                        .map(|_| ()),
+                    Err(error) => {
+                        self.console
+                            .push(simple_console(Severity::Error, "effects.asset", error));
+                        return;
+                    }
+                }
             }
             SceneTreeAction::Rename(entity, name) => self.document.set_name(entity, name),
             SceneTreeAction::Delete(entity) => self.document.delete_tree(entity),
@@ -2518,6 +2877,10 @@ impl EditorViewer<'_> {
             }
             SceneTreeAction::Space(_, _) => Ok(()),
         };
+        if result.is_ok() && reload_effect_models {
+            self.model_assets
+                .extend(load_project_model_assets(self.project_root));
+        }
         match result {
             Ok(()) => self.request_preview = true,
             Err(error) => self.console.push(simple_console(
@@ -2630,6 +2993,13 @@ impl EditorViewer<'_> {
     fn apply_project_file_action(&mut self, ui: &egui::Ui, action: Option<ProjectFileAction>) {
         let can_edit = !self.document.is_read_only() && !self.playing;
         match action {
+            Some(ProjectFileAction::Open(path))
+                if path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("material")) =>
+            {
+                self.open_material(ui.ctx(), self.project_root.join(path));
+            }
             Some(ProjectFileAction::Open(path)) => self.open_project_script(&path),
             Some(action @ ProjectFileAction::EditUi(_)) if can_edit => {
                 *self.project_file_action = Some(action);
@@ -2783,14 +3153,21 @@ impl EditorViewer<'_> {
         reason = "keep conditional inspector controls and their authoring actions together"
     )]
     fn inspector_contents(&mut self, ui: &mut egui::Ui) {
-        self.environment_inspector(ui);
         let Some(entity) = self.document.selected() else {
+            if let Some(mut entry) = *self.environment_selection {
+                if !entry.is_present(self.document.world().environment()) {
+                    entry = EnvironmentEntry::Environment;
+                    *self.environment_selection = Some(entry);
+                }
+                self.environment_inspector(ui, entry);
+                return;
+            }
             ui.vertical_centered(|ui| {
                 ui.add_space(48.0);
                 ui.label(egui::RichText::new("Nothing selected").heading());
                 ui.label(
                     egui::RichText::new(
-                        "Choose an entity in the Project panel to edit its properties.",
+                        "Select an object in the viewport or Scene Explorer to edit its properties.",
                     )
                     .color(ui.visuals().weak_text_color()),
                 );
@@ -2810,9 +3187,20 @@ impl EditorViewer<'_> {
             snapshot.local_transform.scale = live.scale.into();
             snapshot.part_attributes = live.part_attributes;
             snapshot.scripts.clone_from(&live.scripts);
+            snapshot.effect.clone_from(&live.effect);
         }
+        ui.strong("Object");
         let mut name = snapshot.name.clone().unwrap_or_else(|| "Entity".into());
-        if ui.text_edit_singleline(&mut name).changed()
+        let name_changed = property_table(ui, "object", |ui| {
+            let changed = property_row(ui, "Name", |ui| {
+                ui.text_edit_singleline(&mut name).changed()
+            });
+            property_row(ui, "ID", |ui| {
+                ui.label(egui::RichText::new(entity.to_string()).monospace().small());
+            });
+            changed
+        });
+        if name_changed
             && !self.document.is_read_only()
             && let Err(error) = self.document.set_name(entity, name)
         {
@@ -2822,25 +3210,18 @@ impl EditorViewer<'_> {
                 error.to_string(),
             ));
         }
-        ui.label(
-            egui::RichText::new(entity.to_string())
-                .monospace()
-                .small()
-                .color(ui.visuals().weak_text_color()),
-        );
         let mut transform = snapshot.local_transform;
         let mut translation = transform.translation.to_array();
         let mut rotation = rotation_degrees(transform.rotation);
         let mut scale = transform.scale.to_array();
-        ui.add_space(4.0);
-        let (changed, rotation_changed, scale_changed) =
-            ui_theme::component_card(ui, "Transform", |ui| {
-                let changed = transform_vector_row(ui, "Position", &mut translation, 0.1);
-                let rotation_changed = transform_vector_row(ui, "Rotation", &mut rotation, 0.5);
-                let scale_changed = transform_vector_row(ui, "Scale", &mut scale, 0.05);
-                (changed, rotation_changed, scale_changed)
-            })
-            .inner;
+        ui.separator();
+        ui.strong("Transform");
+        let (changed, rotation_changed, scale_changed) = property_table(ui, "transform", |ui| {
+            let changed = transform_vector_row(ui, "Position", &mut translation, 0.1);
+            let rotation_changed = transform_vector_row(ui, "Rotation", &mut rotation, 0.5);
+            let scale_changed = transform_vector_row(ui, "Scale", &mut scale, 0.05);
+            (changed, rotation_changed, scale_changed)
+        });
         if changed && !self.document.is_read_only() {
             transform.translation = translation.into();
             if let Err(error) = self.document.set_transform(entity, transform) {
@@ -2878,7 +3259,9 @@ impl EditorViewer<'_> {
             {
                 self.request_preview = true;
             }
-            if edit_camera(ui, &mut camera) && !self.document.is_read_only() {
+            if property_table(ui, "camera", |ui| edit_camera(ui, &mut camera))
+                && !self.document.is_read_only()
+            {
                 match self.document.set_camera(entity, camera) {
                     Ok(()) => self.request_preview = true,
                     Err(error) => self.console.push(simple_console(
@@ -2892,8 +3275,28 @@ impl EditorViewer<'_> {
         if let Some(mut light) = snapshot.light {
             ui.separator();
             ui_theme::section(ui, "Light", "Scene illumination");
-            if edit_light(ui, &mut light) && !self.document.is_read_only() {
+            if property_table(ui, "light", |ui| edit_light(ui, &mut light))
+                && !self.document.is_read_only()
+            {
                 match self.document.set_light(entity, light) {
+                    Ok(()) => self.request_preview = true,
+                    Err(error) => self.console.push(simple_console(
+                        Severity::Error,
+                        "inspector",
+                        error.to_string(),
+                    )),
+                }
+            }
+            ui.label("Directional and spot lights shine along local +Z.");
+            ui.label("Intensity 0 turns this light off. Up to 32 lights per scene.");
+            ui.label("Shadow casting is not supported yet.");
+        }
+        if let Some(mut highlight) = snapshot.highlight {
+            ui.separator();
+            ui.strong("Highlight");
+            let changed = property_table(ui, "highlight", |ui| edit_highlight(ui, &mut highlight));
+            if changed && !self.document.is_read_only() {
+                match self.document.set_highlight(entity, highlight) {
                     Ok(()) => self.request_preview = true,
                     Err(error) => self.console.push(simple_console(
                         Severity::Error,
@@ -2904,40 +3307,76 @@ impl EditorViewer<'_> {
             }
         }
         if snapshot.primitive.is_some() || snapshot.mesh.is_some() {
+            ui.separator();
+            ui.strong("Part attributes");
             let mut attributes = snapshot.part_attributes;
-            ui.label("Color");
-            let mut color = attributes.color;
-            let mut attributes_changed =
-                ui.color_edit_button_rgba_unmultiplied(&mut color).changed();
-            attributes.color = color;
-            attributes_changed |= ui
-                .checkbox(&mut attributes.can_touch, "Can touch")
-                .on_hover_text("Enables clicks, taps and collision event subscriptions. Does not affect solid response.")
-                .changed();
-            attributes_changed |= ui
-                .checkbox(&mut attributes.can_collide, "Can collide")
-                .on_hover_text("Built-in primitives collide in Play when both objects enable this.")
-                .changed();
-            attributes_changed |= ui
-                .checkbox(&mut attributes.anchored, "Anchored")
-                .on_hover_text(
-                    "Prevents gravity and collision response from moving this primitive in Play.",
+            let attributes_changed = property_table(ui, "part-attributes", |ui| {
+                let mut changed = property_row(ui, "Color", |ui| {
+                    ui.color_edit_button_rgba_unmultiplied(&mut attributes.color)
+                        .changed()
+                });
+                changed |= property_widget(
+                    ui,
+                    "Visibility layer mask",
+                    egui::DragValue::new(&mut attributes.visibility_layers),
                 )
                 .changed();
-            attributes_changed |= ui
-                .add(
-                    egui::DragValue::new(&mut attributes.friction)
-                        .range(0.0..=10.0)
-                        .speed(0.01)
-                        .prefix("Friction: "),
-                )
-                .changed();
-            ui.label(format!(
-                "Parent: {}",
-                snapshot
-                    .parent
-                    .map_or_else(|| "Scene root".into(), |id| id.to_string())
-            ));
+                for (label, value, help) in [
+                    (
+                        "Double sided",
+                        &mut attributes.double_sided,
+                        "Draws both the inside and outside of this shape.",
+                    ),
+                    (
+                        "Can touch",
+                        &mut attributes.can_touch,
+                        "Enables clicks, taps and collision event subscriptions. Does not affect solid response.",
+                    ),
+                    (
+                        "Can collide",
+                        &mut attributes.can_collide,
+                        "Built-in primitives collide in Play when both objects enable this.",
+                    ),
+                    (
+                        "Anchored",
+                        &mut attributes.anchored,
+                        "Prevents gravity and collision response from moving this primitive in Play.",
+                    ),
+                ] {
+                    changed |= property_row(ui, label, |ui| {
+                        ui.checkbox(value, "").on_hover_text(help).changed()
+                    });
+                }
+                changed |= property_row(ui, "Friction", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut attributes.friction)
+                            .range(0.0..=10.0)
+                            .speed(0.01),
+                    )
+                    .changed()
+                });
+                if snapshot.primitive.is_some() {
+                    changed |= property_widget(
+                        ui,
+                        "Wind drag",
+                        egui::DragValue::new(&mut attributes.wind_drag)
+                            .range(0.0..=10.0)
+                            .speed(0.01),
+                    )
+                    .on_hover_text(
+                        "Set above zero to let scene wind move this unanchored primitive in Play.",
+                    )
+                    .changed();
+                }
+                property_row(ui, "Parent", |ui| {
+                    ui.label(
+                        snapshot
+                            .parent
+                            .map_or_else(|| "Scene root".into(), |id| id.to_string()),
+                    );
+                });
+                changed
+            });
             if attributes_changed
                 && !self.document.is_read_only()
                 && self
@@ -2951,7 +3390,7 @@ impl EditorViewer<'_> {
         if let Some(mut primitive) = snapshot.primitive.clone() {
             ui.separator();
             ui_theme::section(ui, "Geometry", "Parametric primitive");
-            if ui_theme::property_grid(ui, |ui| edit_primitive(ui, &mut primitive)).inner
+            if property_table(ui, "geometry", |ui| edit_primitive(ui, &mut primitive))
                 && !self.document.is_read_only()
             {
                 match self.document.set_primitive(entity, primitive) {
@@ -2969,106 +3408,323 @@ impl EditorViewer<'_> {
                     .color(ui.visuals().weak_text_color()),
             );
         }
+        self.material_inspector(ui, &snapshot);
         self.texture_inspector(ui, &snapshot);
+        self.effect_inspector(ui, &snapshot);
         self.script_inspector(ui, entity, snapshot.scripts);
     }
 
-    fn environment_inspector(&mut self, ui: &mut egui::Ui) {
+    fn environment_inspector(&mut self, ui: &mut egui::Ui, entry: EnvironmentEntry) {
         let mut env = self.document.world().environment().clone();
-        let before = env.clone();
-        ui.collapsing("Scene sky & atmosphere", |ui| {
-            ui.add_enabled_ui(!self.document.is_read_only(), |ui| {
-                ui.checkbox(&mut env.enabled, "Enable scene environment");
-                ui.label("Sky image (2:1 panorama: HDR, PNG, JPEG, TGA)");
-                ui.label(if env.sky_image.is_empty() {
-                    "Solid sky color"
-                } else {
-                    &env.sky_image
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Choose image…").clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .set_directory(self.document.project().root())
-                            .add_filter("Sky panorama", &["hdr", "png", "jpg", "jpeg", "tga"])
-                            .pick_file()
-                    {
-                        let root = self.document.project().root().canonicalize();
-                        let chosen = path.canonicalize();
-                        match root.and_then(|root| chosen.map(|path| (root, path))) {
-                            Ok((root, path)) if path.starts_with(&root) => {
-                                env.sky_image = path
-                                    .strip_prefix(root)
-                                    .unwrap()
-                                    .to_string_lossy()
-                                    .replace('\\', "/");
-                            }
-                            _ => self.console.push(simple_console(
-                                Severity::Error,
-                                "scene.environment",
-                                "Copy the sky image into your project folder first.",
-                            )),
-                        }
-                    }
-                    if ui.button("Clear image").clicked() {
-                        env.sky_image.clear();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Sky color");
-                    ui.color_edit_button_rgb(&mut env.sky_color);
-                });
-                ui.add(
-                    egui::Slider::new(&mut env.rotation_degrees, -180.0..=180.0)
-                        .text("Sky rotation"),
-                );
-                ui.add(
-                    egui::Slider::new(&mut env.exposure, -10.0..=10.0).text("Sky exposure (stops)"),
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Ambient color");
-                    ui.color_edit_button_rgb(&mut env.ambient_color);
-                });
-                ui.add(
-                    egui::Slider::new(&mut env.ambient_intensity, 0.0..=5.0)
-                        .text("Ambient intensity"),
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Sun color");
-                    ui.color_edit_button_rgb(&mut env.sun_color);
-                });
-                ui.add(egui::Slider::new(&mut env.sun_intensity, 0.0..=10.0).text("Sun intensity"));
-                ui.label("Direction towards sun (X, Y, Z)");
-                ui.horizontal(|ui| {
-                    for v in &mut env.sun_direction {
-                        ui.add(egui::DragValue::new(v).speed(0.01).range(-1.0..=1.0));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Haze color");
-                    ui.color_edit_button_rgb(&mut env.haze_color);
-                });
-                ui.add(egui::Slider::new(&mut env.haze_density, 0.0..=0.1).text("Haze density"));
-                ui.add(
-                    egui::DragValue::new(&mut env.haze_start)
-                        .speed(1.0)
-                        .range(0.0..=100_000.0)
-                        .prefix("Haze starts at "),
-                );
-                if ui.button("Reset environment").clicked() {
-                    env = engine_world::SceneEnvironment::default();
+        ui.heading(entry.name());
+        ui.add_enabled_ui(!self.document.is_read_only(), |ui| match entry {
+            EnvironmentEntry::Environment => Self::environment_settings(ui, &mut env),
+            EnvironmentEntry::Sky => self.sky_inspector(ui, &mut env),
+            EnvironmentEntry::Fog => Self::fog_inspector(ui, &mut env),
+            EnvironmentEntry::Clouds => Self::cloud_inspector(ui, &mut env),
+            EnvironmentEntry::Wind => {
+                if let Some(wind) = &mut env.wind {
+                    Self::wind_inspector(ui, wind);
                 }
+            }
+        });
+        if &env != self.document.world().environment() {
+            self.apply_environment(env);
+        }
+    }
+
+    fn wind_inspector(ui: &mut egui::Ui, wind: &mut engine_world::SceneWind) {
+        property_table(ui, "wind", |ui| {
+            property_widget(
+                ui,
+                "Enable wind",
+                egui::Checkbox::new(&mut wind.enabled, ""),
+            );
+            property_row(ui, "Strength", |ui| {
+                let [minimum, maximum] = &mut wind.strength;
+                ui.add_enabled_ui(wind.enabled, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::DragValue::new(minimum)
+                                .range(0.0..=*maximum)
+                                .speed(0.1)
+                                .suffix(" m/s"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(maximum)
+                                .range(*minimum..=100.0)
+                                .speed(0.1)
+                                .suffix(" m/s"),
+                        );
+                    });
+                });
+            });
+            property_row(ui, "Direction", |ui| {
+                ui.add_enabled_ui(wind.enabled, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for bearing in &mut wind.direction {
+                            ui.add(
+                                egui::DragValue::new(bearing)
+                                    .range(0.0..=360.0)
+                                    .speed(0.5)
+                                    .suffix("°"),
+                            );
+                        }
+                    });
+                });
             });
         });
-        if before != env {
-            match self.document.set_environment(env) {
-                Ok(()) => self.request_preview = true,
-                Err(error) => self.console.push(simple_console(
+        ui.weak("Use equal endpoints for steady wind. Direction runs clockwise from −Z toward +X.");
+    }
+
+    fn apply_environment(&mut self, env: engine_world::SceneEnvironment) -> bool {
+        match self.document.set_environment(env) {
+            Ok(()) => {
+                self.request_preview = true;
+                true
+            }
+            Err(error) => {
+                self.console.push(simple_console(
                     Severity::Error,
                     "scene.environment",
                     error.to_string(),
-                )),
+                ));
+                false
             }
         }
+    }
+
+    fn environment_settings(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
+        property_table(ui, "environment-enabled", |ui| {
+            property_widget(
+                ui,
+                "Enable custom environment",
+                egui::Checkbox::new(&mut env.enabled, ""),
+            );
+        });
+        Self::time_inspector(ui, env);
+        property_table(ui, "environment-lighting", |ui| {
+            property_row(ui, "Ambient color", |ui| {
+                ui.color_edit_button_rgb(&mut env.ambient_color)
+            });
+            property_widget(
+                ui,
+                "Ambient intensity",
+                egui::Slider::new(&mut env.ambient_intensity, 0.0..=5.0),
+            );
+            property_row(ui, "Sun color", |ui| {
+                ui.color_edit_button_rgb(&mut env.sun_color)
+            });
+            property_widget(
+                ui,
+                "Sun intensity",
+                egui::Slider::new(&mut env.sun_intensity, 0.0..=10.0),
+            );
+            property_row(ui, "Direction towards sun", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (axis, value) in ["X ", "Y ", "Z "].into_iter().zip(&mut env.sun_direction)
+                    {
+                        ui.add(
+                            egui::DragValue::new(value)
+                                .speed(0.01)
+                                .range(-1.0..=1.0)
+                                .prefix(axis),
+                        );
+                    }
+                });
+            });
+        });
+        if ui.button("Reset environment").clicked() {
+            *env = engine_world::SceneEnvironment::default();
+        }
+    }
+
+    fn sky_inspector(&mut self, ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
+        property_table(ui, "sky", |ui| {
+            let mut show_sky = !env.sky_hidden;
+            property_widget(ui, "Show sky", egui::Checkbox::new(&mut show_sky, ""));
+            env.sky_hidden = !show_sky;
+            property_widget(
+                ui,
+                "Use daylight sky without an image",
+                egui::Checkbox::new(&mut env.sky_procedural, ""),
+            )
+            .on_hover_text(
+                "Applies when the custom environment is enabled and no image is selected.",
+            );
+            self.sky_image_picker(ui, "Sky image (day)", &mut env.sky_image);
+            property_row(ui, "Sky color", |ui| {
+                ui.color_edit_button_rgb(&mut env.sky_color)
+            });
+            property_widget(
+                ui,
+                "Sky rotation",
+                egui::Slider::new(&mut env.rotation_degrees, -180.0..=180.0),
+            );
+            property_widget(
+                ui,
+                "Sky exposure (stops)",
+                egui::Slider::new(&mut env.exposure, -10.0..=10.0),
+            );
+            if env.time.enabled {
+                property_widget(
+                    ui,
+                    "Sky turns per day",
+                    egui::DragValue::new(&mut env.time.sky_turns_per_day).range(-8..=8),
+                );
+                self.sky_image_picker(ui, "Night sky (00:00)", &mut env.time.night_image);
+                self.sky_image_picker(ui, "Sunrise sky (06:00)", &mut env.time.sunrise_image);
+                self.sky_image_picker(ui, "Sunset sky (18:00)", &mut env.time.sunset_image);
+            }
+        });
+    }
+
+    fn fog_inspector(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
+        property_table(ui, "fog", |ui| {
+            property_row(ui, "Fog color", |ui| {
+                ui.color_edit_button_rgb(&mut env.haze_color)
+            });
+            property_widget(
+                ui,
+                "Fog density",
+                egui::Slider::new(&mut env.haze_density, 0.0..=0.1),
+            );
+            property_widget(
+                ui,
+                "Fog starts at",
+                egui::DragValue::new(&mut env.haze_start)
+                    .speed(1.0)
+                    .range(0.0..=100_000.0),
+            );
+        });
+    }
+
+    fn time_inspector(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
+        ui.collapsing("Time Settings", |ui| {
+            property_table(ui, "time", |ui| {
+                let time = &mut env.time;
+                if property_widget(
+                    ui,
+                    "Enable day/night cycle",
+                    egui::Checkbox::new(&mut time.enabled, ""),
+                )
+                .changed()
+                    && time.enabled
+                {
+                    env.enabled = true;
+                }
+                property_row(ui, "Start hour", |ui| {
+                    ui.add_enabled(
+                        time.enabled,
+                        egui::Slider::new(&mut time.start_hour, 0.0..=24.0).step_by(1.0 / 60.0),
+                    )
+                    .on_hover_text("Scrub to preview the sky and lighting in the editor.");
+                });
+                property_row(ui, "Full day duration", |ui| {
+                    ui.add_enabled(
+                        time.enabled,
+                        egui::DragValue::new(&mut time.cycle_seconds)
+                            .range(1.0..=86_400.0)
+                            .speed(1.0)
+                            .suffix(" s"),
+                    );
+                });
+            });
+        });
+    }
+
+    fn sky_image_picker(&mut self, ui: &mut egui::Ui, label: &str, image: &mut String) {
+        property_row(ui, label, |ui| {
+            ui.label(if image.is_empty() {
+                "No image selected"
+            } else {
+                image.as_str()
+            });
+            ui.horizontal_wrapped(|ui| {
+                let root = self.document.project().root();
+                if ui.button("Choose image…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_directory(root)
+                        .add_filter("2:1 sky panorama", &["hdr", "png", "jpg", "jpeg", "tga"])
+                        .pick_file()
+                {
+                    let selected = root.canonicalize().and_then(|root| {
+                        path.canonicalize().and_then(|path| {
+                            path.strip_prefix(root)
+                                .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+                                .map_err(std::io::Error::other)
+                        })
+                    });
+                    let result = selected
+                        .map_err(|_| {
+                            "Copy the sky image into your project folder first.".to_owned()
+                        })
+                        .and_then(|relative| {
+                            textures::validate_sky_panorama(&path)?;
+                            Ok(relative)
+                        });
+                    match result {
+                        Ok(relative) => *image = relative,
+                        Err(error) => self.console.push(simple_console(
+                            Severity::Error,
+                            "scene.environment",
+                            error,
+                        )),
+                    }
+                }
+                if ui
+                    .add_enabled(!image.is_empty(), egui::Button::new("Clear image"))
+                    .clicked()
+                {
+                    image.clear();
+                }
+            });
+        });
+    }
+
+    fn cloud_inspector(ui: &mut egui::Ui, env: &mut engine_world::SceneEnvironment) {
+        property_table(ui, "clouds", |ui| {
+            if property_widget(
+                ui,
+                "Enable clouds",
+                egui::Checkbox::new(&mut env.clouds_enabled, ""),
+            )
+            .changed()
+            {
+                env.clouds_added = true;
+            }
+            property_row(ui, "Coverage", |ui| {
+                ui.add_enabled(
+                    env.clouds_enabled,
+                    egui::Slider::new(&mut env.cloud_coverage, 0.0..=1.0),
+                );
+            });
+            property_row(ui, "Density", |ui| {
+                ui.add_enabled(
+                    env.clouds_enabled,
+                    egui::Slider::new(&mut env.cloud_density, 0.0..=4.0),
+                );
+            });
+            for (label, value, range) in [
+                (
+                    "Base altitude",
+                    &mut env.cloud_altitude,
+                    -100_000.0..=100_000.0,
+                ),
+                ("Thickness", &mut env.cloud_thickness, 1.0..=20_000.0),
+                ("Cloud size", &mut env.cloud_scale, 1.0..=20_000.0),
+            ] {
+                property_row(ui, label, |ui| {
+                    ui.add_enabled(
+                        env.clouds_enabled,
+                        egui::DragValue::new(value)
+                            .speed(1.0)
+                            .range(range)
+                            .suffix(" u"),
+                    );
+                });
+            }
+        });
     }
 
     fn script_inspector(
@@ -3091,10 +3747,15 @@ impl EditorViewer<'_> {
         let mut attach = None;
         let mut changed = false;
         ui.menu_button("+ Add Component", |ui| {
-            if available_scripts.is_empty() {
-                ui.weak("Create a script from the Script menu first");
+            let components = available_scripts.iter().filter(|entry| {
+                entry
+                    .language
+                    .supports_scope(ScriptScope::Component, &entry.relative_path)
+            });
+            if components.clone().next().is_none() {
+                ui.weak("Create an object script from the Programming menu first");
             }
-            for entry in &available_scripts {
+            for entry in components {
                 let label = entry.relative_path.display().to_string();
                 let already_attached = scripts.iter().any(|script| script.script_id == entry.id);
                 if ui
@@ -3110,21 +3771,20 @@ impl EditorViewer<'_> {
             scripts.push(ScriptComponent::new(script_id));
             changed = true;
         }
-        for script in &mut scripts {
-            ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut script.enabled, "Enabled").changed();
-                ui.label(script_links::script_label(
-                    &available_scripts,
-                    script.script_id,
-                ))
-                .on_hover_text(script.script_id.to_string());
-            });
-            for (name, value) in &mut script.properties {
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    changed |= edit_engine_value(ui, value);
+        for (index, script) in scripts.iter_mut().enumerate() {
+            ui.strong(script_links::script_label(
+                &available_scripts,
+                script.script_id,
+            ))
+            .on_hover_text(script.script_id.to_string());
+            property_table(ui, ("script", script.script_id, index), |ui| {
+                changed |= property_row(ui, "Enabled", |ui| {
+                    ui.checkbox(&mut script.enabled, "").changed()
                 });
-            }
+                for (name, value) in &mut script.properties {
+                    changed |= property_row(ui, name.as_str(), |ui| edit_engine_value(ui, value));
+                }
+            });
         }
         if changed
             && !self.document.is_read_only()
@@ -3240,27 +3900,22 @@ impl EditorViewer<'_> {
 }
 
 fn transform_vector_row(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> bool {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [58.0, ui.spacing().interact_size.y],
-            egui::Label::new(egui::RichText::new(label).color(ui.visuals().weak_text_color())),
-        );
-        let available = ui.available_width();
-        let field_width = ((available - ui.spacing().item_spacing.x * 2.0) / 3.0).max(42.0);
-        let mut changed = false;
-        for (index, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
-            changed |= ui
-                .add_sized(
-                    [field_width, ui.spacing().interact_size.y],
-                    egui::DragValue::new(&mut values[index])
-                        .prefix(format!("{axis} "))
-                        .speed(speed),
-                )
-                .changed();
-        }
-        changed
+    property_row(ui, label, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut changed = false;
+            for (axis, value) in ["X", "Y", "Z"].into_iter().zip(values) {
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(value)
+                            .prefix(format!("{axis} "))
+                            .speed(speed),
+                    )
+                    .changed();
+            }
+            changed
+        })
+        .inner
     })
-    .inner
 }
 
 #[derive(Clone, Copy)]
@@ -3300,31 +3955,54 @@ mod gizmo_drag_tests {
     }
 }
 
-type ViewportRenderResult = (u64, Result<Option<RenderedFrame>, String>);
+type GpuParticleFeedback = (Option<u64>, Vec<(EntityId, u64)>);
+type ViewportRenderResult = (
+    u64,
+    Result<Option<RenderedFrame>, String>,
+    Option<GpuParticleFeedback>,
+);
 
 struct ViewportRenderRequest {
     sequence: u64,
     width: u32,
     height: u32,
     scene: ViewportScene,
+    effects: engine_world::effects::EffectFrame,
+}
+
+struct ViewportRendererWorker {
+    requests: SyncSender<ViewportRenderRequest>,
+    results: Receiver<ViewportRenderResult>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl ViewportRendererWorker {
+    fn shutdown(self) {
+        let Self {
+            requests,
+            results,
+            thread,
+        } = self;
+        // Unblock either channel before waiting for the worker to release the GPU device.
+        drop(requests);
+        drop(results);
+        let _ = thread.join();
+    }
 }
 
 fn spawn_viewport_renderer(
     project_root: PathBuf,
     context: egui::Context,
-) -> (
-    SyncSender<ViewportRenderRequest>,
-    Receiver<ViewportRenderResult>,
-) {
+) -> ViewportRendererWorker {
     let (request_sender, request_receiver) = mpsc::sync_channel::<ViewportRenderRequest>(1);
     let (result_sender, result_receiver) = mpsc::sync_channel(2);
-    thread::Builder::new()
+    let thread = thread::Builder::new()
         .name("editor-viewport-renderer".to_owned())
         .spawn(move || {
             let mut renderer = match SceneViewportRenderer::new(BackendRequest::Auto) {
                 Ok(renderer) => renderer,
                 Err(error) => {
-                    let _ = result_sender.send((0, Err(error.to_string())));
+                    let _ = result_sender.send((0, Err(error.to_string()), None));
                     context.request_repaint();
                     return;
                 }
@@ -3336,16 +4014,53 @@ fn spawn_viewport_renderer(
                     request = newer;
                 }
                 let result = renderer
-                    .render(request.width, request.height, &request.scene)
+                    .set_effect_frame(&request.effects)
+                    .and_then(|()| renderer.render(request.width, request.height, &request.scene))
                     .map_err(|error| error.to_string());
-                if result_sender.send((request.sequence, result)).is_err() {
+                let feedback = if matches!(&result, Ok(Some(_))) {
+                    Some((
+                        renderer.gpu_particle_context(),
+                        renderer.take_gpu_particle_acknowledgements(),
+                    ))
+                } else {
+                    None
+                };
+                if result_sender
+                    .send((request.sequence, result, feedback))
+                    .is_err()
+                {
                     break;
                 }
                 context.request_repaint();
             }
         })
         .expect("viewport renderer worker");
-    (request_sender, result_receiver)
+    ViewportRendererWorker {
+        requests: request_sender,
+        results: result_receiver,
+        thread,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn viewport_worker_shutdown_unblocks_a_pending_result_and_joins() {
+    let (requests, _request_receiver) = mpsc::sync_channel(1);
+    let (result_sender, results) = mpsc::sync_channel(0);
+    let (finished_sender, finished_receiver) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        assert!(result_sender.send((0, Ok(None), None)).is_err());
+        finished_sender.send(()).unwrap();
+    });
+
+    ViewportRendererWorker {
+        requests,
+        results,
+        thread,
+    }
+    .shutdown();
+
+    finished_receiver.try_recv().unwrap();
 }
 
 fn default_dock(workspace: &EditorWorkspace) -> Tree<EditorTab> {
@@ -3425,11 +4140,16 @@ fn panel_visibility_menu(
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "extract primitive and imported geometry under one authored camera and material contract"
+)]
 fn viewport_scene(
     document: &AuthoringDocument,
     camera: EditorCamera,
     extent: [u32; 2],
     render_world_buffer: &mut RenderWorldBuffer,
+    geometry_cache: &mut renderer_wgpu::ViewportGeometryCache,
     model_assets: &BTreeMap<AssetId, ModelArtifact>,
 ) -> ViewportScene {
     let aspect = extent[0].to_f32().unwrap_or(1.0) / extent[1].max(1).to_f32().unwrap_or(1.0);
@@ -3437,70 +4157,64 @@ fn viewport_scene(
     let render_world = render_world_buffer.extract(document.world());
     for extracted in render_world.primitives {
         let entity = extracted.entity;
-        let primitive = &extracted.primitive;
-        let Ok(generated) = primitive.mesh() else {
+        let Some((mesh_key, geometry)) = geometry_cache.primitive(&extracted.primitive) else {
             continue;
         };
-        let mesh_key = hash_value(&format!("{primitive:?}"));
-        let instance_key = hash_value(&entity.to_string());
-        let vertices = generated
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(index, position)| ViewportVertex {
-                uv: generated.tex_coords.get(index).copied().unwrap_or([0.0; 2]),
-                position: *position,
-                normal: generated
-                    .normals
-                    .get(index)
-                    .copied()
-                    .unwrap_or([0.0, 1.0, 0.0]),
-            })
-            .collect();
+        let instance_key = hash_value(&entity);
+        let attributes = document.world().part_attributes(entity).unwrap_or_default();
         meshes.push(ViewportMesh {
-            textures: document.world().resolved_textures(entity),
+            double_sided: attributes.double_sided,
+            textures: {
+                let mut textures = document.world().resolved_textures(entity);
+                textures.material = textures.material.or(extracted.material);
+                textures.visibility_layers = attributes.visibility_layers;
+                textures
+            },
             instance_key,
             mesh_key,
-            vertices,
-            indices: generated.indices,
+            geometry,
             model: extracted.transform,
-            color: document
-                .world()
-                .part_attributes(entity)
-                .unwrap_or_default()
-                .color,
+            color: attributes.color,
             selected: document.selected() == Some(entity),
+            highlight: document.world().resolved_highlight(entity),
         });
     }
     for extracted in render_world.meshes {
         let Some(model) = model_assets.get(&extracted.mesh) else {
             continue;
         };
+        let attributes = document
+            .world()
+            .part_attributes(extracted.entity)
+            .unwrap_or_default();
+        let mut textures = document.world().resolved_textures(extracted.entity);
+        textures.material = textures.material.or(extracted.material);
+        textures.visibility_layers = attributes.visibility_layers;
         for (mesh_index, imported) in model.meshes.iter().enumerate() {
-            let vertices = imported
-                .positions
-                .iter()
-                .enumerate()
-                .map(|(index, position)| ViewportVertex {
-                    uv: imported.texcoords.get(index).copied().unwrap_or([0.0; 2]),
-                    position: *position,
-                    normal: imported
-                        .normals
-                        .get(index)
-                        .copied()
-                        .unwrap_or([0.0, 1.0, 0.0]),
-                })
-                .collect();
-            let textures = document.world().resolved_textures(extracted.entity);
-            let color = if textures
-                .maps
-                .contains_key(&engine_world::TextureMap::BaseColor)
+            let mesh_key = hash_value(&("editor-model", extracted.mesh, mesh_index));
+            let geometry = geometry_cache.mesh(mesh_key, || {
+                let vertices = imported
+                    .positions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, position)| ViewportVertex {
+                        uv: imported.texcoords.get(index).copied().unwrap_or([0.0; 2]),
+                        position: *position,
+                        normal: imported
+                            .normals
+                            .get(index)
+                            .copied()
+                            .unwrap_or([0.0, 1.0, 0.0]),
+                    })
+                    .collect();
+                renderer_wgpu::ViewportGeometry::new(vertices, imported.indices.clone())
+            });
+            let color = if textures.material.is_some()
+                || textures
+                    .maps
+                    .contains_key(&engine_world::TextureMap::BaseColor)
             {
-                document
-                    .world()
-                    .part_attributes(extracted.entity)
-                    .unwrap_or_default()
-                    .color
+                attributes.color
             } else {
                 model
                     .materials
@@ -3508,18 +4222,27 @@ fn viewport_scene(
                     .map_or([0.55, 0.62, 0.72, 1.0], |material| material.base_color)
             };
             meshes.push(ViewportMesh {
-                textures,
-                instance_key: hash_value(&(extracted.entity.to_string(), mesh_index)),
-                mesh_key: hash_value(&(extracted.mesh, mesh_index)),
-                vertices,
-                indices: imported.indices.clone(),
+                double_sided: attributes.double_sided,
+                textures: textures.clone(),
+                instance_key: hash_value(&(extracted.entity, mesh_index)),
+                mesh_key,
+                geometry,
                 model: extracted.transform,
                 color,
                 selected: document.selected() == Some(extracted.entity),
+                highlight: document.world().resolved_highlight(extracted.entity),
             });
         }
     }
+    geometry_cache.finish_frame();
     ViewportScene {
+        default_sky: !matches!(
+            document.project().descriptor().template,
+            engine_project::ProjectTemplate::Empty2d
+                | engine_project::ProjectTemplate::Platformer
+                | engine_project::ProjectTemplate::TopDown
+                | engine_project::ProjectTemplate::UiApplication
+        ),
         environment: document.world().environment().clone(),
         camera_position: camera.position().to_array(),
         view_projection: camera.view_projection(aspect).to_cols_array(),
@@ -3907,6 +4630,22 @@ fn hash_value(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
+fn primitive_icon(primitive: &Primitive) -> Icon {
+    match primitive {
+        Primitive::Cube { .. } => Icon::Box,
+        Primitive::RectangularPrism { .. } => Icon::Cuboid,
+        Primitive::Plane { .. } => Icon::Layers2,
+        Primitive::Sphere { .. } => Icon::Volleyball,
+        Primitive::Cylinder { .. } => Icon::Cylinder,
+        Primitive::Capsule { .. } => Icon::Pill,
+        Primitive::Cone { .. } => Icon::Cone,
+        Primitive::Torus { .. } => Icon::Donut,
+        Primitive::Rectangle2d { .. } => Icon::RectangleHorizontal,
+        Primitive::Circle2d { .. } => Icon::Circle,
+        Primitive::Polygon2d { .. } => Icon::Triangle,
+    }
+}
+
 fn primitive_palette() -> Vec<(&'static str, Primitive)> {
     vec![
         ("Cube", Primitive::Cube { size: 1.0 }),
@@ -3982,32 +4721,25 @@ fn primitive_palette() -> Vec<(&'static str, Primitive)> {
 )]
 fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
     let mut changed = false;
+    macro_rules! drag {
+        ($label:expr, $value:expr, $speed:expr) => {
+            changed |= property_row(ui, $label, |ui| {
+                ui.add(egui::DragValue::new($value).speed($speed)).changed()
+            });
+        };
+    }
     match primitive {
         Primitive::Cube { size } => {
-            changed |= ui
-                .add(egui::DragValue::new(size).prefix("Size ").speed(0.01))
-                .changed();
+            drag!("Size", size, 0.01);
         }
         Primitive::RectangularPrism { size } => {
             for (label, value) in ["Width", "Height", "Depth"].into_iter().zip(size) {
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(value)
-                            .prefix(format!("{label} "))
-                            .speed(0.01),
-                    )
-                    .changed();
+                drag!(label, value, 0.01);
             }
         }
         Primitive::Plane { size } | Primitive::Rectangle2d { size } => {
             for (label, value) in ["Width", "Height"].into_iter().zip(size) {
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(value)
-                            .prefix(format!("{label} "))
-                            .speed(0.01),
-                    )
-                    .changed();
+                drag!(label, value, 0.01);
             }
         }
         Primitive::Sphere {
@@ -4015,15 +4747,9 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
             segments,
             rings,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(radius).prefix("Radius ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(rings).prefix("Rings "))
-                .changed();
+            drag!("Radius", radius, 0.01);
+            drag!("Segments", segments, 1.0);
+            drag!("Rings", rings, 1.0);
         }
         Primitive::Cylinder {
             radius,
@@ -4035,15 +4761,9 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
             height,
             segments,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(radius).prefix("Radius ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(height).prefix("Height ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
+            drag!("Radius", radius, 0.01);
+            drag!("Height", height, 0.01);
+            drag!("Segments", segments, 1.0);
         }
         Primitive::Capsule {
             radius,
@@ -4051,18 +4771,10 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
             segments,
             rings,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(radius).prefix("Radius ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(height).prefix("Height ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(rings).prefix("Rings "))
-                .changed();
+            drag!("Radius", radius, 0.01);
+            drag!("Height", height, 0.01);
+            drag!("Segments", segments, 1.0);
+            drag!("Rings", rings, 1.0);
         }
         Primitive::Torus {
             major_radius,
@@ -4070,45 +4782,25 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
             segments,
             sides,
         } => {
-            changed |= ui
-                .add(
-                    egui::DragValue::new(major_radius)
-                        .prefix("Major radius ")
-                        .speed(0.01),
-                )
-                .changed();
-            changed |= ui
-                .add(
-                    egui::DragValue::new(minor_radius)
-                        .prefix("Minor radius ")
-                        .speed(0.01),
-                )
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(sides).prefix("Sides "))
-                .changed();
+            drag!("Major radius", major_radius, 0.01);
+            drag!("Minor radius", minor_radius, 0.01);
+            drag!("Segments", segments, 1.0);
+            drag!("Sides", sides, 1.0);
         }
         Primitive::Circle2d { radius, segments } => {
-            changed |= ui
-                .add(egui::DragValue::new(radius).prefix("Radius ").speed(0.01))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(segments).prefix("Segments "))
-                .changed();
+            drag!("Radius", radius, 0.01);
+            drag!("Segments", segments, 1.0);
         }
         Primitive::Polygon2d { points } => {
             for (index, point) in points.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(format!("Point {}", index + 1));
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut point[0]).prefix("X ").speed(0.01))
-                        .changed();
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut point[1]).prefix("Y ").speed(0.01))
-                        .changed();
+                changed |= property_row(ui, format!("Point {}", index + 1), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::DragValue::new(&mut point[0]).prefix("X ").speed(0.01))
+                            .changed()
+                            | ui.add(egui::DragValue::new(&mut point[1]).prefix("Y ").speed(0.01))
+                                .changed()
+                    })
+                    .inner
                 });
             }
         }
@@ -4142,6 +4834,8 @@ struct SceneTreeDrag {
 enum SceneTreeAction {
     Rename(EntityId, String),
     TextureFiles(EntityId, Vec<PathBuf>),
+    EffectFile(EntityId, PathBuf),
+    EffectPreset(EntityId, Box<engine_world::effects::EffectAsset>),
     Copy(EntityId),
     Cut(EntityId),
     Paste(Option<EntityId>),
@@ -4162,6 +4856,38 @@ struct SceneTreeResponse {
     action: Option<SceneTreeAction>,
 }
 
+fn scene_object_icon(snapshot: &engine_world::EntitySnapshot) -> Icon {
+    use engine_world::LightKind;
+
+    if snapshot.folder {
+        Icon::Folder
+    } else if let Some(primitive) = &snapshot.primitive {
+        primitive_icon(primitive)
+    } else if snapshot.mesh.is_some() {
+        Icon::Boxes
+    } else if snapshot.camera.is_some() {
+        Icon::Video
+    } else if let Some(light) = snapshot.light {
+        match light.kind {
+            LightKind::Directional => Icon::SunDim,
+            LightKind::Point => Icon::Lightbulb,
+            LightKind::Spot => Icon::Flashlight,
+        }
+    } else if snapshot.effect_group.is_some() {
+        Icon::Group
+    } else if let Some(effect) = &snapshot.effect {
+        effects::effect_icon(&effect.kind)
+    } else if let Some(surface) = &snapshot.textures {
+        if surface.image_texture.is_some() {
+            Icon::Image
+        } else {
+            Icon::SwatchBook
+        }
+    } else {
+        Icon::Crosshair
+    }
+}
+
 fn render_scene_hierarchy(
     ui: &mut egui::Ui,
     snapshots: &[engine_world::EntitySnapshot],
@@ -4172,10 +4898,6 @@ fn render_scene_hierarchy(
 ) -> SceneTreeResponse {
     let mut result = SceneTreeResponse::default();
     for snapshot in snapshots.iter().filter(|item| item.parent == parent) {
-        let label = snapshot
-            .name
-            .clone()
-            .unwrap_or_else(|| snapshot.id.to_string());
         let has_children = snapshots
             .iter()
             .any(|item| item.parent == Some(snapshot.id));
@@ -4187,18 +4909,7 @@ fn render_scene_hierarchy(
                     snapshot.folder,
                 )
                 .show_header(ui, |ui| {
-                    if snapshot.folder {
-                        ui.add(Icon::Folder.image(ui.visuals().text_color(), 18.0));
-                    }
-                    scene_entry_row(
-                        ui,
-                        snapshot.id,
-                        &label,
-                        selected,
-                        can_edit,
-                        space,
-                        &mut result,
-                    );
+                    scene_entry_row(ui, snapshot, selected, can_edit, space, &mut result);
                 })
                 .body(|ui| {
                     let child = render_scene_hierarchy(
@@ -4220,15 +4931,7 @@ fn render_scene_hierarchy(
                     }
                 });
             } else {
-                scene_entry_row(
-                    ui,
-                    snapshot.id,
-                    &label,
-                    selected,
-                    can_edit,
-                    space,
-                    &mut result,
-                );
+                scene_entry_row(ui, snapshot, selected, can_edit, space, &mut result);
             }
         });
         let _ = drop;
@@ -4244,17 +4947,24 @@ fn render_scene_hierarchy(
 
 fn scene_entry_row(
     ui: &mut egui::Ui,
-    entity: EntityId,
-    label: &str,
+    snapshot: &engine_world::EntitySnapshot,
     selected: Option<EntityId>,
     can_edit: bool,
     space: GizmoSpace,
     result: &mut SceneTreeResponse,
 ) {
+    let entity = snapshot.id;
+    let label = snapshot.name.clone().unwrap_or_else(|| entity.to_string());
+    let icon = scene_object_icon(snapshot);
     let rename_id = ui.make_persistent_id(("scene-rename", entity));
     let editing = ui.ctx().data_mut(|data| data.get_temp::<String>(rename_id));
     if let Some(mut text) = editing {
-        let response = ui.add(egui::TextEdit::singleline(&mut text).id(rename_id));
+        let response = ui
+            .horizontal(|ui| {
+                ui.add(icon.image(ui.visuals().text_color(), 16.0));
+                ui.add(egui::TextEdit::singleline(&mut text).id(rename_id))
+            })
+            .inner;
         let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
         if escape || response.lost_focus() || ui.input(|input| input.key_pressed(egui::Key::Enter))
         {
@@ -4267,16 +4977,29 @@ fn scene_entry_row(
         }
         return;
     }
-    let response = ui
-        .selectable_label(selected == Some(entity), label)
-        .interact(egui::Sense::click_and_drag());
+    let is_selected = selected == Some(entity);
+    let response = ui.add(
+        icon.button(&label)
+            .selected(is_selected)
+            .frame_when_inactive(is_selected)
+            .frame(true)
+            .sense(egui::Sense::click_and_drag()),
+    );
     if can_edit && response.drag_started_by(egui::PointerButton::Primary) {
         response.dnd_set_drag_payload(SceneTreeDrag { entity });
     }
     if can_edit {
+        if let Some(payload) = response.dnd_release_payload::<effects::PresetDrop>() {
+            result.action = Some(SceneTreeAction::EffectPreset(
+                entity,
+                Box::new(payload.0.clone()),
+            ));
+        }
         if let Some(payload) = response.dnd_release_payload::<ViewportDrop>() {
             let paths = payload.project_paths();
-            if paths.iter().all(|p| textures::is_texture(p)) {
+            if paths.len() == 1 && paths[0].extension().is_some_and(|ext| ext == "effect") {
+                result.action = Some(SceneTreeAction::EffectFile(entity, paths[0].clone()));
+            } else if !paths.is_empty() && paths.iter().all(|p| textures::is_texture(p)) {
                 result.action = Some(SceneTreeAction::TextureFiles(entity, paths));
             }
         }
@@ -4293,47 +5016,54 @@ fn scene_entry_row(
     if response.clicked() {
         result.clicked = Some(entity);
         if can_edit {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(rename_id, label.to_owned()));
+            ui.ctx().data_mut(|data| data.insert_temp(rename_id, label));
             ui.memory_mut(|memory| memory.request_focus(rename_id));
         }
     }
     if response.secondary_clicked() {
         result.clicked = Some(entity);
     }
-    response.context_menu(|ui| {
-        for (label, action) in [
-            ("Copy", SceneTreeAction::Copy(entity)),
-            ("Cut", SceneTreeAction::Cut(entity)),
-            ("Delete", SceneTreeAction::Delete(entity)),
-        ] {
-            if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
-                result.action = Some(action);
-                ui.close();
-            }
-        }
-        let has_clipboard = ui.ctx().data_mut(|data| {
-            data.get_temp::<SceneClipboard>(egui::Id::new("scene-clipboard"))
-                .is_some()
-        });
-        if ui
-            .add_enabled(can_edit && has_clipboard, egui::Button::new("Paste"))
-            .clicked()
-        {
-            result.action = Some(SceneTreeAction::Paste(Some(entity)));
+    response.context_menu(|ui| scene_entry_menu(ui, entity, can_edit, space, result));
+}
+
+fn scene_entry_menu(
+    ui: &mut egui::Ui,
+    entity: EntityId,
+    can_edit: bool,
+    space: GizmoSpace,
+    result: &mut SceneTreeResponse,
+) {
+    for (label, action) in [
+        ("Copy", SceneTreeAction::Copy(entity)),
+        ("Cut", SceneTreeAction::Cut(entity)),
+        ("Delete", SceneTreeAction::Delete(entity)),
+    ] {
+        if ui.add_enabled(can_edit, egui::Button::new(label)).clicked() {
+            result.action = Some(action);
             ui.close();
         }
-        ui.separator();
-        for (label, value) in [
-            ("Use World Space", GizmoSpace::World),
-            ("Use Local Space", GizmoSpace::Local),
-        ] {
-            if ui.selectable_label(space == value, label).clicked() {
-                result.action = Some(SceneTreeAction::Space(entity, value));
-                ui.close();
-            }
-        }
+    }
+    let has_clipboard = ui.ctx().data_mut(|data| {
+        data.get_temp::<SceneClipboard>(egui::Id::new("scene-clipboard"))
+            .is_some()
     });
+    if ui
+        .add_enabled(can_edit && has_clipboard, egui::Button::new("Paste"))
+        .clicked()
+    {
+        result.action = Some(SceneTreeAction::Paste(Some(entity)));
+        ui.close();
+    }
+    ui.separator();
+    for (label, value) in [
+        ("Use World Space", GizmoSpace::World),
+        ("Use Local Space", GizmoSpace::Local),
+    ] {
+        if ui.selectable_label(space == value, label).clicked() {
+            result.action = Some(SceneTreeAction::Space(entity, value));
+            ui.close();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -4347,6 +5077,7 @@ enum ProjectFileAction {
     ChangeScene(PathBuf),
     RenameScene(PathBuf),
     SetStartScene(PathBuf),
+    SetLoadingScene(Option<PathBuf>),
     Refresh,
     Open(PathBuf),
     EditUi(PathBuf),
@@ -4369,19 +5100,30 @@ struct SceneRename {
     focus: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupSceneRole {
+    Start,
+    Loading,
+}
+
 fn scene_picker_entry(
     ui: &mut egui::Ui,
     path: &Path,
     selected: bool,
-    is_start: bool,
+    role: Option<StartupSceneRole>,
     can_edit: bool,
 ) -> Option<ProjectFileAction> {
+    let is_start = role == Some(StartupSceneRole::Start);
+    let is_loading = role == Some(StartupSceneRole::Loading);
     let mut action = None;
     let row = ui
         .horizontal(|ui| {
             let response = ui.selectable_label(selected, path.to_string_lossy());
             if is_start {
                 ui.weak("Start");
+            }
+            if is_loading {
+                ui.weak("Loading screen");
             }
             response
         })
@@ -4411,10 +5153,27 @@ fn scene_picker_entry(
                 ui.close();
             }
             if ui
-                .add_enabled(can_edit, egui::Button::new("Set as start scene"))
+                .add_enabled(
+                    can_edit && !is_loading,
+                    egui::Button::new("Set as start scene"),
+                )
                 .clicked()
             {
                 action = Some(ProjectFileAction::SetStartScene(path.to_path_buf()));
+                ui.close();
+            }
+            let loading_label = if is_loading {
+                "Clear loading screen"
+            } else {
+                "Set as loading screen"
+            };
+            if ui
+                .add_enabled(can_edit && !is_start, egui::Button::new(loading_label))
+                .clicked()
+            {
+                action = Some(ProjectFileAction::SetLoadingScene(
+                    (!is_loading).then(|| path.to_path_buf()),
+                ));
                 ui.close();
             }
         });
@@ -4931,14 +5690,17 @@ fn project_entry_menu(
             action = Some(ProjectFileAction::EditUi(path.to_path_buf()));
             ui.close();
         }
-        if !directory && ScriptLanguage::from_path(path).is_some() {
+        if !directory && let Some(language) = ScriptLanguage::from_path(path) {
             ui.separator();
             ui.label(egui::RichText::new("Set As").strong());
             for (label, scope) in [
                 ("Global Startup Script", ScriptScope::Global),
                 ("Scene Startup Script", ScriptScope::Scene),
                 ("Object Component Script", ScriptScope::Component),
-            ] {
+            ]
+            .into_iter()
+            .filter(|(_, scope)| language.supports_scope(*scope, path))
+            {
                 if ui
                     .add_enabled(
                         can_edit && (scope != ScriptScope::Component || has_selected_object),
@@ -4950,7 +5712,7 @@ fn project_entry_menu(
                     ui.close();
                 }
             }
-            if !has_selected_object {
+            if !has_selected_object && language.supports_scope(ScriptScope::Component, path) {
                 ui.weak("Select an object to attach an object component script");
             }
         }
@@ -5153,7 +5915,35 @@ fn delete_document_project_entry(
     if document.is_read_only() {
         return Err("Cannot delete scripts in a read-only project".into());
     }
+    let project = document.project();
+    let absolute = checked_project_path(project.root(), source, false)?;
+    if let Some(loading) = project.loading_scene_path().map_err(|e| e.to_string())?
+        && let Ok(loading) = loading.canonicalize()
+        && loading.starts_with(&absolute)
+        && document
+            .scene_path()
+            .canonicalize()
+            .is_ok_and(|active| active == loading)
+    {
+        let start = project.start_scene_path().map_err(|e| e.to_string())?;
+        if start
+            .canonicalize()
+            .is_ok_and(|start| start.starts_with(&absolute))
+        {
+            return Err(
+                "The selection includes the active loading scene and the start scene".into(),
+            );
+        }
+        let scenes = project
+            .directory(VirtualDirectory::Scenes)
+            .map_err(|e| e.to_string())?;
+        let start = start.strip_prefix(scenes).map_err(|e| e.to_string())?;
+        document.switch_scene(start).map_err(|e| e.to_string())?;
+    }
     let deleted = delete_project_entry(document.project().root(), source)?;
+    document
+        .clear_missing_loading_scene()
+        .map_err(|e| e.to_string())?;
     document
         .remove_script_links(&deleted)
         .map_err(|error| error.to_string())
@@ -5258,6 +6048,9 @@ fn copy_project_entry(root: &Path, source: &Path, destination: &Path) -> Result<
 }
 
 fn project_file_icon(path: &Path) -> egui::ImageSource<'static> {
+    if is_model_asset(path) {
+        return Icon::Boxes.source();
+    }
     match path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -5294,7 +6087,6 @@ fn project_file_icon(path: &Path) -> egui::ImageSource<'static> {
         }
         Some("rscene") => Icon::Map.source(),
         Some("png" | "jpg" | "jpeg" | "tga" | "hdr") => Icon::Image.source(),
-        Some("glb" | "gltf" | "obj") => Icon::Box.source(),
         Some("wav" | "ogg" | "oga" | "opus" | "mp3" | "aac" | "m4a" | "flac") => {
             Icon::FileMusic.source()
         }
@@ -5391,6 +6183,18 @@ fn simple_console(severity: Severity, subsystem: &str, message: impl Into<String
     }
 }
 
+fn check_script_scope(
+    language: ScriptLanguage,
+    scope: ScriptScope,
+    path: &Path,
+) -> Result<(), String> {
+    if language.supports_scope(scope, path) {
+        Ok(())
+    } else {
+        Err("Attach UI files as scene startup scripts. HTML and JavaScript also support object component attachments.".into())
+    }
+}
+
 fn attach_script_to_entity(
     document: &mut AuthoringDocument,
     entity: EntityId,
@@ -5411,6 +6215,7 @@ fn attach_script_to_entity(
         .iter()
         .find(|entry| entry.relative_path == relative)
         .ok_or_else(|| format!("{} is not a registered script asset", relative.display()))?;
+    check_script_scope(entry.language, ScriptScope::Component, &entry.relative_path)?;
     let mut scripts = document
         .world()
         .snapshot(entity)
@@ -5432,13 +6237,19 @@ fn edit_engine_value(ui: &mut egui::Ui, value: &mut EngineValue) -> bool {
         EngineValue::Number(value) => ui.add(egui::DragValue::new(value)).changed(),
         EngineValue::String(value) => ui.text_edit_singleline(value).changed(),
         EngineValue::Vec2(value) => {
-            ui.add(egui::DragValue::new(&mut value[0])).changed()
-                | ui.add(egui::DragValue::new(&mut value[1])).changed()
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::DragValue::new(&mut value[0])).changed()
+                    | ui.add(egui::DragValue::new(&mut value[1])).changed()
+            })
+            .inner
         }
         EngineValue::Vec3(value) => {
-            ui.add(egui::DragValue::new(&mut value[0])).changed()
-                | ui.add(egui::DragValue::new(&mut value[1])).changed()
-                | ui.add(egui::DragValue::new(&mut value[2])).changed()
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::DragValue::new(&mut value[0])).changed()
+                    | ui.add(egui::DragValue::new(&mut value[1])).changed()
+                    | ui.add(egui::DragValue::new(&mut value[2])).changed()
+            })
+            .inner
         }
         EngineValue::Entity(value) => {
             ui.monospace(value.map_or_else(|| "None".to_owned(), |id| id.to_string()));
@@ -5604,20 +6415,28 @@ fn camera_placement(camera: EditorCamera) -> LocalTransform {
 
 fn edit_camera(ui: &mut egui::Ui, camera: &mut engine_world::Camera) -> bool {
     let before = *camera;
-    ui.checkbox(&mut camera.active, "Active");
-    ui.add(egui::DragValue::new(&mut camera.order).prefix("Priority "));
-    ui.add(
-        egui::DragValue::new(&mut camera.zoom)
-            .range(0.01..=100.0)
-            .speed(0.05)
-            .prefix("Zoom "),
-    )
-    .on_hover_text("Optical magnification: values above 1 zoom in; values below 1 zoom out");
+    property_row(ui, "Active", |ui| ui.checkbox(&mut camera.active, ""));
+    property_widget(
+        ui,
+        "Visibility layer mask",
+        egui::DragValue::new(&mut camera.visibility_layers),
+    );
+    property_row(ui, "Priority", |ui| {
+        ui.add(egui::DragValue::new(&mut camera.order))
+    });
+    property_row(ui, "Zoom", |ui| {
+        ui.add(
+            egui::DragValue::new(&mut camera.zoom)
+                .range(0.01..=100.0)
+                .speed(0.05),
+        )
+        .on_hover_text("Optical magnification: values above 1 zoom in; values below 1 zoom out");
+    });
     let mut ortho = matches!(
         camera.projection,
         engine_world::CameraProjection::Orthographic { .. }
     );
-    if ui.checkbox(&mut ortho, "Orthographic").changed() {
+    if property_row(ui, "Orthographic", |ui| ui.checkbox(&mut ortho, "")).changed() {
         camera.projection = if ortho {
             engine_world::CameraProjection::Orthographic {
                 vertical_size: 10.0,
@@ -5635,9 +6454,10 @@ fn edit_camera(ui: &mut egui::Ui, camera: &mut engine_world::Camera) -> bool {
             far,
         } => {
             let mut degrees = vertical_fov_radians.to_degrees();
-            if ui
-                .add(egui::Slider::new(&mut degrees, 1.0..=179.0).text("Field of view (degrees)"))
-                .changed()
+            if property_row(ui, "Field of view (degrees)", |ui| {
+                ui.add(egui::Slider::new(&mut degrees, 1.0..=179.0))
+            })
+            .changed()
             {
                 *vertical_fov_radians = degrees.to_radians();
             }
@@ -5648,81 +6468,448 @@ fn edit_camera(ui: &mut egui::Ui, camera: &mut engine_world::Camera) -> bool {
             near,
             far,
         } => {
-            ui.add(
-                egui::DragValue::new(vertical_size)
-                    .range(0.01..=100_000.0)
-                    .speed(0.1)
-                    .prefix("Vertical size "),
-            );
+            property_row(ui, "Vertical size", |ui| {
+                ui.add(
+                    egui::DragValue::new(vertical_size)
+                        .range(0.01..=100_000.0)
+                        .speed(0.1),
+                )
+            });
             (near, far)
         }
     };
-    ui.add(
-        egui::DragValue::new(near)
-            .range(0.001..=(*far - 0.001).max(0.001))
-            .speed(0.01)
-            .prefix("Near clip "),
-    );
-    ui.add(
-        egui::DragValue::new(far)
-            .range((*near + 0.001)..=1_000_000.0)
-            .speed(1.0)
-            .prefix("Far clip "),
-    );
+    property_row(ui, "Near clip", |ui| {
+        ui.add(
+            egui::DragValue::new(near)
+                .range(0.001..=(*far - 0.001).max(0.001))
+                .speed(0.01),
+        )
+    });
+    property_row(ui, "Far clip", |ui| {
+        ui.add(
+            egui::DragValue::new(far)
+                .range((*near + 0.001)..=1_000_000.0)
+                .speed(1.0),
+        )
+    });
     before != *camera
+}
+
+fn edit_highlight(ui: &mut egui::Ui, highlight: &mut engine_world::Highlight) -> bool {
+    let mut changed = property_widget(
+        ui,
+        "Always on Top",
+        egui::Checkbox::new(&mut highlight.always_on_top, ""),
+    )
+    .on_hover_text("Show the Highlight through other scene geometry.")
+    .changed();
+    changed |= property_widget(
+        ui,
+        "Outline",
+        egui::Checkbox::new(&mut highlight.outline_enabled, ""),
+    )
+    .changed();
+    changed |= property_row(ui, "Outline color", |ui| {
+        ui.add_enabled_ui(highlight.outline_enabled, |ui| {
+            ui.color_edit_button_rgb(&mut highlight.outline_color)
+                .changed()
+        })
+        .inner
+    });
+    changed |= property_row(ui, "Outline transparency", |ui| {
+        ui.add_enabled(
+            highlight.outline_enabled,
+            egui::Slider::new(&mut highlight.outline_transparency, 0.0..=1.0),
+        )
+        .changed()
+    });
+    changed |= property_row(ui, "Thickness", |ui| {
+        ui.add_enabled(
+            highlight.outline_enabled,
+            egui::Slider::new(
+                &mut highlight.outline_thickness,
+                0.0..=engine_world::Highlight::MAX_OUTLINE_THICKNESS,
+            )
+            .suffix(" px"),
+        )
+        .changed()
+    });
+    changed |= property_widget(
+        ui,
+        "Fill",
+        egui::Checkbox::new(&mut highlight.fill_enabled, ""),
+    )
+    .changed();
+    changed |= property_row(ui, "Fill color", |ui| {
+        ui.add_enabled_ui(highlight.fill_enabled, |ui| {
+            ui.color_edit_button_rgb(&mut highlight.fill_color)
+                .changed()
+        })
+        .inner
+    });
+    changed
+        | property_row(ui, "Fill transparency", |ui| {
+            ui.add_enabled(
+                highlight.fill_enabled,
+                egui::Slider::new(&mut highlight.fill_transparency, 0.0..=1.0),
+            )
+            .changed()
+        })
 }
 
 fn edit_light(ui: &mut egui::Ui, light: &mut engine_world::Light) -> bool {
     let before = *light;
-    egui::ComboBox::from_label("Type")
-        .selected_text(format!("{:?}", light.kind))
-        .show_ui(ui, |ui| {
-            for kind in [
-                engine_world::LightKind::Directional,
-                engine_world::LightKind::Point,
-                engine_world::LightKind::Spot,
-            ] {
-                ui.selectable_value(&mut light.kind, kind, format!("{kind:?}"));
-            }
-        });
-    let mut color = light.color.to_array();
-    ui.horizontal(|ui| {
-        ui.label("Light color");
-        ui.color_edit_button_rgb(&mut color);
+    property_row(ui, "Type", |ui| {
+        egui::ComboBox::from_id_salt("light-type")
+            .selected_text(format!("{:?}", light.kind))
+            .show_ui(ui, |ui| {
+                for kind in [
+                    engine_world::LightKind::Directional,
+                    engine_world::LightKind::Point,
+                    engine_world::LightKind::Spot,
+                ] {
+                    ui.selectable_value(&mut light.kind, kind, format!("{kind:?}"));
+                }
+            });
     });
+    let mut color = light.color.to_array();
+    property_row(ui, "Light color", |ui| ui.color_edit_button_rgb(&mut color));
     light.color = color.into();
-    ui.add(
-        egui::DragValue::new(&mut light.intensity)
-            .range(0.0..=10000.0)
-            .speed(0.05)
-            .prefix("Intensity "),
-    );
-    if light.kind != engine_world::LightKind::Directional {
+    property_row(ui, "Intensity", |ui| {
         ui.add(
-            egui::DragValue::new(&mut light.range)
-                .range(0.01..=100_000.0)
-                .speed(0.1)
-                .prefix("Range "),
-        );
+            egui::DragValue::new(&mut light.intensity)
+                .range(0.0..=10000.0)
+                .speed(0.05),
+        )
+    });
+    if light.kind != engine_world::LightKind::Directional {
+        property_row(ui, "Range", |ui| {
+            ui.add(
+                egui::DragValue::new(&mut light.range)
+                    .range(0.01..=100_000.0)
+                    .speed(0.1),
+            )
+        });
     }
     if light.kind == engine_world::LightKind::Spot {
         let mut degrees = light.spot_outer_angle_radians.to_degrees();
-        if ui
-            .add(egui::Slider::new(&mut degrees, 1.0..=89.0).text("Cone half-angle (degrees)"))
-            .changed()
+        if property_row(ui, "Cone half-angle (degrees)", |ui| {
+            ui.add(egui::Slider::new(&mut degrees, 1.0..=89.0))
+        })
+        .changed()
         {
             light.spot_outer_angle_radians = degrees.to_radians();
         }
     }
-    ui.label("Directional and spot lights shine along local +Z.");
-    ui.label("Intensity 0 turns this light off. Up to 32 lights per scene.");
-    ui.label("Shadow casting is not supported yet.");
     before != *light
 }
 
 #[cfg(test)]
 mod explorer_tests {
     use super::*;
+
+    #[test]
+    fn model_files_and_imported_meshes_have_an_icon_distinct_from_builtin_shapes() {
+        let mesh = engine_world::EntitySnapshot {
+            mesh: Some(engine_world::Mesh {
+                asset: AssetId::new(),
+            }),
+            ..Default::default()
+        };
+        let model_icon = scene_object_icon(&mesh).source();
+        for name in ["model.obj", "model.gltf", "model.glb", "model.FBX"] {
+            assert_eq!(project_file_icon(Path::new(name)).uri(), model_icon.uri());
+        }
+
+        let mut icons = BTreeSet::from([model_icon.uri().unwrap().to_owned()]);
+        for (name, primitive) in primitive_palette() {
+            let object = engine_world::EntitySnapshot {
+                primitive: Some(primitive),
+                ..Default::default()
+            };
+            let source = scene_object_icon(&object).source();
+            assert!(icons.insert(source.uri().unwrap().to_owned()), "{name}");
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "exercise the inspector and menu interactions with the same editor viewer"
+    )]
+    fn scene_explorer_groups_scene_objects_and_opens_environment_properties() {
+        let temporary = TestProject::new();
+        let project = Project::create(
+            temporary.0.join("game"),
+            "Game",
+            engine_project::ProjectTemplate::Blank,
+        )
+        .unwrap();
+        let mut document = AuthoringDocument::open(project, false).unwrap();
+        let folder = document.add_folder(None).unwrap();
+        let root = document.project().root().to_path_buf();
+        let mut viewer = EditorViewer {
+            texture_import: &mut None,
+            document: &mut document,
+            environment_selection: &mut None,
+            project_root: &root,
+            console: &mut RuntimeConsole::default(),
+            project_tree: None,
+            project_filter: &mut String::new(),
+            preview: None,
+            preview_status: "",
+            request_preview: false,
+            playing: false,
+            can_switch_scene: true,
+            play: None,
+            play_keys: BTreeSet::new(),
+            camera: &mut EditorCamera::default(),
+            viewport_extent: &mut [640, 480],
+            gizmo: &mut GizmoSettings::default(),
+            gizmo_drag: &mut None,
+            gizmo_widget: &mut transform_widget::TransformWidget::default(),
+            scene_graph: &mut scene_graph::SceneGraph::default(),
+            effect_preview: &mut effects::EffectPreview::default(),
+            ui_designer: &mut ui_designer::UiDesigner::default(),
+            model_assets: &mut BTreeMap::new(),
+            viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
+            project_file_action: &mut None,
+        };
+        let context = egui::Context::default();
+        let time = std::cell::Cell::new(0.0);
+        let frame = |viewer: &mut EditorViewer<'_>, events, explorer| {
+            time.set(time.get() + 0.1);
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 900.0),
+                    )),
+                    time: Some(time.get()),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if explorer {
+                        viewer.scene_tree(ui);
+                    } else {
+                        viewer.inspector_contents(ui);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let properties = frame(&mut viewer, vec![], false);
+        assert!(!properties.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::epaint::Shape::Text(text)
+                if matches!(text.galley.job.text.as_str(),
+                    "Enable custom environment" | "Scene effects" | "Effect preview" | "Effects presets & assets"))
+        }));
+        let choose = |viewer: &mut EditorViewer<'_>, labels: &[&str]| {
+            let mut output = frame(viewer, vec![], true);
+            for label in labels {
+                let pos = text_position(&output, label);
+                frame(viewer, vec![egui::Event::PointerMoved(pos)], true);
+                frame(
+                    viewer,
+                    vec![pointer(pos, egui::PointerButton::Primary, true)],
+                    true,
+                );
+                frame(
+                    viewer,
+                    vec![pointer(pos, egui::PointerButton::Primary, false)],
+                    true,
+                );
+                output = frame(viewer, vec![], true);
+            }
+        };
+        let kind = engine_world::effects::EffectKind::default();
+        choose(&mut viewer, &["+ Add", "Effects", kind.name()]);
+        let selected = viewer.document.selected().unwrap();
+        let effect = viewer.document.world().snapshot(selected).unwrap();
+        assert_ne!(selected, folder);
+        assert_eq!(effect.parent, Some(folder));
+        assert_eq!(effect.effect.unwrap().kind, kind,);
+        assert!(
+            viewer
+                .document
+                .world()
+                .snapshot(folder)
+                .unwrap()
+                .effect
+                .is_none()
+        );
+
+        viewer.document.select(Some(folder));
+        choose(&mut viewer, &["+ Add", "Effects", "Presets", "Campfire"]);
+        let selected = viewer.document.selected().unwrap();
+        let group = viewer.document.world().snapshot(selected).unwrap();
+        assert_eq!(group.parent, Some(folder));
+        assert!(group.effect_group.is_some());
+        let properties = frame(&mut viewer, vec![], false);
+        text_position(&properties, "Effect preview");
+
+        choose(&mut viewer, &["Environment"]);
+        assert!(viewer.document.selected().is_none());
+        let properties = frame(&mut viewer, vec![], false);
+        text_position(&properties, "Enable custom environment");
+        assert!(!properties.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::epaint::Shape::Text(text)
+                if matches!(text.galley.job.text.as_str(), "Show sky" | "Fog color" | "Enable clouds"))
+        }));
+
+        choose(&mut viewer, &["Sky"]);
+        let properties = frame(&mut viewer, vec![], false);
+        text_position(&properties, "Show sky");
+        choose(&mut viewer, &["Fog"]);
+        let properties = frame(&mut viewer, vec![], false);
+        text_position(&properties, "Fog color");
+
+        let tree = frame(&mut viewer, vec![], true);
+        assert!(!tree.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.job.text == "Clouds")
+        }));
+        choose(&mut viewer, &["+ Add", "Clouds"]);
+        assert_eq!(
+            *viewer.environment_selection,
+            Some(EnvironmentEntry::Clouds)
+        );
+        let properties = frame(&mut viewer, vec![], false);
+        text_position(&properties, "Enable clouds");
+        assert!(viewer.document.world().environment().clouds_enabled);
+        assert!(viewer.document.undo().unwrap());
+        assert!(!viewer.document.world().environment().has_clouds());
+        frame(&mut viewer, vec![], false);
+        assert_eq!(
+            *viewer.environment_selection,
+            Some(EnvironmentEntry::Environment)
+        );
+        assert!(viewer.document.redo().unwrap());
+        assert!(viewer.document.world().environment().has_clouds());
+        choose(&mut viewer, &["+ Add", "Wind"]);
+        assert_eq!(*viewer.environment_selection, Some(EnvironmentEntry::Wind));
+        let properties = frame(&mut viewer, vec![], false);
+        text_position(&properties, "Strength");
+        text_position(&properties, "Direction");
+        assert!(viewer.document.world().environment().wind.is_some());
+
+        let light = viewer
+            .document
+            .add_camera_or_light(false, LocalTransform::IDENTITY, None)
+            .unwrap();
+        let expanded = frame(&mut viewer, vec![], true);
+        text_position(&expanded, kind.name());
+        choose(&mut viewer, &["Workspace"]);
+        let collapsed = frame(&mut viewer, vec![], true);
+        assert!(!collapsed.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::epaint::Shape::Text(text)
+                if matches!(text.galley.job.text.as_str(), "Light" | "New Folder")
+                    || text.galley.job.text == kind.name())
+        }));
+        choose(&mut viewer, &["Workspace", "Light"]);
+        assert_eq!(viewer.document.selected(), Some(light));
+        assert!(viewer.environment_selection.is_none());
+    }
+
+    #[test]
+    fn viewport_drag_looks_in_place_and_keys_fly_without_editing_the_scene() {
+        let temporary = TestProject::new();
+        let project = Project::create(
+            temporary.0.join("game"),
+            "Game",
+            engine_project::ProjectTemplate::Blank,
+        )
+        .unwrap();
+        let mut document = AuthoringDocument::open(project, false).unwrap();
+        document.add_folder(None).unwrap();
+        document.save().unwrap();
+        let root = document.project().root().to_path_buf();
+        let tree = scan_project_directory(&root, &root);
+        let mut action = None;
+        let mut viewer = EditorViewer {
+            texture_import: &mut None,
+            document: &mut document,
+            environment_selection: &mut None,
+            project_root: &root,
+            console: &mut RuntimeConsole::default(),
+            project_tree: Some(&tree),
+            project_filter: &mut String::new(),
+            preview: None,
+            preview_status: "",
+            request_preview: false,
+            playing: false,
+            can_switch_scene: true,
+            play: None,
+            play_keys: BTreeSet::new(),
+            camera: &mut EditorCamera::default(),
+            viewport_extent: &mut [640, 480],
+            gizmo: &mut GizmoSettings::default(),
+            gizmo_drag: &mut None,
+            gizmo_widget: &mut transform_widget::TransformWidget::default(),
+            scene_graph: &mut scene_graph::SceneGraph::default(),
+            effect_preview: &mut effects::EffectPreview::default(),
+            ui_designer: &mut ui_designer::UiDesigner::default(),
+            model_assets: &mut BTreeMap::new(),
+            viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
+            project_file_action: &mut action,
+        };
+        let context = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut time = 0.0;
+        let mut frame = |viewer: &mut EditorViewer<'_>, events| {
+            time += 1.0 / 60.0;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    focused: true,
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    viewer.viewport(ui, false);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        let start = egui::pos2(200.0, 200.0);
+        frame(&mut viewer, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut viewer, vec![]);
+        frame(
+            &mut viewer,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let position = viewer.camera.position();
+        let forward = viewer.camera.forward();
+        frame(
+            &mut viewer,
+            vec![egui::Event::PointerMoved(egui::pos2(280.0, 220.0))],
+        );
+        assert!(viewer.camera.position().abs_diff_eq(position, 1.0e-5));
+        assert!(!viewer.camera.forward().abs_diff_eq(forward, 0.01));
+        let forward = viewer.camera.forward();
+        frame(
+            &mut viewer,
+            vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let displacement = viewer.camera.position() - position;
+        assert!(displacement.length() > 0.0);
+        assert!(displacement.normalize().dot(forward) > 0.999);
+        assert!(viewer.request_preview);
+        assert!(!viewer.document.is_modified());
+    }
 
     #[test]
     #[allow(
@@ -5743,7 +6930,9 @@ mod explorer_tests {
         let tree = scan_project_directory(&root, &root);
         let mut action = None;
         let mut viewer = EditorViewer {
+            texture_import: &mut None,
             document: &mut document,
+            environment_selection: &mut None,
             project_root: &root,
             console: &mut RuntimeConsole::default(),
             project_tree: Some(&tree),
@@ -5762,7 +6951,9 @@ mod explorer_tests {
             gizmo_widget: &mut transform_widget::TransformWidget::default(),
             scene_graph: &mut scene_graph::SceneGraph::default(),
             ui_designer: &mut ui_designer::UiDesigner::default(),
+            effect_preview: &mut effects::EffectPreview::default(),
             model_assets: &mut BTreeMap::new(),
+            viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
             project_file_action: &mut action,
         };
         for dark in [true, false] {
@@ -5950,13 +7141,8 @@ mod explorer_tests {
             |ui| {
                 ui.menu_button("Settings", |ui| {
                     ui.menu_button("Change scene", |ui| {
-                        action = scene_picker_entry(
-                            ui,
-                            Path::new("night.scene"),
-                            false,
-                            false,
-                            can_edit,
-                        );
+                        action =
+                            scene_picker_entry(ui, Path::new("night.scene"), false, None, can_edit);
                     });
                 });
             },
@@ -6076,7 +7262,9 @@ mod explorer_tests {
         let mut action = None;
         {
             let mut viewer = EditorViewer {
+                texture_import: &mut None,
                 document: &mut document,
+                environment_selection: &mut None,
                 project_root: &root,
                 console: &mut RuntimeConsole::default(),
                 project_tree: Some(&tree),
@@ -6095,7 +7283,9 @@ mod explorer_tests {
                 gizmo_widget: &mut transform_widget::TransformWidget::default(),
                 scene_graph: &mut scene_graph::SceneGraph::default(),
                 ui_designer: &mut ui_designer::UiDesigner::default(),
+                effect_preview: &mut effects::EffectPreview::default(),
                 model_assets: &mut BTreeMap::new(),
+                viewport_geometry: &mut renderer_wgpu::ViewportGeometryCache::default(),
                 project_file_action: &mut action,
             };
             let mut frame = |time, events| {
@@ -6517,6 +7707,29 @@ mod explorer_tests {
             .unwrap()
             .manifest;
         assert!(manifest.scripts.iter().any(|entry| entry.id == stale));
+    }
+
+    #[test]
+    fn deleting_an_open_loading_scene_clears_the_role_and_reopens_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = engine_project::Project::create(
+            temp.path().join("game"),
+            "Loading",
+            engine_project::ProjectTemplate::Empty3d,
+        )
+        .unwrap();
+        let root = project.root().to_path_buf();
+        let mut document = AuthoringDocument::open_scene(project, "loading.scene", false).unwrap();
+        delete_document_project_entry(&mut document, Path::new("scene/loading.scene")).unwrap();
+        assert_eq!(document.scene_path(), root.join("scene/main.scene"));
+        assert!(!root.join("scene/loading.scene").exists());
+        assert!(
+            engine_project::Project::open(&root)
+                .unwrap()
+                .descriptor()
+                .loading_scene
+                .is_none()
+        );
     }
 
     #[test]

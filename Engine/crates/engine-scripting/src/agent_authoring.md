@@ -30,13 +30,13 @@ Before placing a model, request actual preview images. `model_preview` takes eit
 
 Build and save the full initial scene in the editor: models, objects, camera, lighting, colliders, UI and script attachments must be inspectable before Play. Do not hide scene construction in startup scripts or make the scene appear only after playtesting begins. Runtime spawning is appropriate for actual gameplay (projectiles, enemies, changing procedural content) or an explicit procedural-generation request; persist a representative authored layout and make the runtime behavior clear.
 
-Call `editor_status` for live object IDs and properties, including unsaved changes; `scene_summary` reads saved files only. Use `object_create` for folders, empty nodes, cameras, lights and deliberate blockouts; `model_create` places finished mesh assets. `object_update` changes names, parent, local xyz translation/scale, xyzw quaternion rotation, part attributes (color, anchored, can_touch, can_collide, friction), cameras, lights and object script components. These tools use the editor's document validation and undo history; do not click inspector controls through computer use. They affect the active scene only. Object edits are unsaved until `scene_save`; inspect the result before saving. `editor_undo` and `editor_redo` support scene object edits.
+Call `editor_status` for live object IDs and properties, including unsaved changes; `scene_summary` reads saved files only. Use `object_create` for folders, empty nodes, cameras, lights and deliberate blockouts; `model_create` places finished mesh assets. `object_update` changes names, parent, local xyz translation/scale, xyzw quaternion rotation, part attributes (color, anchored, can_touch, can_collide, double_sided, friction), cameras, lights and object script components. These tools use the editor's document validation and undo history; do not click inspector controls through computer use. They affect the active scene only. Object edits are unsaved until `scene_save`; inspect the result before saving. `editor_undo` and `editor_redo` support scene object edits.
 
-Use `scene_list` to discover active/start scenes and nested paths. Scene-management tool paths are relative to the configured scenes directory, e.g. `levels/forest.scene`; file/model/script paths are relative to the project root. `scene_create` creates an empty scene without overwriting or switching. `scene_switch` saves current edits before opening an existing scene. `scene_set_start` controls the launch scene independently of the editor's active scene. Stop play and resolve any pending runtime-change review before switching/editing. Re-read live IDs after switching; do not reuse assumptions from the previous scene. Save each scene, and test both its individual flow and the game's launch/transition flow. Use the engine scene-lifecycle documentation for runtime load/switch/unload and additive scene behavior; do not invent APIs from another engine.
+Use `scene_list` to discover active/start/loading scenes and nested paths. Scene-management tool paths are relative to the configured scenes directory, e.g. `levels/forest.scene`; file/model/script paths are relative to the project root. `scene_create` creates an empty scene without overwriting or switching. `scene_switch` saves current edits before opening an existing scene. `scene_set_start` controls the start scene independently of the editor's active scene. Use `scene_set_loading` to assign an optional loading screen or pass `{"path":null}` to clear it. Assign different scenes to the start and loading roles. Attach the loading controller at scene scope. Use `Game.loading.finish()` after the loading logic, or pass a delay in seconds. Use `Game.loading.timeLeft()` to display that countdown and `loadScene`, `loadScript` or `loadAsset` to preload resources by project-relative path. The engine initializes the start scene and global startup scripts after the finish trigger. Stop play and resolve any pending runtime-change review before switching/editing. Re-read live IDs after switching; do not reuse assumptions from the previous scene. Save each scene, and test both its individual flow and the game's launch/transition flow. Use the engine scene-lifecycle documentation for runtime load/switch/unload and additive scene behavior; do not invent APIs from another engine.
 
 ## Author HDR/PBR surfaces
 
-Call `texture_guide` and use the `rustic-textures` skill before assigning surface maps. `texture_inspect` reads direct and resolved maps; `texture_update` patches named slots and UV/intensity controls; `texture_create_child` attaches a Texture child as one undoable edit. Existing project-relative images are decoded before assignment. All 17 slots are optional. Do not invent a runtime material scripting API or treat a sky panorama as a complete PBR material. Inspect `viewport_capture`, save with `scene_save`, and verify the material in Play.
+Call `texture_guide` and use the `rustic-textures` skill before assigning surface maps. `texture_inspect` reads direct and resolved maps; `texture_update` patches named slots and UV/intensity controls; `texture_create_child` attaches a Material child as one undoable edit. Existing project-relative images are decoded before assignment. All 17 slots are optional. Do not invent a runtime material scripting API or treat a sky panorama as a complete PBR material. Inspect `viewport_capture`, save with `scene_save`, and verify the material in Play.
 
 ## Decide when to create a new scene
 
@@ -70,7 +70,7 @@ These are `scene_create` paths relative to the configured scenes directory. Runt
 
 Keep progression, settings, selected map and transition destination in an appropriate global/session service when they must survive a switch. Keep map rules in scene scope and actor behavior in object scope. Do not preserve stale entity UUIDs or scene-owned object references across unload; reacquire destination objects after activation. Avoid attaching the same transition controller globally and to each scene, which can trigger duplicate transitions.
 
-Use Rustic's documented runtime behavior: `game.scene.load` explicitly retains a scene but does not activate it; `switchTo` selects it and can load a saved destination automatically. Automatically loaded scenes unload when switched away from; explicitly loaded scenes and the initial Play scene remain loaded until explicitly unloaded. Inactive retained scenes do not tick or render. Do not promise simultaneous gameplay/rendering of several loaded worlds or assume a persistent UI scene renders over a map. Choose intentional retention or reset behavior and release scenes that no longer need their state. Unloading the active scene clears selection, so arrange a valid destination rather than leaving a blank view. Switching to the same scene preserves its state; it is not a restart API. Consult the scene-lifecycle guide for the supported unload/reload sequence when a fresh restart is required.
+Use Rustic's documented runtime behavior: `game.scene.load` explicitly retains a scene but does not activate it; `switchTo` selects it and can load a saved destination automatically. Automatically loaded scenes unload when switched away from; explicitly loaded scenes and the initial Play scene remain loaded until explicitly unloaded. Retained scenes pause while undisplayed. Native desktop play can run additional scenes in separate windows through `game.scene.openInWindow`. A persistent UI scene requires its own window or UI authored for the current main scene. Choose intentional retention or reset behavior and release scenes that no longer need their state. Unloading the active scene clears selection, so arrange a valid destination rather than leaving a blank view. Switching to the same scene preserves its state; it is not a restart API. Consult the scene-lifecycle guide for the supported unload/reload sequence when a fresh restart is required.
 
 A loading screen must have time to become visible before requesting expensive destination work. Activation happens at runtime boundaries; switching twice in one callback is not evidence that the intermediate screen rendered. Verify an actual frame of Loading and then the destination. Do not invent an asynchronous loader, percentage API, background streaming or progress values. If the current loading API blocks, report that limitation and use truthful loading feedback; do not claim smooth animation or measured progress without evidence. Keep a recoverable menu/retry route for failed destinations instead of an endless spinner.
 
@@ -94,11 +94,19 @@ Use `object_duplicate` to copy an object/folder and its whole subtree with fresh
 
 ## Attach scripts at the correct scope
 
+JavaScript `.js`/`.mjs` sources inside the top-level `ui/` folder (including subfolders) are automatically Web/UI assets; sources elsewhere remain gameplay JavaScript. UI scripts require a scene or object attachment, or inclusion from an attached HTML entry. Avoid attaching an HTML helper twice. The same sandboxed scene APIs and `Events.on`/`Events.emit` work across UI and gameplay instances; share exposed object state or signal payloads rather than private JavaScript globals. This does not provide DOM rendering or browser/Node/module APIs.
+
 Write the gameplay source to the project, then call `script_attach` with its relative `path` and `scope`. The tool registers the source's stable script asset ID; never hand-invent registry IDs. Scope belongs to an attachment, so one source may be attached in several places. Adding a new scope does not remove another attachment: detach the old one explicitly to move behavior and avoid duplicate execution.
 
 - `global`: game/session services such as progression, settings or shared state; listed in `settings.json` and persists across scene switches. Takes `enabled` and `execution_order` and saves immediately.
 - `scene`: level orchestration and scene-specific rules; persisted in that scene's startup script references, created/destroyed with the scene. Takes `enabled` and `execution_order`; use `scene_save` to persist.
 - `object`: behavior tied to an object, e.g. player movement or a door; requires `entity_id`, and supports `enabled` and typed `properties`. Stored as an ordered script component list; use `scene_save` to persist. The runtime calls this `component` scope.
+
+PHP and CSS use `scope:"scene"`. HTML and UI JavaScript can use scene or
+object scope. Attach every HTML and CSS file needed for a scene overlay,
+for example `{"path":"ui/hud.html","scope":"scene"}`, then call `scene_save`.
+Attach a page at object scope to make it a billboard. Use `detach:true` with
+the original scope to remove a legacy global UI attachment.
 
 Use `detach:true` to remove just the selected attachment. Read the Script API docs for lifecycle callbacks, typed public properties, supported languages and input names. Do not place generators in any gameplay scope. Script attachment and global settings changes do not currently participate in scene object undo; inspect the lists and detach/reattach to correct them. Object script components changed via object tools use ordinary scene undo.
 
@@ -110,6 +118,8 @@ For controller bindings, read `rustic.key("GamepadSouth").held` in Lua or JavaSc
 
 Use `playtest_keys` to interact through the plugin: for example `{"keys":["KeyW","Space"],"duration_ms":200}`. Physical names include KeyA..KeyZ, Digit0..Digit9, Space, Enter, Escape and ArrowLeft/Right/Up/Down. Keys affect only the game runtime, automatically release after 1..5000 milliseconds and clear on pause/stop; an empty list releases them immediately. This provides game keyboard interaction without typing into the desktop. Capture and inspect frames after movement, jumps, interactions, failure, restart and scene transitions; check logs for script or collision failures. Stop the runtime before authoring fixes. Runtime changes never silently replace authored scene data; resolve the editor's review explicitly.
 
+Test packaged desktop games with the window focused. Use `rustic.key("KeyW").held` in `FixedUpdate` and read keyboard edges, `Input.mouseButton("left").clicked`, and the signed `Input.mouseWheel().y` in `Update`. Mouse button and wheel queries also work over the game image in embedded Play. Resize a packaged game to wide and tall windows to check that the camera fills the window and object clicks still line up.
+
 ## Optional reference skills
 
 These are optional references, not installed dependencies or engine API specifications. Adapt general design ideas to Rustic; don't run installers or blindly follow another engine's API examples. Read only material relevant to the task. The bundled guidance above is original Rustic guidance; third-party skill contents are not copied or automatically executed.
@@ -118,6 +128,89 @@ These are optional references, not installed dependencies or engine API specific
 - Game UI workflow and checklist: https://github.com/jeremylongworth-source/AgentSkills/blob/main/skills/game-ui-design/SKILL.md
 - Broader design/accessibility reference catalog: https://github.com/jeremylongworth-source/AgentSkills/tree/main/skills
 - Blender workflow reference: https://github.com/Chara-Xh/blender-modeling-skill/tree/main/skills/blender-modeling
+
+## Author scene effects
+
+In the editor, add effect objects, presets, and saved assets through Scene Explorer
+→ + Add → Effects. Properties edits the selected effect or group. To author the
+same standalone object with agent tools, use `object_create` with `kind: "empty"`
+and an `effect` value. For example:
+`{"name":"Sparks","kind":"empty","effect":{"kind":{"Particle":{"rate":40}},"common":{"random_seed":42}}}`.
+Supply `parent` to place the new effect under another scene object. Set target
+references in the effect settings when it needs to act on a different object.
+Use `editor_status` to read the current effect, then submit the complete edited
+component via `object_update.properties.effect`. Unspecified fields use the engine
+defaults. Delete effect objects through the scene hierarchy. Creation, edits
+and deletion participate in ordinary scene undo/redo. Save with `scene_save`.
+Do not attach generators as gameplay scripts.
+
+Runtime Lua/Luau, JavaScript, Python, C, C++, C#, Java and PHP provide language-native facades for `Effects.types()`,
+`Effects.create(entity,kind)`, `Effects.get(entity)`,
+`Effects.configure(entity,settings)`, `Effects.state(entity)`, and
+`Effects.play/pause/resume/stop/restart/reset/dispose(entity)`. Existing
+`Effects.fade/flash/pulse/shake` helpers remain available. Kind names are exact,
+case-sensitive serialized enum variants returned by `Effects.types()`.
+`configure` merges existing nested fields and rejects unknown property names;
+for example `Effects.configure(id,{kind={Particle={rate=50}}})` in Lua, or
+`Effects.configure(id,{kind:{Particle:{rate:50}}})` in JavaScript. Runtime effects
+advance on the existing scaled scene clock. Runtime edits are temporary; use
+editor component edits and save for authored persistence. Dispose removes the
+effect component, retaining its entity. The facades share the existing query boundary with `effect_types`, `effect_create`, `effect_get`,
+`effect_configure`, `effect_control`, and `effect_state` operations.
+Use `Effects.group` and `Effects.configureGroup` to inspect/edit composite timelines,
+audio tracks, parameters, property bindings and event links. Runtime-only child IDs
+and playback cursors cannot be configured. `Effects.refreshProbe` explicitly requests
+a new six-face reflection capture; a queued request completes on a capable renderer.
+
+Inspect actual viewport output in editor and Play. Do not imply every configured
+advanced renderer option is supported on every backend; consult the Scene Effects
+compatibility documentation before promising GPU simulation, captures, or depth
+features.
+
+Reusable `.effect` assets retain standard adjacent `.rmeta` stable IDs. The runtime
+loads these sources when opening a scene. `Effects.instantiate(assetUUID,parent,
+position)` creates an independent group at local `position` (defaults to origin;
+null parent means scene root). `Effects.spawn(assetUUID,position,lifetime,parent)`
+creates a temporary instance and destroys its whole group after positive lifetime
+seconds on the existing scene clock. Use an explicit lifetime long enough for
+smoke/tails to finish. Group playback controls apply to descendant effects;
+`dispose` removes their effect components while retaining scene entities.
+
+`Effects.sampleWind(position,time,layers)` samples the same global/local wind
+fields as particles; time is seconds and layers defaults to all bits. Subscribe
+to effect events with existing `Events.connect(entity,'EffectCompleted',callback)`
+or `EffectBirth`, `EffectCollision`, `EffectDeath`. Each event supplies an xyz
+position argument and uses the existing bounded signal queue. Completion is
+meaningful for non-looping effects. Cosmetic particle contacts do not apply
+authoritative damage or physics forces.
+
+## Native game windows
+
+Use `game.window.isSupported()` before requesting native window operations from a
+shared script. Embedded agent play and browser play return false. Use editor
+New Window or Standalone play to verify real window size, display mode and
+monitor placement. The plugin's captured play frame follows the main scene,
+so inspect secondary windows on the desktop.
+
+Use `game.window.configure({mode="windowed", aspectRatio={16, 10}, minSize={640, 400}})`
+in a Lua scene startup script. Modes are `windowed`, `borderlessWindowed` and
+`fullscreen`. `spanDisplays=true` requests a single borderless window across
+connected displays. `game.scene.setWindowOptions(scene, options)` configures a
+saved or loaded scene for this play session. `game.scene.openInWindow(scene, options)`
+returns a secondary window ID. Pass it to `configure`, `minimize`, `restore` or
+`close`. ID `0` targets the main window. With no ID, the operation targets the
+calling scene's window. Closing `0` stops play and follows the normal runtime
+change review. Look for `runtime.window` warnings when the desktop cannot apply
+a request.
+
+## Packaging a Windows game
+
+Use File → Build Project… → Windows. Select the installer option and leave the
+compiler at `ISCC.exe` for automatic Inno Setup configuration. If compilation
+fails, use the compiler output shown in the build dialog. For games with C#
+behaviors, install .NET SDK 10 or newer on the runtime machine. Rustic discovers
+standard .NET install locations, PATH, and custom locations set through
+`DOTNET_ROOT`.
 
 ## Exporting a game website
 
@@ -128,14 +221,60 @@ external language toolchains. Players need only a browser. Run start-website.cmd
 (Windows) or sh start-website.sh (Unix), then open http://127.0.0.1:8080. Remote
 hosting requires an HTTPS reverse proxy with /play WebSocket forwarding and
 matching Host/Origin. Each player gets temporary isolated game files; saves do
-not persist. PNG frames are streamed at 640 × 360/up to 30 fps; bandwidth varies by scene.
+not persist. PNG frames follow the browser aspect ratio with a 640-pixel maximum edge at up to 30 fps. Bandwidth varies by scene.
 Static WebAssembly mode needs no game server but only supports Lua 5.4,
-JavaScript and HTML/CSS; external languages and standalone PHP pages must not be
+JavaScript and HTML/CSS; external script adapters must not be
 silently omitted. Existing saved build settings retain static mode. Do not create
 a separate web/ project or attach export helpers as gameplay scripts. See the
 project builds guide for host requirements and troubleshooting. There is no
 agent export tool; use the editor's build dialog.
+Both website modes deliver `Input.mouseButton` and `Input.mouseWheel` in
+`Update`. Test them over the displayed game image. Use `Input.onClick` for
+primary mouse or touch picking on CanTouch-enabled primitives. Re-export
+existing website builds to include updated browser input handling. Test wide
+and portrait framing in the browser. Android uses the same adaptive view as the
+static site. Packaged desktop games follow their resizable game window.
+
+## Scene-space UI
+
+For a fixed world label, author an HTML document under `ui/` with `data-rustic-ui-space="scene"` on its body. Link the HTML at scene scope and set `data-rustic-ui-position="0 2 0"` to place the label in world coordinates. To make the panel follow an object, attach its HTML with `script_attach` at object scope. The same position attribute then sets a world-axis offset. Web behavior JavaScript can move the object or camera with the gameplay API. The player displays basic HTML and CSS content on a camera-facing panel. Verify the position in Play and keep screen HUD pages separate from object-attached pages.
 
 ## Physics authoring
 
 Built-in primitives use oriented box collision proxies and unit mass in Play. Anchor floors and ramps, enable can_collide on both bodies, and author friction (0..10, default 0.5) through object_update.part_attributes. Rotated planes/boxes provide slope normals; curved primitives remain boxes and sheared transforms use enclosing AABBs. Use Physics.force once per FixedUpdate with dt, impulse to add velocity, and launch to replace it. Raycasts/sphere casts return rotated surface normals. Physics.ground(entity, maxAngle) reads the last completed fixed step and returns null or {entity, normal, angle, walkable}; it does not implement a character controller. Register Physics.onCollisionEnter/Stay/Exit explicitly from Start; callbacks arrive during Update with (other ID, world normal), using native array callbacks in C/C++/C#/Java. Both bodies need can_touch and can_collide; at least one must be unanchored. Defining OnCollisionEnter lifecycle functions alone does not register them. Inspect logs and test sliding, landing and leaving contact.
+
+Composite roots expose `Effects.group(entity)` and `Effects.configureGroup(entity,settings)`.
+Configuration validates the whole update before applying it. Group source identity,
+source defaults and child entity IDs are readonly at runtime; instantiate an asset
+before editing its group settings. Parameters use tagged values such as
+`{strength:{Scalar:2}}`; setting a parameter key to null removes its override.
+Bindings address authored child track indices and validated property paths.
+Use `Effects.refreshProbe(entity)` to request a fresh six-face capture, including a
+baked probe. Probe capture layers and camera layers are independent. Author
+`part_attributes.visibility_layers` for mesh inclusion, and inspect `effect_group`
+and `material_asset` in `editor_status`. `object_update` and `object_create` accept
+validated composite groups and existing project `.material` asset UUIDs; updates
+share the editor transaction and undo history. Validate the actual backend through
+playtest logs and viewport capture.
+
+For inside/outside rendering on a primitive or imported mesh, use `object_update` with `{"entity_id":"<mesh-owner-id>","properties":{"part_attributes":{"double_sided":true}}}`. This boolean defaults to false, is undoable and persists with `scene_save`. It changes rendering only, uses the same textures on both sides and does not add thickness or collision geometry. Scripts can read/write `DoubleSided` through the built-in attribute API during Play. Verify the inside or back of the surface in a fresh viewport capture.
+
+## Custom Windows installer interfaces
+
+For installer design, read the engine's `PROJECT_BUILDS.md`. Put the manifest at
+`scripts/install/installer.json` in the game project: `{"kind":"web","entry":"index.html"}`
+for static HTML/CSS/JavaScript, or `{"kind":"csharp","entry":"InstallerUi.cs"}`
+for one Windows Forms source defining `InstallerUi(InstallerContext context)`.
+Do not attach installer sources as gameplay scripts. Use `window.chrome.webview`
+messages (`ready`, `install`, `close`) for web UIs or `context.InstallAsync` for C#;
+the Inno Setup backend handles copying, shortcuts and uninstalling. Build on
+Windows with .NET SDK 8 or newer and distribute `install/setup.exe` from the
+build folder. The executable bundles the UI, assets, and game installer.
+Web UIs require Microsoft Edge WebView2 Runtime on the player's machine. Consult
+the build guide for complete examples, event/error handling, license acceptance,
+supported source limits and troubleshooting. These interfaces are independent
+of gameplay script adapters and do not apply to website/Android exports.
+
+Installer manifest compatibility: only an explicit `kind` selects the compiled UI. Keep companion HTTP API manifests without `kind` in their existing format; do not mix the schemas. Compiled UI projects do not also export the Python companion bundle.
+
+Compiled installer window options belong in the manifest `window` object: titleBar, width/height, minWidth/minHeight, maxWidth/maxHeight (0 means unlimited), resizable, minimizeButton, maximizeButton and startMaximized. Omit the object to preserve existing form behavior. Borderless web UIs must provide their own drag/buttons/resize handles using ready.window metadata and drag, minimize, toggleMaximize, close and resize messages; C# uses normal Forms controls. Read the installer build guide for validation rules. These are native window controls only for compiled installer front ends, not gameplay or the companion API browser.

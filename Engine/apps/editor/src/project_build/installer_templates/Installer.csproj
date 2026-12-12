@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>setup</AssemblyName>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CustomUninstaller)' == 'true'">
+    <AssemblyName>uninstall-ui</AssemblyName>
+    <DefineConstants>$(DefineConstants);CUSTOM_UNINSTALLER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="bundle/**/*" />
+    <EmbeddedResource Remove="bundle/**/*" />
+    <Content Include="bundle/**/*" Link="%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="Always" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+  <Target Name="RemoveUnusedWpfReference" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+</Project>
