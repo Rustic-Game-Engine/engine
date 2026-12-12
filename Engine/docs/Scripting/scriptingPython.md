@@ -95,7 +95,7 @@ returns a `RusticList` with count/items.
 
 ## Current limits and diagnosis
 
-The embedded Play viewport forwards held WASD, arrows, and Shift. Other keys,
+The embedded Play viewport forwards held WASD, arrows, Shift and controller buttons such as `GamepadSouth`. Other keys,
 press/release events, named actions, and separate runtime-window input are not wired
 in this build. Collision callbacks remain unavailable. API 1.1 provides cross-language
 `Events` for every supported script type; see [Shared gameplay actions](gameplayActions.md).

@@ -347,7 +347,7 @@ response includes image content and text metadata (scene, extent, frame sequence
 and whether play is active). A render-pending error means retry after a frame.
 This captures the game viewport, not the entire desktop.
 
-Send game keys with `playtest_keys`, for example:
+To simulate a controller button, use a key such as `GamepadSouth` or `GamepadDPadUp`. Send game keys with `playtest_keys`, for example:
 
 ```json
 {"keys":["KeyW","Space"],"duration_ms":200}

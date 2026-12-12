@@ -185,3 +185,22 @@ test("static frames follow display density after resizing", async t => {
     return canvas.width === 1600 && canvas.height === 900;
   });
 });
+
+test("controller buttons share the keyboard snapshot and clear on disconnect", async t => {
+  const page = await openPlayer(t);
+  await page.waitForFunction(() => document.getElementById("game").dataset.frame);
+  await page.keyboard.down("KeyW");
+  await page.evaluate(() => {
+    const pad = { connected: true, mapping: "standard", buttons: [{ pressed: true }] };
+    navigator.getGamepads = () => [null, pad];
+  });
+  await page.waitForFunction(() => {
+    const { keys } = JSON.parse(Module.FS.readFile("/input.json"));
+    return keys.includes("GamepadSouth") && keys.includes("KeyW");
+  });
+  await page.evaluate(() => { navigator.getGamepads = () => []; });
+  await page.waitForFunction(() => {
+    const { keys } = JSON.parse(Module.FS.readFile("/input.json"));
+    return !keys.includes("GamepadSouth") && keys.includes("KeyW");
+  });
+});

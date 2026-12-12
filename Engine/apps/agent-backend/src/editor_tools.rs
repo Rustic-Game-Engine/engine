@@ -54,7 +54,7 @@ pub fn tools() -> Vec<Value> {
         ),
         (
             "playtest_keys",
-            "Hold game keyboard keys through the plugin for duration_ms (1..5000, default 100). Use keys such as KeyW, Space, ArrowLeft. Empty keys releases all. Input targets only the playtest, releases automatically, and never types into desktop applications.",
+            "Hold keyboard keys or controller buttons through the plugin for duration_ms (1..5000, default 100). Use keys such as KeyW, Space, ArrowLeft, GamepadSouth. Empty keys releases all. Input targets only the playtest, releases automatically, and never types into desktop applications.",
             json!({"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"type":"string"},"maxItems":32},"duration_ms":{"type":"integer","minimum":1,"maximum":5000}}}),
         ),
         (
