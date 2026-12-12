@@ -1,5 +1,11 @@
 "use strict";
 
+// Each runtime applies its own render limit to the requested physical pixels.
+function gameViewport(canvas) {
+  const ratio = window.devicePixelRatio || 1;
+  return [canvas.clientWidth, canvas.clientHeight].map(size => Math.max(1, Math.round(size * ratio)));
+}
+
 function createGameInput(canvas, maxEvents = 1024) {
   const keys = new Set();
   const heldPointers = new Set();

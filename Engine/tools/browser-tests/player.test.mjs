@@ -12,8 +12,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openPlayer(t, { missingRuntime = false, badManifest = false, sequenced = false, responsive = false } = {}) {
-  const context = await browser.newContext({ hasTouch: true });
+async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, badManifest = false, sequenced = false, responsive = false } = {}) {
+  const context = await browser.newContext({ hasTouch: true, deviceScaleFactor });
   t.after(() => context.close());
   const page = await context.newPage();
   const errors = [];
@@ -165,8 +165,7 @@ test("static games render tall and wide viewports without a fixed aspect ratio",
   const page = await openPlayer(t, { responsive: true });
   for (const [width, height] of [[300, 500], [1600, 400]]) {
     await page.setViewportSize({ width, height });
-    const scale = Math.min(1, 1280 / Math.max(width, height));
-    const expected = [width * scale, height * scale];
+    const expected = [width, height];
     await page.waitForFunction(([w, h]) => {
       const canvas = document.getElementById("game");
       return canvas.width === w && canvas.height === h;
@@ -176,4 +175,13 @@ test("static games render tall and wide viewports without a fixed aspect ratio",
       event.phase === "end" && event.aspect === aspect && event.position.every(value => value > 0.9)
     )), expected[0] / expected[1]);
   }
+});
+
+test("static frames follow display density after resizing", async t => {
+  const page = await openPlayer(t, { responsive: true, deviceScaleFactor: 2 });
+  await page.setViewportSize({ width: 800, height: 450 });
+  await page.waitForFunction(() => {
+    const canvas = document.getElementById("game");
+    return canvas.width === 1600 && canvas.height === 900;
+  });
 });

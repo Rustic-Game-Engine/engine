@@ -52,9 +52,7 @@ function frame(timestamp) {
     const delta = previous ? Math.min((timestamp - previous) / 1000, 0.25) : 0;
     previous = timestamp;
     Module.FS.writeFile("/input.json", JSON.stringify(takeInput()));
-    const scale = Math.min(1, 1280 / Math.max(canvas.clientWidth, canvas.clientHeight));
-    const width = Math.max(1, Math.round(canvas.clientWidth * scale));
-    const height = Math.max(1, Math.round(canvas.clientHeight * scale));
+    const [width, height] = gameViewport(canvas);
     Module._rustic_tick(width, height, delta);
     if (exists("/error.txt")) throw new Error(Module.FS.readFile("/error.txt", { encoding: "utf8" }));
     if (!exists("/frame.json")) { requestAnimationFrame(frame); return; }

@@ -20,8 +20,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openPlayer(t, { error, invalidFrame = false } = {}) {
-  const context = await browser.newContext({ hasTouch: true });
+async function openPlayer(t, { deviceScaleFactor = 1, error, invalidFrame = false } = {}) {
+  const context = await browser.newContext({ hasTouch: true, deviceScaleFactor });
   t.after(() => context.close());
   const page = await context.newPage();
   const inputs = [], errors = [];
@@ -109,4 +109,13 @@ test("hosted games request and present frames at the viewport aspect", async t =
     return canvas.width === 640 && canvas.height === 213;
   });
   assert.ok(inputs.some(input => input.viewport[0] === 900 && input.viewport[1] === 300));
+});
+
+test("small hosted views request physical pixels", async t => {
+  const { page } = await openPlayer(t, { deviceScaleFactor: 2 });
+  await page.setViewportSize({ width: 300, height: 200 });
+  await page.waitForFunction(() => {
+    const canvas = document.getElementById("game");
+    return canvas.width === 600 && canvas.height === 400;
+  });
 });

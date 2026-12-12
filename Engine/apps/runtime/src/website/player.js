@@ -48,7 +48,7 @@ let waiting = false;
 function sendInput() {
   if (!running || waiting || socket.readyState !== WebSocket.OPEN) return;
   const input = takeInput();
-  input.viewport = [canvas.clientWidth, canvas.clientHeight];
+  input.viewport = gameViewport(canvas);
   socket.send(JSON.stringify(input));
   waiting = true;
 }
