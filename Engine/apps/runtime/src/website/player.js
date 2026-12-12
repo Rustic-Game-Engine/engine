@@ -4,6 +4,25 @@ const status = document.getElementById("status");
 const context = canvas.getContext("2d");
 fetch("game-info.json").then(r => r.json()).then(info => { document.title = info.name; }).catch(() => {});
 const keys = new Set();
+// W3C standard mapping, indexed by Gamepad.buttons position.
+const padButtons = ['South', 'East', 'West', 'North', 'LeftBumper', 'RightBumper', 'LeftTrigger', 'RightTrigger', 'Select', 'Start', 'LeftStick', 'RightStick', 'DPadUp', 'DPadDown', 'DPadLeft', 'DPadRight'];
+function heldKeys() {
+  const held = new Set(keys);
+  if (!document.hasFocus() || document.hidden || document.activeElement !== canvas) return [...held];
+  let pads;
+  try {
+    pads = navigator.getGamepads?.() ?? [];
+  } catch {
+    return [...held]; // Permissions Policy may disable gamepads.
+  }
+  for (const pad of pads) {
+    if (!pad?.connected || pad.mapping !== "standard") continue;
+    padButtons.forEach((name, index) => {
+      if (pad.buttons[index]?.pressed) held.add("Gamepad" + name);
+    });
+  }
+  return [...held];
+}
 const pointers = [];
 let reset = false;
 let audio;
@@ -81,7 +100,7 @@ socket.binaryType = "arraybuffer";
 let waiting = false;
 function sendInput() {
   if (!running || waiting || socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify({ keys: [...keys], pointers: pointers.splice(0, 1024), reset }));
+  socket.send(JSON.stringify({ keys: heldKeys(), pointers: pointers.splice(0, 1024), reset }));
   reset = false;
   waiting = true;
 }

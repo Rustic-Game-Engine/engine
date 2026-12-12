@@ -680,9 +680,10 @@ fn valid_key(key: &str) -> bool {
             | "ControlRight"
             | "AltLeft"
             | "AltRight"
-    ) || key
-        .strip_prefix("Key")
-        .is_some_and(|v| v.len() == 1 && v.bytes().all(|c| c.is_ascii_uppercase()))
+    ) || engine_play::gamepad::is_button_key(key)
+        || key
+            .strip_prefix("Key")
+            .is_some_and(|v| v.len() == 1 && v.bytes().all(|c| c.is_ascii_uppercase()))
         || key
             .strip_prefix("Digit")
             .is_some_and(|v| v.len() == 1 && v.bytes().all(|c| c.is_ascii_digit()))
@@ -777,10 +778,10 @@ mod tests {
     }
     #[test]
     fn accepts_runtime_physical_keys_only() {
-        for key in ["KeyW", "Space", "Digit3", "ArrowLeft"] {
+        for key in ["KeyW", "Space", "Digit3", "ArrowLeft", "GamepadSouth"] {
             assert!(valid_key(key));
         }
-        for key in ["W", "KeyWW", "cmd.exe", "Key3", ""] {
+        for key in ["W", "KeyWW", "cmd.exe", "GamepadUnknown", "Key3", ""] {
             assert!(!valid_key(key));
         }
     }

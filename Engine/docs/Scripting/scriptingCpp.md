@@ -76,7 +76,7 @@ rustic.set_enabled(false);
 
 `RusticActionState` contains `pressed`, `released`, `held`, and `axis`.
 `RusticKeyEvent` contains `key`, `state`, and `repeat`. Named actions currently arrive
-as an empty map for external adapters. Only held WASD, arrow, and Shift keys from
+as an empty map for external adapters. Held WASD, arrow, Shift and controller keys such as `GamepadSouth` from
 the embedded Play viewport are populated; press/release fields and key events remain
 empty. See the [Lua input guide](scriptingLua.md#input) for exact names and setup.
 `RusticValue` supports null, boolean, double, string, array, and object;

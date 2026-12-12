@@ -800,13 +800,22 @@ fn install_api(lua: &Lua, host: Arc<Mutex<Box<dyn GameplayHost>>>) -> mlua::Resu
                 .map_err(MluaError::RuntimeError)
         })?,
     )?;
+    let h = Arc::clone(&host);
     api.set(
         "set_enabled",
         lua.create_function(move |_, enabled: bool| {
-            lock_host(&host)?.set_enabled(enabled);
+            lock_host(&h)?.set_enabled(enabled);
             Ok(())
         })?,
     )?;
+    let gamepad = lua.create_table()?;
+    gamepad.set(
+        "get_button",
+        lua.create_function(move |_, button: String| {
+            Ok(lock_host(&host)?.input_frame().gamepad_button(&button))
+        })?,
+    )?;
+    lua.globals().set("Gamepad", gamepad)?;
     lua.globals().set("rustic", api)
 }
 

@@ -56,6 +56,9 @@ const BRIDGE: &str = r#"
     log: (level, message) => commands.push({op:"log", level:String(level), message:String(message)}),
     set_enabled: enabled => commands.push({op:"set_enabled", enabled:Boolean(enabled)})
   });
+  Object.defineProperty(globalThis, "Gamepad", {value:Object.freeze({
+    get_button: name => rustic.key("Gamepad" + String(name)).held
+  })});
   Object.defineProperty(globalThis, "rustic", {value:rustic, writable:false, configurable:false});
   const writeLog = level => (...values) => rustic.log(level, values.map(value => String(value)).join(" "));
   const print = writeLog("info");
@@ -642,6 +645,12 @@ mod tests {
         fn find_entity(&self, _query: &str) -> Result<Option<EntityId>, String> {
             Ok(None)
         }
+        fn input_frame(&self) -> crate::InputFrame {
+            crate::InputFrame {
+                keys: ["GamepadSouth".into()].into(),
+                ..crate::InputFrame::default()
+            }
+        }
         fn input_action(&self, _name: &str) -> ActionState {
             ActionState::default()
         }
@@ -676,6 +685,18 @@ mod tests {
             properties: BTreeMap::from([("speed".into(), EngineValue::Number(2.0))]),
             logs: Vec::new(),
         })
+    }
+
+    #[test]
+    fn gamepad_button_reads_live_key_state() {
+        let source = br#"globalThis.behavior = { OnCreate() {
+            if (!Gamepad.get_button("South") || Gamepad.get_button("East")) {
+                throw new Error("incorrect controller state");
+            }
+        }};"#;
+        let mut behavior =
+            JavaScriptBehavior::load(ScriptId::new(), source, "pad.js", host(), 100_000).unwrap();
+        behavior.on_create().unwrap();
     }
 
     #[test]

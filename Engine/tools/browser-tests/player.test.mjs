@@ -87,3 +87,22 @@ test("a missing game manifest displays an error instead of starting gameplay", a
   assert.match(await page.locator("#status").textContent(), /Game file manifest is missing/);
   assert.equal(await page.locator("#game").getAttribute("data-frame"), null);
 });
+
+test("controller buttons share the keyboard snapshot and clear on disconnect", async t => {
+  const page = await openPlayer(t);
+  await page.waitForFunction(() => document.getElementById("game").dataset.frame);
+  await page.keyboard.down("KeyW");
+  await page.evaluate(() => {
+    const pad = { connected: true, mapping: "standard", buttons: [{ pressed: true }] };
+    navigator.getGamepads = () => [null, pad];
+  });
+  await page.waitForFunction(() => {
+    const { keys } = JSON.parse(Module.FS.readFile("/input.json"));
+    return keys.includes("GamepadSouth") && keys.includes("KeyW");
+  });
+  await page.evaluate(() => { navigator.getGamepads = () => []; });
+  await page.waitForFunction(() => {
+    const { keys } = JSON.parse(Module.FS.readFile("/input.json"));
+    return !keys.includes("GamepadSouth") && keys.includes("KeyW");
+  });
+});

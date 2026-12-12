@@ -80,3 +80,19 @@ test("truncated transport frames fail visibly", async t => {
   await page.locator("#status").waitFor({ state: "visible" });
   assert.match(await page.locator("#status").textContent(), /Incomplete game frame/);
 });
+
+test("hosted controller input respects focus and browser permissions", async t => {
+  const { page } = await openPlayer(t);
+  await page.locator("#game").focus();
+  const states = await page.evaluate(() => {
+    const buttons = Array.from({ length: 16 }, (_, index) => ({ pressed: index === 15 }));
+    navigator.getGamepads = () => [{ connected: true, mapping: "standard", buttons }];
+    const held = heldKeys();
+    canvas.blur();
+    const blurred = heldKeys();
+    canvas.focus();
+    navigator.getGamepads = () => { throw new DOMException("denied", "SecurityError"); };
+    return [held, blurred, heldKeys()];
+  });
+  assert.deepEqual(states, [["GamepadDPadRight"], [], []]);
+});

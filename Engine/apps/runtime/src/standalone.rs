@@ -15,6 +15,8 @@ pub(super) struct Standalone {
     runtime: SupervisedRuntime,
     _session: tempfile::TempDir,
     keys: BTreeSet<String>,
+    pad_keys: BTreeSet<String>,
+    focused: bool,
     cursor: [f64; 2],
     mouse_down: bool,
 }
@@ -51,6 +53,8 @@ pub(super) fn run(executable: &Path) -> Result<(), String> {
         runtime,
         _session: session,
         keys: BTreeSet::new(),
+        pad_keys: BTreeSet::new(),
+        focused: false,
         cursor: [0.0; 2],
         mouse_down: false,
     });
@@ -68,6 +72,12 @@ pub(super) fn run(executable: &Path) -> Result<(), String> {
 }
 
 impl Standalone {
+    fn send_keys(&mut self) -> Result<(), String> {
+        self.runtime
+            .set_input_keys(self.keys.union(&self.pad_keys).cloned().collect())
+            .map_err(|e| e.to_string())
+    }
+
     pub(super) fn frame(&mut self) -> Result<Option<engine_play::BgraFrame>, String> {
         if self
             .runtime
@@ -78,6 +88,13 @@ impl Standalone {
             return Err(
                 "Game runtime exited. Check the game logs in RusticGames/<game>/logs.".into(),
             );
+        }
+        if self.focused {
+            let keys = engine_play::gamepad::held_keys();
+            if keys != self.pad_keys {
+                self.pad_keys = keys;
+                self.send_keys()?;
+            }
         }
         self.runtime
             .control(ControlRequest::QueryState, Duration::from_secs(2))
@@ -104,12 +121,13 @@ impl Standalone {
                     } else {
                         self.keys.remove(&key);
                     }
-                    self.runtime
-                        .set_input_keys(self.keys.iter().cloned().collect())
-                        .map_err(|e| e.to_string())?;
+                    self.send_keys()?;
                 }
             }
+            WindowEvent::Focused(true) => self.focused = true,
             WindowEvent::Focused(false) => {
+                self.focused = false;
+                self.pad_keys.clear();
                 self.keys.clear();
                 self.mouse_down = false;
                 self.runtime

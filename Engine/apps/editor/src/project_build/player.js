@@ -4,6 +4,25 @@ const canvas = document.getElementById("game");
 const status = document.getElementById("status");
 fetch("game-info.json").then(response => response.json()).then(info => { document.title = info.name; }).catch(() => {});
 const keys = new Set();
+// W3C standard mapping, indexed by Gamepad.buttons position.
+const padButtons = ['South', 'East', 'West', 'North', 'LeftBumper', 'RightBumper', 'LeftTrigger', 'RightTrigger', 'Select', 'Start', 'LeftStick', 'RightStick', 'DPadUp', 'DPadDown', 'DPadLeft', 'DPadRight'];
+function heldKeys() {
+  const held = new Set(keys);
+  if (!document.hasFocus() || document.hidden || document.activeElement !== canvas) return [...held];
+  let pads;
+  try {
+    pads = navigator.getGamepads?.() ?? [];
+  } catch {
+    return [...held]; // Permissions Policy may disable gamepads.
+  }
+  for (const pad of pads) {
+    if (!pad?.connected || pad.mapping !== "standard") continue;
+    padButtons.forEach((name, index) => {
+      if (pad.buttons[index]?.pressed) held.add("Gamepad" + name);
+    });
+  }
+  return [...held];
+}
 const pointers = [];
 let reset = false;
 let running = false;
@@ -83,7 +102,7 @@ function frame(timestamp) {
   try {
     const delta = previous ? Math.min((timestamp - previous) / 1000, 0.25) : 0;
     previous = timestamp;
-    Module.FS.writeFile("/input.json", JSON.stringify({ keys: [...keys], pointers: pointers.splice(0, 1024), reset }));
+    Module.FS.writeFile("/input.json", JSON.stringify({ keys: heldKeys(), pointers: pointers.splice(0, 1024), reset }));
     reset = false;
     const width = Math.max(1, Math.min(1280, Math.round(window.innerWidth)));
     const height = Math.max(1, Math.round(width * 9 / 16));

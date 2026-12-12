@@ -29,3 +29,7 @@
 ---@field play fun(source:string,options:table|nil): table
 ---@type RusticAudioApi
 Audio = Audio
+---@class RusticGamepadApi
+---@field get_button fun(name:string): boolean
+---@type RusticGamepadApi
+Gamepad = Gamepad

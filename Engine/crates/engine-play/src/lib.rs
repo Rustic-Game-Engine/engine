@@ -8,6 +8,8 @@ pub mod changes;
 mod entity_services;
 pub mod frame_ring;
 #[cfg(feature = "native")]
+pub mod gamepad;
+#[cfg(feature = "native")]
 pub mod local_ipc;
 mod physics;
 pub mod pointer_input;

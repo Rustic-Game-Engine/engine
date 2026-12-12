@@ -139,6 +139,44 @@ embedded **Play** viewport; a separate **New Window** or **Standalone** runtime
 window does not send its keyboard events to scripts. Use `.held` with the names
 listed above for gameplay movement in this build.
 
+### Controller buttons
+
+Connect a controller, create a Lua 5.4 Object Component Script and attach it to a
+movable object with **Inspector → + Add Component**. Paste this script, start
+**Play** and click the game viewport. Hold the bottom face button (Xbox A or
+PlayStation Cross) or W to move along negative Z. Release both to stop.
+
+```lua
+local forward = "South"
+return {
+  FixedUpdate = function(dt)
+    if Gamepad.get_button(forward) or rustic.key("KeyW").held then
+      local x, y, z = rustic.get_translation()
+      rustic.set_translation(x, y, z - 4 * dt)
+    end
+  end
+}
+```
+
+Change `forward` to rebind the button. Lua 5.4 and JavaScript expose
+`Gamepad.get_button("South")` as a boolean. All adapters with a key API can
+read the same held state by prefixing the position with `Gamepad`, as in
+`rustic.key("GamepadSouth").held`. Names are case sensitive.
+
+| Controls | Positions |
+| --- | --- |
+| Face | `South`, `East`, `West`, `North` |
+| D-pad | `DPadUp`, `DPadDown`, `DPadLeft`, `DPadRight` |
+| Shoulders | `LeftBumper`, `RightBumper`, `LeftTrigger`, `RightTrigger` |
+| Stick clicks and menu | `LeftStick`, `RightStick`, `Select`, `Start` |
+
+Embedded Play, the standalone game executable and web players combine connected
+controllers. Only digital held state is forwarded, including for triggers.
+Analog motion, per-player selection and script press/release events are unavailable.
+If a button stays false, check focus and the spelling. On the web, use HTTPS or
+localhost, click the canvas and press a button to expose a standard-mapped pad.
+Browser permissions can block access. Unknown or disconnected buttons read false.
+
 ### Copyable top-down controller
 
 1. In the editor, create a **Lua 5.4** `.lua` **Object Component Script**. `.luau` uses a different adapter. If the file already exists, select the player object and attach it with **+ Add Component** in the Inspector.

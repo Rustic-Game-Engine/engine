@@ -106,6 +106,8 @@ Use `detach:true` to remove just the selected attachment. Read the Script API do
 
 The local writable editor must have the selected project open. `playtest_control` supports start, pause, resume, step and stop. Starting saves the complete authored scene and launches the real runtime. Use `viewport_capture` for the latest actual PNG (editor or playtest); metadata identifies the scene and frame sequence. If rendering is pending, retry after a frame. `editor_status` includes recent console messages, attachment lists and play state.
 
+For controller bindings, read `rustic.key("GamepadSouth").held` in Lua or JavaScript and simulate the same name with `playtest_keys`. Buttons are shared across pads. See the Lua input guide for position names.
+
 Use `playtest_keys` to interact through the plugin: for example `{"keys":["KeyW","Space"],"duration_ms":200}`. Physical names include KeyA..KeyZ, Digit0..Digit9, Space, Enter, Escape and ArrowLeft/Right/Up/Down. Keys affect only the game runtime, automatically release after 1..5000 milliseconds and clear on pause/stop; an empty list releases them immediately. This provides game keyboard interaction without typing into the desktop. Capture and inspect frames after movement, jumps, interactions, failure, restart and scene transitions; check logs for script or collision failures. Stop the runtime before authoring fixes. Runtime changes never silently replace authored scene data; resolve the editor's review explicitly.
 
 ## Optional reference skills

@@ -35,6 +35,8 @@ qualification are recorded in [`docs/M0-M6_STATUS.md`](docs/M0-M6_STATUS.md).
 
 ## Build
 
+Native Linux builds need pkg-config and the libudev development package (`libudev-dev` on Debian and Ubuntu) for controller input.
+
 Install the Rust toolchain named in `rust-toolchain.toml`, then run:
 
 ```powershell

@@ -4779,7 +4779,7 @@ rustic_run(["on_start"=>"on_start"]);"#),
         .unwrap();
         std::fs::write(
             temp.path().join("scripts/controller.lua"),
-            b"return { FixedUpdate=function(dt) if rustic.key('KeyW').held then local x,y,z=rustic.get_translation(); rustic.set_translation(x,y,z-dt) end end }",
+            b"return { FixedUpdate=function(dt) if rustic.key('KeyW').held or Gamepad.get_button('South') then local x,y,z=rustic.get_translation(); rustic.set_translation(x,y,z-dt) end end }",
         )
         .unwrap();
         let scene_bytes = scene.to_bytes().unwrap();
@@ -4799,12 +4799,14 @@ rustic_run(["on_start"=>"on_start"]);"#),
             changes.changes[0].after,
             RuntimeValue::Vector3([0.0, 0.0, -1.0])
         );
+        runtime.set_input_keys(vec!["GamepadSouth".into()]);
+        runtime.fixed_update(1.0);
         runtime.set_input_keys(Vec::new());
         runtime.fixed_update(1.0);
         let changes = runtime.runtime_changes("base", &scene_bytes).unwrap();
         assert_eq!(
             changes.changes[0].after,
-            RuntimeValue::Vector3([0.0, 0.0, -1.0])
+            RuntimeValue::Vector3([0.0, 0.0, -2.0])
         );
     }
 
