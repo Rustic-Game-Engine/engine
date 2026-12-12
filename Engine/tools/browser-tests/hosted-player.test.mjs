@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
@@ -134,4 +135,15 @@ test("hosted controller input respects focus and browser permissions", async t =
     return [held, blurred, takeInput().keys];
   });
   assert.deepEqual(states, [["GamepadDPadRight"], [], []]);
+});
+
+test("visible hosted games send input without waiting for another animation frame", async t => {
+  const { page, inputs } = await openPlayer(t);
+  await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+  await page.keyboard.down("KeyW");
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (inputs.some(input => input.keys.includes("KeyW"))) return;
+    await delay(20);
+  }
+  assert.fail("Keyboard input stalled while animation callbacks were paused");
 });

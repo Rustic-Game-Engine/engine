@@ -233,7 +233,7 @@ Both website modes deliver `Input.mouseButton` and `Input.mouseWheel` in
 primary mouse or touch picking on CanTouch-enabled primitives. Re-export
 existing website builds for updated input and automatic display resolution.
 Both players account for display pixel density. Static games support up to
-4,096 pixels on the longest edge. Test wide
+4,096 pixels on the longest edge. Static games temporarily reduce resolution during sustained slow playback. Test wide
 and portrait framing in the browser. Android uses the same adaptive view as the
 static site. Packaged desktop games follow their resizable game window.
 

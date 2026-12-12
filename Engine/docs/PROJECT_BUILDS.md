@@ -516,6 +516,9 @@ density as you resize the window, resize an embedded frame or rotate your phone.
 For example, an 800 × 450 game area on a 2× display renders at 1,600 × 900 in
 static mode. The engine scales larger frames proportionally to limit the longest
 edge to 4,096 pixels for static games and 640 pixels for hosted streams.
+When playback stays slow, static games temporarily lower the render resolution
+while keeping the same screen coverage. Detail returns gradually as playback
+recovers. Hosted games send the next input update as soon as a frame is drawn.
 If the game still uses the old resolution, rebuild the website with the updated
 editor and replace the published files.
 

@@ -22,7 +22,7 @@ folder together. The game starts automatically when you open the served website.
 Play using the keyboard, mouse buttons, wheel, or touch controls the game
 provides. Click or scroll over the displayed game image. The render resolution follows the
 visible game area and display pixel density automatically, up to 4,096 pixels
-on the longest edge.
+on the longest edge. Static games temporarily reduce resolution during sustained slow playback.
 
 Keep the terminal running while playing. Press Ctrl+C in the terminal to stop
 the server. If port 8080 is busy, use another port such as 8081 in both the command

@@ -71,7 +71,9 @@ socket.addEventListener("message", async event => {
     bitmap.close();
     playAudio(bytes.subarray(16 + pixels));
     waiting = false;
-    requestAnimationFrame(sendInput);
+    // The server already paces frames. Keep one request in flight without waiting for vsync.
+    if (document.hidden) requestAnimationFrame(sendInput);
+    else sendInput();
   } catch (error) { fail(error); }
 });
 window.addEventListener("pagehide", () => { running = false; socket.close(); });

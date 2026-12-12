@@ -44,7 +44,33 @@ function fail(error) {
   status.hidden = false;
   console.error(error);
 }
-document.addEventListener("visibilitychange", () => { previous = 0; });
+// Browser GPU readback can span several ticks. Measure only completed frames.
+let lastPresented = null;
+let slowFrames = 0;
+let fastFrames = 0;
+let renderScale = 1;
+function recordPresentation(timestamp) {
+  const elapsed = timestamp - lastPresented;
+  slowFrames = lastPresented !== null && elapsed > 45 ? slowFrames + 1 : 0;
+  fastFrames = lastPresented !== null && elapsed < 36 ? fastFrames + 1 : 0;
+  lastPresented = timestamp;
+  // Drop quality quickly under load, then require sustained recovery before raising it.
+  if (slowFrames >= 8 || fastFrames >= 90) {
+    renderScale = Math.max(0.25, Math.min(1, renderScale + (slowFrames >= 8 ? -0.125 : 0.125)));
+    slowFrames = fastFrames = 0;
+  }
+}
+function renderSize(canvas) {
+  const [width, height] = gameViewport(canvas);
+  const edge = Math.max(width, height);
+  // Apply scaling within the runtime's 4096-pixel limit and keep small views sharp.
+  const scale = Math.min(1, Math.max(960, Math.min(4096, edge) * renderScale) / edge);
+  return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+}
+document.addEventListener("visibilitychange", () => {
+  previous = 0;
+  lastPresented = null;
+});
 function frame(timestamp) {
   if (!running) return;
   if (document.hidden) { previous = 0; requestAnimationFrame(frame); return; }
@@ -52,7 +78,7 @@ function frame(timestamp) {
     const delta = previous ? Math.min((timestamp - previous) / 1000, 0.25) : 0;
     previous = timestamp;
     Module.FS.writeFile("/input.json", JSON.stringify(takeInput()));
-    const [width, height] = gameViewport(canvas);
+    const [width, height] = renderSize(canvas);
     Module._rustic_tick(width, height, delta);
     if (exists("/error.txt")) throw new Error(Module.FS.readFile("/error.txt", { encoding: "utf8" }));
     if (!exists("/frame.json")) { requestAnimationFrame(frame); return; }
@@ -61,8 +87,10 @@ function frame(timestamp) {
     if (canvas.dataset.frame !== completedFrame) {
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       const pixels = Module.FS.readFile("/frame.rgba");
-      context.putImageData(new ImageData(new Uint8ClampedArray(pixels), w, h), 0, 0);
+      const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+      context.putImageData(new ImageData(rgba, w, h), 0, 0);
       canvas.dataset.frame = completedFrame;
+      recordPresentation(timestamp);
     }
     if (exists("/audio.f32")) playAudio(Module.FS.readFile("/audio.f32"));
     requestAnimationFrame(frame);

@@ -47,7 +47,7 @@ async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, ba
           if (input.mouse?.length || input.pointers.length || input.reset) mockInputs.push(input);
           const size = ${responsive} ? [width, height] : [16, 9];
           files.set('/frame.json', JSON.stringify(${sequenced} ? [...size, mockSequence] : size));
-          const pixels = new Uint8Array(size[0] * size[1] * 4);
+          const pixels = new Uint8Array(size[0] * size[1] * 4 + 8).subarray(4, -4);
           const color = mockSequence === 1 ? [255,0,0,255] : [0,255,0,255];
           for (let i = 0; i < pixels.length; i += 4) pixels.set(color, i);
           files.set('/frame.rgba', pixels);
@@ -203,4 +203,22 @@ test("controller buttons share the keyboard snapshot and clear on disconnect", a
     const { keys } = JSON.parse(Module.FS.readFile("/input.json"));
     return !keys.includes("GamepadSouth") && keys.includes("KeyW");
   });
+});
+
+test("sustained slow frames lower resolution and stable playback restores it", async t => {
+  const page = await openPlayer(t);
+  await page.waitForFunction(() => document.getElementById("game").dataset.frame);
+  const sizes = await page.evaluate(() => {
+    const view = { clientWidth: 1920, clientHeight: 1080 };
+    let time = performance.now();
+    lastPresented = null;
+    renderScale = 1;
+    recordPresentation(time);
+    function present(count, interval) {
+      for (let i = 0; i < count; i++) recordPresentation(time += interval);
+      return renderSize(view);
+    }
+    return [present(7, 60), present(1, 60), present(89, 33), present(1, 33)];
+  });
+  assert.deepEqual(sizes, [[1920, 1080], [1680, 945], [1680, 945], [1920, 1080]]);
 });
