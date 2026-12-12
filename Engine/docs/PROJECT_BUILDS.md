@@ -511,10 +511,16 @@ python -m http.server 8080 --directory <output>/website
 
 Open `http://localhost:8080`. The game starts automatically with no engine-added menu, Play button, or loading overlay; only startup failures display an error. The browser runs the shared Rustic game simulation, physics, scene loading, renderer, Lua/JavaScript behaviors and audio locally. Keyboard input goes to the focused game canvas. Mouse and touch input are mapped to the displayed game image. Click, tap, or press a key in the game to enable audio; browsers require a player interaction before sound can start. Opening `index.html` directly through `file://` does not work because browsers restrict file fetches.
 
-The static and hosted players render at the browser game area's aspect ratio.
-Resize the browser or the embedded frame to check wide and portrait layouts.
-Static rendering caps the longest edge at 1,280 pixels. Hosted streaming caps
-it at 640 pixels. Both scale the render dimensions proportionally.
+Both players adjust the resolution to the visible game area and display pixel
+density as you resize the window, resize an embedded frame or rotate your phone.
+For example, an 800 × 450 game area on a 2× display renders at 1,600 × 900 in
+static mode. The engine scales larger frames proportionally to limit the longest
+edge to 4,096 pixels for static games and 640 pixels for hosted streams.
+When playback stays slow, static games temporarily lower the render resolution
+while keeping the same screen coverage. Detail returns gradually as playback
+recovers. Hosted games send the next input update as soon as a frame is drawn.
+If the game still uses the old resolution, rebuild the website with the updated
+editor and replace the published files.
 
 Both website modes forward mouse buttons and wheel scrolling to `Input.mouseButton(button)` and `Input.mouseWheel()` during `Update`. For a scene-object click, use the primary button or touch and subscribe with `Input.onClick`. Press and release in the game image to register a mouse click. Wheel input is captured over the image, and changing tabs or losing focus releases held buttons. Re-export existing website builds with the updated editor to get this input support.
 
