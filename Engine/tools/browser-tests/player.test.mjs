@@ -12,8 +12,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openPlayer(t, { missingRuntime = false, badManifest = false, sequenced = false, responsive = false } = {}) {
-  const context = await browser.newContext({ hasTouch: true });
+async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, badManifest = false, sequenced = false, responsive = false } = {}) {
+  const context = await browser.newContext({ hasTouch: true, deviceScaleFactor });
   t.after(() => context.close());
   const page = await context.newPage();
   const errors = [];
@@ -47,7 +47,7 @@ async function openPlayer(t, { missingRuntime = false, badManifest = false, sequ
           if (input.mouse?.length || input.pointers.length || input.reset) mockInputs.push(input);
           const size = ${responsive} ? [width, height] : [16, 9];
           files.set('/frame.json', JSON.stringify(${sequenced} ? [...size, mockSequence] : size));
-          const pixels = new Uint8Array(size[0] * size[1] * 4);
+          const pixels = new Uint8Array(size[0] * size[1] * 4 + 8).subarray(4, -4);
           const color = mockSequence === 1 ? [255,0,0,255] : [0,255,0,255];
           for (let i = 0; i < pixels.length; i += 4) pixels.set(color, i);
           files.set('/frame.rgba', pixels);
@@ -165,8 +165,7 @@ test("static games render tall and wide viewports without a fixed aspect ratio",
   const page = await openPlayer(t, { responsive: true });
   for (const [width, height] of [[300, 500], [1600, 400]]) {
     await page.setViewportSize({ width, height });
-    const scale = Math.min(1, 1280 / Math.max(width, height));
-    const expected = [width * scale, height * scale];
+    const expected = [width, height];
     await page.waitForFunction(([w, h]) => {
       const canvas = document.getElementById("game");
       return canvas.width === w && canvas.height === h;
@@ -176,6 +175,15 @@ test("static games render tall and wide viewports without a fixed aspect ratio",
       event.phase === "end" && event.aspect === aspect && event.position.every(value => value > 0.9)
     )), expected[0] / expected[1]);
   }
+});
+
+test("static frames follow display density after resizing", async t => {
+  const page = await openPlayer(t, { responsive: true, deviceScaleFactor: 2 });
+  await page.setViewportSize({ width: 800, height: 450 });
+  await page.waitForFunction(() => {
+    const canvas = document.getElementById("game");
+    return canvas.width === 1600 && canvas.height === 900;
+  });
 });
 
 test("controller buttons share the keyboard snapshot and clear on disconnect", async t => {
@@ -195,4 +203,22 @@ test("controller buttons share the keyboard snapshot and clear on disconnect", a
     const { keys } = JSON.parse(Module.FS.readFile("/input.json"));
     return !keys.includes("GamepadSouth") && keys.includes("KeyW");
   });
+});
+
+test("sustained slow frames lower resolution and stable playback restores it", async t => {
+  const page = await openPlayer(t);
+  await page.waitForFunction(() => document.getElementById("game").dataset.frame);
+  const sizes = await page.evaluate(() => {
+    const view = { clientWidth: 1920, clientHeight: 1080 };
+    let time = performance.now();
+    lastPresented = null;
+    renderScale = 1;
+    recordPresentation(time);
+    function present(count, interval) {
+      for (let i = 0; i < count; i++) recordPresentation(time += interval);
+      return renderSize(view);
+    }
+    return [present(7, 60), present(1, 60), present(89, 33), present(1, 33)];
+  });
+  assert.deepEqual(sizes, [[1920, 1080], [1680, 945], [1680, 945], [1920, 1080]]);
 });

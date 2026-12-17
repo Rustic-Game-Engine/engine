@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
@@ -20,8 +21,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openPlayer(t, { error, invalidFrame = false } = {}) {
-  const context = await browser.newContext({ hasTouch: true });
+async function openPlayer(t, { deviceScaleFactor = 1, error, invalidFrame = false } = {}) {
+  const context = await browser.newContext({ hasTouch: true, deviceScaleFactor });
   t.after(() => context.close());
   const page = await context.newPage();
   const inputs = [], errors = [];
@@ -111,6 +112,15 @@ test("hosted games request and present frames at the viewport aspect", async t =
   assert.ok(inputs.some(input => input.viewport[0] === 900 && input.viewport[1] === 300));
 });
 
+test("small hosted views request physical pixels", async t => {
+  const { page } = await openPlayer(t, { deviceScaleFactor: 2 });
+  await page.setViewportSize({ width: 300, height: 200 });
+  await page.waitForFunction(() => {
+    const canvas = document.getElementById("game");
+    return canvas.width === 600 && canvas.height === 400;
+  });
+});
+
 test("hosted controller input respects focus and browser permissions", async t => {
   const { page } = await openPlayer(t);
   await page.locator("#game").focus();
@@ -125,4 +135,15 @@ test("hosted controller input respects focus and browser permissions", async t =
     return [held, blurred, takeInput().keys];
   });
   assert.deepEqual(states, [["GamepadDPadRight"], [], []]);
+});
+
+test("visible hosted games send input without waiting for another animation frame", async t => {
+  const { page, inputs } = await openPlayer(t);
+  await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+  await page.keyboard.down("KeyW");
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (inputs.some(input => input.keys.includes("KeyW"))) return;
+    await delay(20);
+  }
+  assert.fail("Keyboard input stalled while animation callbacks were paused");
 });
