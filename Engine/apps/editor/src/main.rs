@@ -1906,7 +1906,7 @@ impl EditorViewer<'_> {
     fn viewport(&mut self, ui: &mut egui::Ui, is_2d: bool) {
         ui.horizontal(|ui| {
             if self.playing {
-                ui.label("Game view · Active scene camera · 16:9");
+                ui.label("Game view · Active scene camera");
             }
             if !is_2d && !self.playing {
                 ui.selectable_value(&mut self.gizmo.space, GizmoSpace::World, "World");
@@ -1952,11 +1952,7 @@ impl EditorViewer<'_> {
             if let Some(texture) = self.preview {
                 // Preserve the last completed frame's aspect during asynchronous resize.
                 let rect = {
-                    let aspect = if self.playing {
-                        16.0 / 9.0
-                    } else {
-                        texture.size_vec2().x / texture.size_vec2().y
-                    };
+                    let aspect = texture.size_vec2().x / texture.size_vec2().y;
                     let size = if rect.width() / rect.height() > aspect {
                         egui::vec2(rect.height() * aspect, rect.height())
                     } else {

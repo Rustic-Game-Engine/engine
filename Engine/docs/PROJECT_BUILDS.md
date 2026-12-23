@@ -6,6 +6,21 @@ Game packages contain a validated snapshot of the **active scene, including unsa
 
 The editor and game runtime automatically reuse geometry for repeated primitives and imported meshes. They skip camera draws for meshes whose bounds are fully outside the view. Shadow passes can still use objects outside the camera view. Games carry the runtime from the engine version used to build them, so rebuild and redistribute your project after updating the engine to get rendering improvements in an existing game.
 
+## Resolution and aspect ratio
+
+Rebuild your game with the updated editor and runtime. Desktop, static web,
+hosted web and Android builds use the available physical pixels automatically.
+No script or resolution setting is required. The engine fits each frame within 7,680 pixels per edge and 33,177,600 pixels total (8K UHD). Larger views scale proportionally.
+For example, a 7,680 × 4,320 display can render at full resolution when the
+game fills the screen. Rotate or resize the game and click an object near
+the edge to check that its shape and picking stay aligned. If a desktop game
+still shows bars, check startup scripts for an explicit `aspectRatio` and
+clear it with `game.window.configure({aspectRatio=false})` in Lua.
+
+8K requires sufficient GPU texture capacity and memory. A single uncompressed
+8K color frame uses about 127 MiB. Hosted games also need enough network
+bandwidth for each PNG. Reduce the window size if rendering stalls.
+
 ## Windows game, installer and uninstaller
 
 Build on Windows with `rustic-runtime.exe` beside the editor. Installed engine distributions include it; source users should build the workspace. A compatible Windows GPU/driver is required to run the game.
@@ -487,7 +502,7 @@ is needed.
 Keyboard, mouse buttons and wheel, touch, scene-linked game UI,
 and game audio use the native simulation. Click, tap, or press a key on the
 canvas to enable sound. The host streams PNG-compressed frames at up to 30 fps
-with a 640-pixel maximum edge, along with stereo 48 kHz audio. Bandwidth varies with scene complexity; network latency
+with stereo 48 kHz audio. Bandwidth varies with scene complexity. Network latency
 adds input delay. Up to eight connections are accepted; inactive connections time
 out after 30 seconds. Saves are connection-local and not persistent. Browser
 microphone forwarding and player-side audio-device selection are unavailable;
@@ -514,11 +529,7 @@ Open `http://localhost:8080`. The game starts automatically with no engine-added
 Both players adjust the resolution to the visible game area and display pixel
 density as you resize the window, resize an embedded frame or rotate your phone.
 For example, an 800 × 450 game area on a 2× display renders at 1,600 × 900 in
-static mode. The engine scales larger frames proportionally to limit the longest
-edge to 4,096 pixels for static games and 640 pixels for hosted streams.
-When playback stays slow, static games temporarily lower the render resolution
-while keeping the same screen coverage. Detail returns gradually as playback
-recovers. Hosted games send the next input update as soon as a frame is drawn.
+static mode. Both website modes temporarily reduce resolution when playback stays slow and restore detail gradually as playback recovers. Screen coverage stays the same. Hosted games send the next input update as soon as a frame is drawn.
 If the game still uses the old resolution, rebuild the website with the updated
 editor and replace the published files.
 

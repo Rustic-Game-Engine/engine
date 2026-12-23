@@ -222,3 +222,13 @@ test("sustained slow frames lower resolution and stable playback restores it", a
   });
   assert.deepEqual(sizes, [[1920, 1080], [1680, 945], [1680, 945], [1920, 1080]]);
 });
+
+test("8K sizing preserves wide, tall and square views without oversized allocations", async t => {
+  const page = await openPlayer(t);
+  const sizes = await page.evaluate(() => {
+    renderScale = 1;
+    return [[7680, 4320], [4320, 7680], [15360, 4320], [8000, 8000]]
+      .map(([clientWidth, clientHeight]) => renderSize({ clientWidth, clientHeight }));
+  });
+  assert.deepEqual(sizes, [[7680, 4320], [4320, 7680], [7680, 2160], [5760, 5760]]);
+});

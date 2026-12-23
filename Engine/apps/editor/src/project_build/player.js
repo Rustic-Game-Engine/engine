@@ -45,28 +45,6 @@ function fail(error) {
   console.error(error);
 }
 // Browser GPU readback can span several ticks. Measure only completed frames.
-let lastPresented = null;
-let slowFrames = 0;
-let fastFrames = 0;
-let renderScale = 1;
-function recordPresentation(timestamp) {
-  const elapsed = timestamp - lastPresented;
-  slowFrames = lastPresented !== null && elapsed > 45 ? slowFrames + 1 : 0;
-  fastFrames = lastPresented !== null && elapsed < 36 ? fastFrames + 1 : 0;
-  lastPresented = timestamp;
-  // Drop quality quickly under load, then require sustained recovery before raising it.
-  if (slowFrames >= 8 || fastFrames >= 90) {
-    renderScale = Math.max(0.25, Math.min(1, renderScale + (slowFrames >= 8 ? -0.125 : 0.125)));
-    slowFrames = fastFrames = 0;
-  }
-}
-function renderSize(canvas) {
-  const [width, height] = gameViewport(canvas);
-  const edge = Math.max(width, height);
-  // Apply scaling within the runtime's 4096-pixel limit and keep small views sharp.
-  const scale = Math.min(1, Math.max(960, Math.min(4096, edge) * renderScale) / edge);
-  return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
-}
 document.addEventListener("visibilitychange", () => {
   previous = 0;
   lastPresented = null;

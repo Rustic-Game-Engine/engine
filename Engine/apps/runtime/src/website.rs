@@ -20,7 +20,6 @@ use tungstenite::{Message, WebSocket, accept_hdr_with_config, protocol::WebSocke
 const MAX_CONNECTIONS: usize = 8;
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
-const MAX_FRAME_EDGE: u32 = 640;
 const MAX_INPUT: usize = 64 * 1024;
 
 const PLAYER_JS: &str = concat!(
@@ -277,12 +276,7 @@ fn parse_input(text: &str) -> Result<GameInput, String> {
     Ok(input)
 }
 fn frame_extent(requested: Option<[u32; 2]>) -> [u32; 2] {
-    let [width, height] = engine_play::window_view_extent(requested.unwrap_or([WIDTH, HEIGHT]));
-    let divisor = width.max(height).max(MAX_FRAME_EDGE);
-    [
-        (width * MAX_FRAME_EDGE / divisor).max(1),
-        (height * MAX_FRAME_EDGE / divisor).max(1),
-    ]
+    engine_play::window_view_extent(requested.unwrap_or([WIDTH, HEIGHT]))
 }
 
 fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
@@ -340,28 +334,23 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
             .ok_or("Game renderer did not produce a frame")?;
         ui_frame?.composite_rgba(&mut frame.rgba8)?;
         let audio = game.take_stream_audio();
-        let mut pixels = Vec::new();
+        let mut packet = vec![0_u8; 16];
         image::codecs::png::PngEncoder::new_with_quality(
-            &mut pixels,
+            &mut packet,
             image::codecs::png::CompressionType::Fast,
             image::codecs::png::FilterType::NoFilter,
         )
         .write_image(&frame.rgba8, width, height, image::ExtendedColorType::Rgba8)
         .map_err(|e| e.to_string())?;
-        let mut packet = Vec::with_capacity(16 + pixels.len() + audio.len() * 4);
-        packet.extend_from_slice(&width.to_le_bytes());
-        packet.extend_from_slice(&height.to_le_bytes());
-        packet.extend_from_slice(
-            &u32::try_from(pixels.len())
-                .map_err(|e| e.to_string())?
-                .to_le_bytes(),
-        );
-        packet.extend_from_slice(
-            &u32::try_from(audio.len())
-                .map_err(|e| e.to_string())?
-                .to_le_bytes(),
-        );
-        packet.extend_from_slice(&pixels);
+        let png_bytes = u32::try_from(packet.len() - 16).map_err(|e| e.to_string())?;
+        let samples = u32::try_from(audio.len()).map_err(|e| e.to_string())?;
+        for (slot, value) in packet[..16]
+            .chunks_exact_mut(4)
+            .zip([width, height, png_bytes, samples])
+        {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+        packet.reserve(audio.len() * 4);
         for sample in audio {
             packet.extend_from_slice(&sample.to_le_bytes());
         }
@@ -381,9 +370,9 @@ mod tests {
     #[test]
     fn frame_extent_fits_wide_and_tall_viewports_within_the_stream_budget() {
         assert_eq!(frame_extent(None), [640, 360]);
-        assert_eq!(frame_extent(Some([900, 300])), [640, 213]);
-        assert_eq!(frame_extent(Some([400, 800])), [320, 640]);
-        assert_eq!(frame_extent(Some([u32::MAX, u32::MAX])), [640, 640]);
+        assert_eq!(frame_extent(Some([900, 300])), [900, 300]);
+        assert_eq!(frame_extent(Some([400, 800])), [400, 800]);
+        assert_eq!(frame_extent(Some([u32::MAX, u32::MAX])), [5760, 5760]);
         assert_eq!(frame_extent(Some([0, 0])), [1, 1]);
     }
 
@@ -539,7 +528,7 @@ mod smoke_test {
             "Python keyboard input must change the rendered game"
         );
         let resized = exchange_frame(&mut client, r#"{"viewport":[400,800]}"#);
-        assert_eq!((resized.width(), resized.height()), (320, 640));
+        assert_eq!((resized.width(), resized.height()), (400, 800));
         client.close(None).unwrap();
         assert!(server.join().unwrap().is_ok());
     }

@@ -191,6 +191,8 @@ impl ApplicationHandler for DesktopGame {
                     exchange.errors.push(error);
                 }
             }
+            // Avoid uploading the same full-resolution texture on every input event.
+            let fresh_frame = frames.contains_key(&id);
             if let Some(frame) = frames.remove(&id) {
                 game.mesh.texture_width = frame.width;
                 game.mesh.texture_height = frame.height;
@@ -200,11 +202,14 @@ impl ApplicationHandler for DesktopGame {
                 }
             }
             if size.width != 0 && size.height != 0 {
-                game.mesh.model_view_projection = frame_fit(
+                let projection = frame_fit(
                     f64::from(size.width) / f64::from(size.height),
                     game.view.aspect(size.into()),
                 );
-                game.window.request_redraw();
+                if fresh_frame || projection != game.mesh.model_view_projection {
+                    game.mesh.model_view_projection = projection;
+                    game.window.request_redraw();
+                }
             }
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(

@@ -260,6 +260,9 @@ impl UiFrame {
             .iter_mut()
             .zip(overlay.data().as_chunks::<4>().0.iter())
         {
+            if src[3] == 0 {
+                continue;
+            }
             let inverse_alpha = 255 - u16::from(src[3]);
             for channel in 0..3 {
                 // tiny-skia stores premultiplied RGBA.

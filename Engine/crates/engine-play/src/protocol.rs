@@ -18,8 +18,7 @@ pub const PROTOCOL_MAGIC: [u8; 8] = *b"RSTIPC01";
 pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const HEADER_BYTES: usize = 34;
 // Pixel messages have their own bound; control/log messages remain capped at 1 MiB.
-const MAX_FRAME_PAYLOAD_BYTES: usize =
-    crate::MAX_GAME_DIMENSION as usize * crate::MAX_GAME_DIMENSION as usize * 4 + 24;
+const MAX_FRAME_PAYLOAD_BYTES: usize = crate::MAX_GAME_PIXELS as usize * 4 + 24;
 
 const fn payload_limit(kind: u8) -> usize {
     if kind == 7 {
@@ -372,14 +371,14 @@ impl<S: Read + Write> IpcConnection<S> {
         if deadline_unix_millis != 0 && deadline_unix_millis < unix_millis() {
             return Err(ProtocolError::DeadlineExpired);
         }
-        let frame = encode_frame(
+        write_frame(
+            &mut self.stream,
             self.local_role,
             self.negotiated,
             request_id,
             deadline_unix_millis,
             message,
         )?;
-        self.stream.write_all(&frame)?;
         self.stream.flush()?;
         Ok(())
     }
@@ -402,6 +401,7 @@ impl<S: Read + Write> IpcConnection<S> {
     }
 }
 
+#[cfg(test)]
 fn encode_frame(
     sender: ProcessRole,
     version: ProtocolVersion,
@@ -409,51 +409,70 @@ fn encode_frame(
     deadline_unix_millis: u64,
     message: &ProtocolMessage,
 ) -> Result<Vec<u8>, ProtocolError> {
-    let payload = if let ProtocolMessage::Frame(frame) = message {
-        validate_pixel_frame(frame)?;
-        let mut bytes = Vec::with_capacity(24 + frame.pixels.len());
-        bytes.extend_from_slice(&frame.sequence.to_le_bytes());
+    let mut bytes = Vec::new();
+    write_frame(
+        &mut bytes,
+        sender,
+        version,
+        request_id,
+        deadline_unix_millis,
+        message,
+    )?;
+    Ok(bytes)
+}
+
+// Keep large pixel buffers in place. Only the wire header and metadata need encoding.
+fn write_frame(
+    writer: &mut impl Write,
+    sender: ProcessRole,
+    version: ProtocolVersion,
+    request_id: u64,
+    deadline_unix_millis: u64,
+    message: &ProtocolMessage,
+) -> Result<(), ProtocolError> {
+    let mut frame = Vec::with_capacity(HEADER_BYTES + 24);
+    frame.resize(HEADER_BYTES, 0);
+    let text;
+    let payload: &[u8] = if let ProtocolMessage::Frame(pixel_frame) = message {
+        validate_pixel_frame(pixel_frame)?;
+        frame.extend_from_slice(&pixel_frame.sequence.to_le_bytes());
         for value in [
-            frame.width,
-            frame.height,
-            frame.stride_bytes,
-            u32::try_from(frame.pixels.len()).map_err(|_| ProtocolError::PayloadTooLarge {
-                found: frame.pixels.len(),
-                maximum: MAX_FRAME_PAYLOAD_BYTES,
-            })?,
+            pixel_frame.width,
+            pixel_frame.height,
+            pixel_frame.stride_bytes,
+            pixel_frame.stride_bytes * pixel_frame.height,
         ] {
-            bytes.extend_from_slice(&value.to_le_bytes());
+            frame.extend_from_slice(&value.to_le_bytes());
         }
-        bytes.extend_from_slice(&frame.pixels);
-        bytes
+        &pixel_frame.pixels
     } else {
-        ron::ser::to_string(message)
-            .map_err(|error| ProtocolError::Encode(error.to_string()))?
-            .into_bytes()
+        text = ron::ser::to_string(message)
+            .map_err(|error| ProtocolError::Encode(error.to_string()))?;
+        text.as_bytes()
     };
+    let length = payload.len() + (frame.len() - HEADER_BYTES);
     let maximum = payload_limit(message.kind());
-    if payload.len() > maximum {
+    if length > maximum {
         return Err(ProtocolError::PayloadTooLarge {
-            found: payload.len(),
+            found: length,
             maximum,
         });
     }
-    let payload_length =
-        u32::try_from(payload.len()).map_err(|_| ProtocolError::PayloadTooLarge {
-            found: payload.len(),
-            maximum,
-        })?;
-    let mut frame = Vec::with_capacity(HEADER_BYTES + payload.len());
-    frame.extend_from_slice(&PROTOCOL_MAGIC);
-    frame.extend_from_slice(&version.major.to_le_bytes());
-    frame.extend_from_slice(&version.minor.to_le_bytes());
-    frame.push(sender.wire());
-    frame.push(message.kind());
-    frame.extend_from_slice(&request_id.to_le_bytes());
-    frame.extend_from_slice(&deadline_unix_millis.to_le_bytes());
-    frame.extend_from_slice(&payload_length.to_le_bytes());
-    frame.extend_from_slice(&payload);
-    Ok(frame)
+    let payload_length = u32::try_from(length).map_err(|_| ProtocolError::PayloadTooLarge {
+        found: length,
+        maximum,
+    })?;
+    let mut header = &mut frame[..HEADER_BYTES];
+    header.write_all(&PROTOCOL_MAGIC)?;
+    header.write_all(&version.major.to_le_bytes())?;
+    header.write_all(&version.minor.to_le_bytes())?;
+    header.write_all(&[sender.wire(), message.kind()])?;
+    header.write_all(&request_id.to_le_bytes())?;
+    header.write_all(&deadline_unix_millis.to_le_bytes())?;
+    header.write_all(&payload_length.to_le_bytes())?;
+    writer.write_all(&frame)?;
+    writer.write_all(payload)?;
+    Ok(())
 }
 
 fn decode_frame(reader: &mut impl Read) -> Result<ReceivedMessage, ProtocolError> {
@@ -487,12 +506,12 @@ fn decode_frame(reader: &mut impl Read) -> Result<ReceivedMessage, ProtocolError
     if deadline_unix_millis != 0 && deadline_unix_millis < unix_millis() {
         return Err(ProtocolError::DeadlineExpired);
     }
-    let mut payload = vec![0_u8; payload_length];
-    reader.read_exact(&mut payload)?;
     let message: ProtocolMessage = if kind == 7 {
-        if payload.len() < 24 {
+        if payload_length < 24 {
             return Err(ProtocolError::Decode("truncated pixel frame".into()));
         }
+        let mut payload = [0_u8; 24];
+        reader.read_exact(&mut payload)?;
         let u32_at = |offset| {
             u32::from_le_bytes(
                 payload[offset..offset + 4]
@@ -501,19 +520,22 @@ fn decode_frame(reader: &mut impl Read) -> Result<ReceivedMessage, ProtocolError
             )
         };
         let length = u32_at(20) as usize;
-        if length != payload.len() - 24 {
+        if length != payload_length - 24 {
             return Err(ProtocolError::Decode("pixel length mismatch".into()));
         }
-        let frame = BgraFrame {
+        let mut frame = BgraFrame {
             sequence: u64::from_le_bytes(payload[..8].try_into().expect("validated pixel header")),
             width: u32_at(8),
             height: u32_at(12),
             stride_bytes: u32_at(16),
-            pixels: payload[24..].to_vec(),
+            pixels: vec![0; length],
         };
         validate_pixel_frame(&frame)?;
+        reader.read_exact(&mut frame.pixels)?;
         ProtocolMessage::Frame(frame)
     } else {
+        let mut payload = vec![0_u8; payload_length];
+        reader.read_exact(&mut payload)?;
         let payload = std::str::from_utf8(&payload)
             .map_err(|error| ProtocolError::Decode(error.to_string()))?;
         ron::from_str(payload).map_err(|error| ProtocolError::Decode(error.to_string()))?
@@ -538,6 +560,7 @@ fn validate_pixel_frame(frame: &BgraFrame) -> Result<(), ProtocolError> {
         || frame.height == 0
         || frame.width > crate::MAX_GAME_DIMENSION
         || frame.height > crate::MAX_GAME_DIMENSION
+        || frame.width * frame.height > crate::MAX_GAME_PIXELS
         || frame.stride_bytes != frame.width * 4
         || frame.pixels.len() != (frame.stride_bytes * frame.height) as usize
     {

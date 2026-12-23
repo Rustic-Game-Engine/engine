@@ -132,6 +132,9 @@ fn run(arguments: &[OsString]) -> Result<(), String> {
         run_windowed_runtime(
             config,
             option_value(arguments, "--game-title").and_then(OsStr::to_str),
+            arguments
+                .iter()
+                .any(|arg| arg == "--native-presentation-only"),
         )
     } else {
         render_runtime(config, None)
@@ -145,6 +148,7 @@ const fn requires_native_window(mode: PlayMode, suppress_native_window: bool) ->
 fn run_windowed_runtime(
     config: RuntimeServerConfig,
     game_title: Option<&str>,
+    native_presentation_only: bool,
 ) -> Result<(), String> {
     let (default_title, size) = match config.mode {
         PlayMode::Play => unreachable!("embedded play does not create a runtime window"),
@@ -156,7 +160,10 @@ fn run_windowed_runtime(
     event_loop.set_control_flow(ControlFlow::Wait);
     let finished = Arc::new(AtomicBool::new(false));
     let server_finished = Arc::clone(&finished);
-    let windows = Arc::new(Mutex::new(WindowExchange::default()));
+    let windows = Arc::new(Mutex::new(WindowExchange {
+        native_presentation_only,
+        ..Default::default()
+    }));
     let server_windows = Arc::clone(&windows);
     let server = thread::Builder::new()
         .name("rustic-runtime-server".to_owned())

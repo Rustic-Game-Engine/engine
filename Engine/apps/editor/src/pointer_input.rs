@@ -12,16 +12,6 @@ pub struct PointerCapture {
     seen_views: HashSet<egui::Id>,
 }
 
-pub fn game_image_rect(rect: egui::Rect) -> egui::Rect {
-    let aspect = 16.0 / 9.0;
-    let size = if rect.width() / rect.height() > aspect {
-        egui::vec2(rect.height() * aspect, rect.height())
-    } else {
-        egui::vec2(rect.width(), rect.width() / aspect)
-    };
-    egui::Rect::from_center_size(rect.center(), size)
-}
-
 impl PointerCapture {
     pub fn clear(&mut self) {
         self.active.clear();
@@ -355,12 +345,6 @@ mod tests {
         );
         assert_eq!(output.len(), 2);
         assert!(output[1].position[0] > 1.0);
-        let rect = game_image_rect(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(800.0, 600.0),
-        ));
-        assert!((rect.height() - 450.0).abs() < 1e-6);
-        assert!((rect.top() - 75.0).abs() < 1e-6);
     }
 
     #[test]

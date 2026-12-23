@@ -214,7 +214,6 @@ fn run_authenticated_session(
     let mut desktop = windows.map(|exchange| DesktopFrames {
         exchange,
         extents: BTreeMap::new(),
-        primary_aspect: (config.mode == PlayMode::NewWindow).then_some(16.0 / 9.0),
     });
     let first_frame = render_session_frame(&scripts, render, desktop.as_mut(), 0, viewport_extent)?;
     let stopping = Arc::new(AtomicBool::new(false));
@@ -225,7 +224,9 @@ fn run_authenticated_session(
     )?;
 
     let result = (|| {
-        connection.send(0, &ProtocolMessage::Frame(first_frame))?;
+        if let Some(frame) = first_frame {
+            connection.send(0, &ProtocolMessage::Frame(frame))?;
+        }
         connection.send(
             0,
             &ProtocolMessage::Ready {
@@ -268,11 +269,7 @@ fn run_authenticated_session(
             let request = match received.message {
                 ProtocolMessage::Control(request) => request,
                 ProtocolMessage::ResizeViewport(extent) => {
-                    viewport_extent = if config.mode == PlayMode::Standalone {
-                        crate::window_view_extent(extent)
-                    } else {
-                        crate::game_view_extent(extent)
-                    };
+                    viewport_extent = crate::game_view_extent(extent);
                     continue;
                 }
                 ProtocolMessage::WindowInput(event) => {
@@ -431,17 +428,14 @@ fn run_authenticated_session(
                     received.request_id,
                     &ProtocolMessage::RuntimeChanges(changes),
                 )?;
-            } else {
-                connection.send(
-                    received.request_id,
-                    &ProtocolMessage::Frame(render_session_frame(
-                        &scripts,
-                        render,
-                        desktop.as_mut(),
-                        ack.fixed_tick,
-                        viewport_extent,
-                    )?),
-                )?;
+            } else if let Some(frame) = render_session_frame(
+                &scripts,
+                render,
+                desktop.as_mut(),
+                ack.fixed_tick,
+                viewport_extent,
+            )? {
+                connection.send(received.request_id, &ProtocolMessage::Frame(frame))?;
             }
             if request != ControlRequest::QueryState {
                 emit_console(
@@ -474,7 +468,6 @@ fn run_authenticated_session(
 struct DesktopFrames {
     exchange: Arc<Mutex<WindowExchange>>,
     extents: BTreeMap<GameWindowId, [u32; 2]>,
-    primary_aspect: Option<f64>,
 }
 
 impl DesktopFrames {
@@ -495,7 +488,7 @@ impl DesktopFrames {
             }
             scripts.window_feedback(id, feedback);
         }
-        let (close, views) = scripts.window_views(self.primary_aspect);
+        let (close, views) = scripts.window_views(None);
         self.extents.retain(|id, _| views.contains_key(id));
         exchange.frames.retain(|id, _| views.contains_key(id));
         Ok((close, std::mem::take(&mut exchange.errors)))
@@ -507,10 +500,9 @@ impl DesktopFrames {
         render: &mut RenderFrame<'_>,
         tick: u64,
         fallback: [u32; 2],
-    ) -> Result<BgraFrame, RuntimeServerError> {
-        let (_, views) = scripts.window_views(self.primary_aspect);
+    ) -> Result<Option<BgraFrame>, RuntimeServerError> {
+        let (_, views) = scripts.window_views(None);
         let mut frames = BTreeMap::new();
-        let mut primary = None;
         for (&id, view) in &views {
             let available = self.extents.get(&id).copied().unwrap_or(fallback);
             let extent = view.aspect_override().map_or_else(
@@ -534,9 +526,6 @@ impl DesktopFrames {
                 continue;
             };
             let frame = frame.map_err(RuntimeServerError::Render)?;
-            if id == PRIMARY_WINDOW {
-                primary = Some(frame.clone());
-            }
             frames.insert(id, frame);
         }
         let mut exchange = self
@@ -545,8 +534,12 @@ impl DesktopFrames {
             .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
         exchange.frames.retain(|id, _| views.contains_key(id));
         exchange.views = views;
+        let primary = frames
+            .get(&PRIMARY_WINDOW)
+            .ok_or_else(|| RuntimeServerError::Render("native primary view is missing".into()))?;
+        let preview = (!exchange.native_presentation_only).then(|| primary.clone());
         exchange.frames.extend(frames);
-        primary.ok_or_else(|| RuntimeServerError::Render("native primary view is missing".into()))
+        Ok(preview)
     }
 }
 
@@ -556,7 +549,7 @@ fn render_session_frame(
     desktop: Option<&mut DesktopFrames>,
     tick: u64,
     viewport_extent: [u32; 2],
-) -> Result<BgraFrame, RuntimeServerError> {
+) -> Result<Option<BgraFrame>, RuntimeServerError> {
     let scripts = scripts
         .lock()
         .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
@@ -569,11 +562,12 @@ fn render_session_frame(
                 world,
                 tick,
                 viewport_extent,
-                16.0 / 9.0,
+                f64::from(viewport_extent[0]) / f64::from(viewport_extent[1]),
                 scripts.web_ui_paths(),
             )
         })
         .map_err(RuntimeServerError::Scripts)?
+        .map(Some)
         .map_err(RuntimeServerError::Render)
 }
 

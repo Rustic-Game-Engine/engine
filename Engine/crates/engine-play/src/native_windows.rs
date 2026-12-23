@@ -212,6 +212,8 @@ pub struct WindowFeedback {
 #[cfg(feature = "native")]
 #[derive(Default)]
 pub struct WindowExchange {
+    /// Packaged launchers only consume control replies. Editor previews need pixels too.
+    pub native_presentation_only: bool,
     pub views: BTreeMap<GameWindowId, WindowView>,
     pub frames: BTreeMap<GameWindowId, crate::BgraFrame>,
     pub feedback: BTreeMap<GameWindowId, WindowFeedback>,
