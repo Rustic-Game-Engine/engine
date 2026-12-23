@@ -776,6 +776,50 @@ mod tests {
     }
 
     #[test]
+    fn packaged_windows_present_locally_without_mirroring_pixels() {
+        let directory = tempfile::tempdir().unwrap();
+        let snapshot = SnapshotBuilder::new(directory.path().join("game"))
+            .stage(
+                PlayMode::Standalone,
+                SnapshotInput::new("scene/main.scene", b"scene".to_vec()),
+                &[],
+            )
+            .unwrap();
+        let scripts = RuntimeScripts::load_snapshot(&snapshot, true).unwrap();
+        let desktop = DesktopFrames {
+            exchange: Arc::new(Mutex::new(WindowExchange::default())),
+            extents: BTreeMap::from([(PRIMARY_WINDOW, [400, 800])]),
+        };
+        for local_only in [true, false] {
+            desktop.exchange.lock().unwrap().native_presentation_only = local_only;
+            let preview = desktop
+                .render(
+                    &scripts,
+                    &mut |_, tick, extent, aspect, _| {
+                        assert_eq!(extent, [400, 800]);
+                        assert!((aspect - 0.5).abs() < f64::EPSILON);
+                        Ok(runtime_frame(PlayMode::Standalone, tick))
+                    },
+                    7,
+                    [640, 360],
+                )
+                .unwrap();
+            assert_eq!(preview.is_none(), local_only);
+            assert_eq!(
+                desktop
+                    .exchange
+                    .lock()
+                    .unwrap()
+                    .frames
+                    .remove(&PRIMARY_WINDOW)
+                    .unwrap()
+                    .sequence,
+                7
+            );
+        }
+    }
+
+    #[test]
     fn viewport_resizes_reach_the_renderer_without_advancing_paused_simulation() {
         verify_viewport_resizes(PlayMode::Play, crate::game_view_extent);
         verify_viewport_resizes(PlayMode::Standalone, crate::window_view_extent);

@@ -345,7 +345,9 @@ fn play(socket: &mut WebSocket<Connection>, data: &Path) -> Result<(), String> {
         let png_bytes = u32::try_from(packet.len() - 16).map_err(|e| e.to_string())?;
         let samples = u32::try_from(audio.len()).map_err(|e| e.to_string())?;
         for (slot, value) in packet[..16]
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip([width, height, png_bytes, samples])
         {
             slot.copy_from_slice(&value.to_le_bytes());
@@ -370,6 +372,7 @@ mod tests {
     #[test]
     fn frame_extent_fits_wide_and_tall_viewports_within_the_stream_budget() {
         assert_eq!(frame_extent(None), [640, 360]);
+        assert_eq!(frame_extent(Some([7680, 4320])), [7680, 4320]);
         assert_eq!(frame_extent(Some([900, 300])), [900, 300]);
         assert_eq!(frame_extent(Some([400, 800])), [400, 800]);
         assert_eq!(frame_extent(Some([u32::MAX, u32::MAX])), [5760, 5760]);
