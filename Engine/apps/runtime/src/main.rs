@@ -313,10 +313,7 @@ fn render_runtime(
             [width, height],
         )?;
         ui_frame.composite_rgba(&mut pixels)?;
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        Ok(engine_play::BgraFrame {
+        Ok(engine_play::native_windows::RgbaFrame {
             sequence: tick,
             width,
             height,
@@ -337,6 +334,7 @@ fn render_runtime(
                     f64::from(width) / f64::from(height),
                     web_ui_paths,
                 )
+                .map(Into::into)
             },
         ),
     }

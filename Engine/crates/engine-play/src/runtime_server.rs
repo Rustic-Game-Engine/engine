@@ -2,7 +2,7 @@
 
 use crate::frame_ring::BgraFrame;
 use crate::local_ipc::{AuthenticatedConnection, LocalEndpoint, LocalIpcListener};
-use crate::native_windows::{GameWindowId, PRIMARY_WINDOW, WindowExchange};
+use crate::native_windows::{GameWindowId, PRIMARY_WINDOW, RgbaFrame, WindowExchange};
 use crate::protocol::{
     AuthenticationToken, ConsoleEvent, ConsoleRecord, ProcessDescriptor, ProcessRole,
     ProtocolError, ProtocolMessage,
@@ -120,24 +120,18 @@ pub fn run_runtime_server_with_scene_ui_renderer(
 ///
 /// # Errors
 /// Returns the same session errors as [`run_runtime_server_with_viewport_renderer`].
-pub fn run_native_runtime_server(
+pub fn run_native_runtime_server<F: Into<RgbaFrame> + Into<BgraFrame>>(
     config: &RuntimeServerConfig,
-    render: impl FnMut(
-        &engine_world::SceneWorld,
-        u64,
-        [u32; 2],
-        f64,
-        &[PathBuf],
-    ) -> Result<BgraFrame, String>,
+    render: impl FnMut(&engine_world::SceneWorld, u64, [u32; 2], f64, &[PathBuf]) -> Result<F, String>,
     windows: Arc<Mutex<WindowExchange>>,
 ) -> Result<(), RuntimeServerError> {
     run_with_windows(config, render, Some(windows))
 }
 
-type RenderFrame<'a> = dyn FnMut(&engine_world::SceneWorld, u64, [u32; 2], f64, &[PathBuf]) -> Result<BgraFrame, String>
-    + 'a;
+type RenderFrame<'a, F> =
+    dyn FnMut(&engine_world::SceneWorld, u64, [u32; 2], f64, &[PathBuf]) -> Result<F, String> + 'a;
 
-fn run_with_windows(
+fn run_with_windows<F: Into<RgbaFrame> + Into<BgraFrame>>(
     config: &RuntimeServerConfig,
     mut render: impl FnMut(
         &engine_world::SceneWorld,
@@ -145,7 +139,7 @@ fn run_with_windows(
         [u32; 2],
         f64,
         &[PathBuf],
-    ) -> Result<BgraFrame, String>,
+    ) -> Result<F, String>,
     windows: Option<Arc<Mutex<WindowExchange>>>,
 ) -> Result<(), RuntimeServerError> {
     let process = ProcessDescriptor {
@@ -186,9 +180,9 @@ fn run_with_windows(
     clippy::too_many_lines,
     reason = "keep session protocol, simulation worker, and shutdown ordering together"
 )]
-fn run_authenticated_session(
+fn run_authenticated_session<F: Into<RgbaFrame> + Into<BgraFrame>>(
     config: &RuntimeServerConfig,
-    render: &mut RenderFrame<'_>,
+    render: &mut RenderFrame<'_, F>,
     windows: Option<Arc<Mutex<WindowExchange>>>,
     connection: &mut AuthenticatedConnection,
     process: &ProcessDescriptor,
@@ -494,10 +488,10 @@ impl DesktopFrames {
         Ok((close, std::mem::take(&mut exchange.errors)))
     }
 
-    fn render(
+    fn render<F: Into<RgbaFrame>>(
         &self,
         scripts: &RuntimeScripts,
-        render: &mut RenderFrame<'_>,
+        render: &mut RenderFrame<'_, F>,
         tick: u64,
         fallback: [u32; 2],
     ) -> Result<Option<BgraFrame>, RuntimeServerError> {
@@ -526,26 +520,32 @@ impl DesktopFrames {
                 continue;
             };
             let frame = frame.map_err(RuntimeServerError::Render)?;
-            frames.insert(id, frame);
+            frames.insert(id, frame.into());
         }
+        let primary = frames
+            .get(&PRIMARY_WINDOW)
+            .ok_or_else(|| RuntimeServerError::Render("native primary view is missing".into()))?;
+        // Keep the optional editor copy and conversion outside the event loop lock.
+        let local_only = self
+            .exchange
+            .lock()
+            .map_err(|_| RuntimeServerError::SimulationPoisoned)?
+            .native_presentation_only;
+        let preview = (!local_only).then(|| BgraFrame::from(primary.clone()));
         let mut exchange = self
             .exchange
             .lock()
             .map_err(|_| RuntimeServerError::SimulationPoisoned)?;
         exchange.frames.retain(|id, _| views.contains_key(id));
         exchange.views = views;
-        let primary = frames
-            .get(&PRIMARY_WINDOW)
-            .ok_or_else(|| RuntimeServerError::Render("native primary view is missing".into()))?;
-        let preview = (!exchange.native_presentation_only).then(|| primary.clone());
         exchange.frames.extend(frames);
         Ok(preview)
     }
 }
 
-fn render_session_frame(
+fn render_session_frame<F: Into<RgbaFrame> + Into<BgraFrame>>(
     scripts: &Mutex<RuntimeScripts>,
-    render: &mut RenderFrame<'_>,
+    render: &mut RenderFrame<'_, F>,
     desktop: Option<&mut DesktopFrames>,
     tick: u64,
     viewport_extent: [u32; 2],
@@ -567,7 +567,7 @@ fn render_session_frame(
             )
         })
         .map_err(RuntimeServerError::Scripts)?
-        .map(Some)
+        .map(|frame| Some(frame.into()))
         .map_err(RuntimeServerError::Render)
 }
 
@@ -798,24 +798,31 @@ mod tests {
                     &mut |_, tick, extent, aspect, _| {
                         assert_eq!(extent, [400, 800]);
                         assert!((aspect - 0.5).abs() < f64::EPSILON);
-                        Ok(runtime_frame(PlayMode::Standalone, tick))
+                        Ok(RgbaFrame {
+                            sequence: tick,
+                            width: 1,
+                            height: 1,
+                            stride_bytes: 4,
+                            pixels: vec![10, 20, 30, 40],
+                        })
                     },
                     7,
                     [640, 360],
                 )
                 .unwrap();
             assert_eq!(preview.is_none(), local_only);
-            assert_eq!(
-                desktop
-                    .exchange
-                    .lock()
-                    .unwrap()
-                    .frames
-                    .remove(&PRIMARY_WINDOW)
-                    .unwrap()
-                    .sequence,
-                7
-            );
+            if let Some(frame) = preview {
+                assert_eq!(frame.pixels, [30, 20, 10, 40]);
+            }
+            let native = desktop
+                .exchange
+                .lock()
+                .unwrap()
+                .frames
+                .remove(&PRIMARY_WINDOW)
+                .unwrap();
+            assert_eq!(native.sequence, 7);
+            assert_eq!(native.pixels, [10, 20, 30, 40]);
         }
     }
 

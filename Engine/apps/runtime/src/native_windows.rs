@@ -198,9 +198,6 @@ impl ApplicationHandler for DesktopGame {
                 game.mesh.texture_width = frame.width;
                 game.mesh.texture_height = frame.height;
                 game.mesh.texture_rgba8 = frame.pixels;
-                for pixel in game.mesh.texture_rgba8.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
             }
             if size.width != 0 && size.height != 0 {
                 let projection = frame_fit(

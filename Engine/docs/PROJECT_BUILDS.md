@@ -6,6 +6,14 @@ Game packages contain a validated snapshot of the **active scene, including unsa
 
 The editor and game runtime automatically reuse geometry for repeated primitives and imported meshes. They skip camera draws for meshes whose bounds are fully outside the view. Shadow passes can still use objects outside the camera view. Games carry the runtime from the engine version used to build them, so rebuild and redistribute your project after updating the engine to get rendering improvements in an existing game.
 
+Desktop games now pass rendered pixels directly to the window in the same
+color format. Embedded Play keeps only the latest completed frame. Static web
+and Android players read completed frames directly from WebAssembly memory.
+Rebuild and deploy the whole package together so the loader and runtime match.
+For a performance comparison, use the same scene, camera and window size,
+then compare frame times after the scene finishes loading. Hosted web builds
+still compress and send images over the network.
+
 ## Resolution and aspect ratio
 
 Rebuild your game with the updated editor and runtime. Desktop, static web,

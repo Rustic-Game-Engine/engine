@@ -60,12 +60,22 @@ function frame(timestamp) {
     Module._rustic_tick(width, height, delta);
     if (exists("/error.txt")) throw new Error(Module.FS.readFile("/error.txt", { encoding: "utf8" }));
     if (!exists("/frame.json")) { requestAnimationFrame(frame); return; }
-    const [w, h, sequence] = JSON.parse(Module.FS.readFile("/frame.json", { encoding: "utf8" }));
+    const [w, h, sequence, offset, length] = JSON.parse(Module.FS.readFile("/frame.json", { encoding: "utf8" }));
     const completedFrame = String(sequence ?? timestamp);
     if (canvas.dataset.frame !== completedFrame) {
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      const pixels = Module.FS.readFile("/frame.rgba");
-      const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+      // Memory growth can replace the heap buffer. Never cache a view across ticks.
+      let rgba;
+      if (offset !== undefined) {
+        const heap = Module.HEAPU8;
+        if (!Number.isSafeInteger(offset) || offset < 0 || length !== w * h * 4 ||
+            offset + length > heap.byteLength) throw new Error("Invalid game frame buffer");
+        rgba = new Uint8ClampedArray(heap.buffer, heap.byteOffset + offset, length);
+      } else {
+        // Editors can also package an existing runtime built before direct presentation.
+        const pixels = Module.FS.readFile("/frame.rgba");
+        rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+      }
       context.putImageData(new ImageData(rgba, w, h), 0, 0);
       canvas.dataset.frame = completedFrame;
       recordPresentation(timestamp);

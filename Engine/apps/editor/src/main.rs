@@ -187,6 +187,40 @@ struct EditorApp {
     texture_import: Option<textures::TextureImport>,
 }
 
+fn upload_preview(
+    context: &egui::Context,
+    preview: &mut Option<egui::TextureHandle>,
+    image: egui::ColorImage,
+    options: egui::TextureOptions,
+) {
+    if let Some(texture) = preview {
+        if texture.size() == image.size {
+            // A full-sized subregion lets egui-wgpu retain the texture and bind group.
+            texture.set_partial([0, 0], image, options);
+        } else {
+            texture.set(image, options);
+        }
+    } else {
+        *preview = Some(context.load_texture("scene-preview", image, options));
+    }
+}
+
+#[test]
+fn preview_reuses_texture_and_updates_dimensions_on_resize() {
+    let context = egui::Context::default();
+    let mut preview = None;
+    let mut upload = |size| {
+        let image = egui::ColorImage::filled(size, egui::Color32::WHITE);
+        upload_preview(&context, &mut preview, image, egui::TextureOptions::LINEAR);
+        let texture = preview.as_ref().unwrap();
+        assert_eq!(texture.size(), size);
+        texture.id()
+    };
+    let id = upload([32, 16]);
+    assert_eq!(upload([32, 16]), id);
+    assert_eq!(upload([16, 32]), id);
+}
+
 impl EditorApp {
     #[allow(
         clippy::too_many_lines,
@@ -447,23 +481,30 @@ impl EditorApp {
             }
             match result {
                 Ok(Some(frame)) => {
-                    self.agent_frame =
-                        Some((frame.width, frame.height, frame.rgba8.clone(), sequence));
                     let image = egui::ColorImage::from_rgba_unmultiplied(
                         [frame.width as usize, frame.height as usize],
                         &frame.rgba8,
                     );
-                    self.preview = Some(context.load_texture(
-                        "loaded-scene-preview",
+                    upload_preview(
+                        context,
+                        &mut self.preview,
                         image,
                         egui::TextureOptions::LINEAR,
-                    ));
-                    self.preview_status = format!(
-                        "{} via {:?} ({})",
-                        frame.adapter.adapter_name,
-                        frame.adapter.backend,
-                        frame.digest_hex()
                     );
+                    self.preview_status = if self.effect_preview.playing {
+                        format!(
+                            "{} via {:?} (frame {sequence})",
+                            frame.adapter.adapter_name, frame.adapter.backend
+                        )
+                    } else {
+                        format!(
+                            "{} via {:?} ({})",
+                            frame.adapter.adapter_name,
+                            frame.adapter.backend,
+                            frame.digest_hex()
+                        )
+                    };
+                    self.agent_frame = Some((frame.width, frame.height, frame.rgba8, sequence));
                     if !self.effect_preview.playing {
                         self.log(Severity::Info, "renderer", self.preview_status.clone());
                     }
@@ -494,7 +535,6 @@ impl EditorApp {
                 for pixel in rgba.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
-                self.agent_frame = Some((frame.width, frame.height, rgba.clone(), frame.sequence));
                 let image = egui::ColorImage::from_rgba_unmultiplied(
                     [
                         usize::try_from(frame.width).unwrap_or_default(),
@@ -502,11 +542,13 @@ impl EditorApp {
                     ],
                     &rgba,
                 );
-                self.preview = Some(context.load_texture(
-                    "rustic-runtime-frame",
+                upload_preview(
+                    context,
+                    &mut self.preview,
                     image,
                     egui::TextureOptions::NEAREST,
-                ));
+                );
+                self.agent_frame = Some((frame.width, frame.height, rgba, frame.sequence));
                 self.preview_status = format!("Runtime frame {}", frame.sequence);
             }
             let _ = play.refresh_entity(self.document.selected());
