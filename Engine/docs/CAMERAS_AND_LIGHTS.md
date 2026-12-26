@@ -15,7 +15,7 @@ Play, New Window, and Standalone render the live scene through its current activ
 - Orthographic vertical size: changes the visible world-space height without perspective foreshortening.
 - Near/Far clip: limits visible depth.
 
-A packaged desktop game fills its window. Its camera projection and object picking follow the window aspect ratio as you resize or maximise it. Embedded Play and editor-launched New Window retain a letterboxed 16:9 view. All views render at the physical pixel size of the visible game area. Resizing requests a new render target instead of enlarging a fixed 640 by 360 image. Game frames are limited to 4096 pixels on either axis; larger views scale the bounded frame. Editor navigation and gizmos are separate from the game camera. Stop restores the editor view. Simulation changes to camera or parent transforms are reflected in subsequent game frames.
+Embedded Play, New Window and packaged games follow the available area. The camera projection and object picking adapt when you resize the game. Desktop scripts can still request a fixed ratio with `game.window.configure`. The engine fits each frame within 7,680 pixels per edge and 33,177,600 pixels total (8K UHD). Larger views scale proportionally. Editor navigation and gizmos are separate from the game camera. Stop restores the editor view. Simulation changes to camera or parent transforms are reflected in subsequent game frames.
 
 Selecting a camera displays a cyan frustum and center trajectory in the editor viewport. The guide follows the camera transform, projection, aspect ratio, clipping settings, and zoom. Very long far clipping distances are shortened in the editor guide so the scene remains usable; this does not change rendering.
 

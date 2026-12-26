@@ -191,20 +191,26 @@ impl ApplicationHandler for DesktopGame {
                     exchange.errors.push(error);
                 }
             }
-            if let Some(frame) = frames.remove(&id) {
+            // Avoid uploading the same full-resolution texture on every input event.
+            let next_frame = frames.remove(&id);
+            let fresh_frame = next_frame.is_some();
+            if let Some(frame) = next_frame {
                 game.mesh.texture_width = frame.width;
                 game.mesh.texture_height = frame.height;
                 game.mesh.texture_rgba8 = frame.pixels;
-                for pixel in game.mesh.texture_rgba8.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
             }
             if size.width != 0 && size.height != 0 {
-                game.mesh.model_view_projection = frame_fit(
+                let projection = frame_fit(
                     f64::from(size.width) / f64::from(size.height),
                     game.view.aspect(size.into()),
                 );
-                game.window.request_redraw();
+                if fresh_frame
+                    || projection.map(f32::to_bits)
+                        != game.mesh.model_view_projection.map(f32::to_bits)
+                {
+                    game.mesh.model_view_projection = projection;
+                    game.window.request_redraw();
+                }
             }
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(

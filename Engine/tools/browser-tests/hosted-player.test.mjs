@@ -43,9 +43,8 @@ async function openPlayer(t, { deviceScaleFactor = 1, error, invalidFrame = fals
       if (invalidFrame) { socket.send(Buffer.alloc(8)); return; }
       const frame = Buffer.alloc(16 + png.length);
       const [width, height] = input.viewport;
-      const scale = Math.min(1, 640 / Math.max(width, height));
-      frame.writeUInt32LE(Math.floor(width * scale), 0);
-      frame.writeUInt32LE(Math.floor(height * scale), 4);
+      frame.writeUInt32LE(width, 0);
+      frame.writeUInt32LE(height, 4);
       frame.writeUInt32LE(png.length, 8); frame.writeUInt32LE(0, 12);
       png.copy(frame, 16);
       socket.send(frame);
@@ -101,13 +100,13 @@ test("hosted games request and present frames at the viewport aspect", async t =
   await page.setViewportSize({ width: 400, height: 800 });
   await page.waitForFunction(() => {
     const canvas = document.getElementById("game");
-    return canvas.width === 320 && canvas.height === 640;
+    return canvas.width === 400 && canvas.height === 800;
   });
   assert.ok(inputs.some(input => input.viewport[0] === 400 && input.viewport[1] === 800));
   await page.setViewportSize({ width: 900, height: 300 });
   await page.waitForFunction(() => {
     const canvas = document.getElementById("game");
-    return canvas.width === 640 && canvas.height === 213;
+    return canvas.width === 900 && canvas.height === 300;
   });
   assert.ok(inputs.some(input => input.viewport[0] === 900 && input.viewport[1] === 300));
 });

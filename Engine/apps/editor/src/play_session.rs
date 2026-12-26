@@ -186,9 +186,7 @@ impl EditorPlaySession {
             return Ok(());
         }
         let mut mouse = Vec::new();
-        let events =
-            self.pointers
-                .collect(ui, crate::pointer_input::game_image_rect(rect), &mut mouse);
+        let events = self.pointers.collect(ui, rect, &mut mouse);
         for event in mouse {
             self.runtime
                 .send_window_input(event)

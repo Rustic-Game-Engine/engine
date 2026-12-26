@@ -25,7 +25,7 @@ pub mod snapshot;
 pub mod supervisor;
 pub mod viewport;
 pub mod window_input;
-pub use viewport::{MAX_GAME_DIMENSION, game_view_extent, window_view_extent};
+pub use viewport::{MAX_GAME_DIMENSION, MAX_GAME_PIXELS, game_view_extent, window_view_extent};
 
 pub use changes::{
     ApplyRuntimeChangesTransaction, MapChangeStore, RuntimeChange, RuntimeChangeError,
