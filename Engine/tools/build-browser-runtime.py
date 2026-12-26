@@ -11,7 +11,9 @@ import subprocess
 def bindgen_sysroot_arguments(sysroot):
     # bindgen parses this variable with POSIX shell rules, including on Windows.
     # Forward slashes preserve drive paths; quoting preserves spaces in SDK paths.
-    return shlex.join(['--sysroot=' + sysroot.as_posix()])
+    # Like WASI, Emscripten defaults to hidden symbols. Let bindgen see the
+    # QuickJS API (including JS_ToCStringLen2) without changing linker exports.
+    return shlex.join(['--sysroot=' + sysroot.as_posix(), '-fvisibility=default'])
 
 
 def emscripten_tool_environment(resolve_tool=None):
