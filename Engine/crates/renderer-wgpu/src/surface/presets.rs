@@ -102,8 +102,8 @@ pub(super) fn albedo(preset: TexturePreset) -> Rgba32FImage {
                 },
             ),
         };
-        let [r, g, b] = color.map(|c| c * light);
-        Rgba([r, g, b, 1.0])
+        let [red, green, blue] = color.map(|channel| channel * light);
+        Rgba([red, green, blue, 1.0])
     })
 }
 
