@@ -881,18 +881,41 @@ impl AuthoringDocument {
             ))
             .into());
         }
+        // Expose legacy direct settings in the new inspector without duplicating
+        // their effect. Undo restores both the original owner and its components.
+        let mut edits = Vec::new();
+        let mut remaining = owner.textures.clone().unwrap_or_default();
+        let mut surface = engine_world::SurfaceTextures::default();
+        if image_texture {
+            surface.image_texture = Some(remaining.image_texture.take().unwrap_or_default());
+        } else {
+            std::mem::swap(&mut remaining, &mut surface);
+            remaining.image_texture = surface.image_texture.take();
+            if let Some(material) = owner.material {
+                surface.material = surface.material.or(Some(material.asset));
+                edits.push(SceneEdit::Material {
+                    entity: parent,
+                    before: Some(material.asset),
+                    after: None,
+                });
+            }
+        }
+        if owner.textures.as_ref().is_some_and(|old| old != &remaining) {
+            edits.push(SceneEdit::Textures {
+                entity: parent,
+                before: owner.textures,
+                after: (remaining != engine_world::SurfaceTextures::default()).then_some(remaining),
+            });
+        }
         let snapshot = EntitySnapshot {
             name: Some(name.into()),
             parent: Some(parent),
-            textures: Some(engine_world::SurfaceTextures {
-                image_texture: image_texture.then(engine_world::ImageTexture::default),
-                ..Default::default()
-            }),
+            textures: Some(surface),
             ..EntitySnapshot::default()
         };
         let id = snapshot.id;
-        self.undo
-            .execute(&mut self.world, SceneEdit::Create { snapshot })?;
+        edits.push(SceneEdit::Create { snapshot });
+        self.edit_transaction("Add surface child", edits)?;
         self.selected = Some(id);
         Ok(id)
     }
@@ -2178,7 +2201,21 @@ mod agent_authoring_tests {
         let owner = document
             .add_primitive("Cube", Primitive::Cube { size: 1.0 }, None)
             .unwrap();
+        let legacy = engine_world::SurfaceTextures {
+            roughness: Some(0.25),
+            ..Default::default()
+        };
+        document.set_textures(owner, Some(legacy.clone())).unwrap();
         let child = document.add_surface_child(owner, false).unwrap();
+        assert_eq!(document.world().resolved_textures(owner), legacy);
+        assert!(document.world().surface_textures(owner).unwrap().is_none());
+        document.undo().unwrap();
+        assert_eq!(
+            document.world().surface_textures(owner).unwrap(),
+            Some(legacy)
+        );
+        document.redo().unwrap();
+        document.select(Some(child));
         assert_eq!(document.selected(), Some(child));
         let mut textures = engine_world::SurfaceTextures::default();
         textures

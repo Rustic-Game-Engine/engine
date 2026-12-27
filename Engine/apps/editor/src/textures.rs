@@ -305,23 +305,6 @@ impl EditorViewer<'_> {
     ) {
         let renderable = snapshot.mesh.is_some() || snapshot.primitive.is_some();
         if renderable {
-            ui.separator();
-            ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (label, image) in
-                        [("Add Material child", false), ("Add Texture child", true)]
-                    {
-                        if ui.button(label).clicked() {
-                            let result = self
-                                .document
-                                .add_surface_child(snapshot.id, image)
-                                .map(|_| ())
-                                .map_err(|e| e.to_string());
-                            self.texture_result(result);
-                        }
-                    }
-                });
-            });
             return;
         }
         let Some(mut textures) = snapshot.textures.clone() else {
@@ -665,18 +648,20 @@ mod tests {
                 (&image, false, true),
             ] {
                 let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                    viewer.material_inspector(ui, snapshot);
                     viewer.texture_inspector(ui, snapshot);
                 });
                 output.textures_delta.clear();
                 let visible = |label: &str| {
                     output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.job.text == label))
                 };
+                assert_eq!(visible("PBR material"), material);
                 assert_eq!(visible("Surface material"), material);
                 assert_eq!(visible("Tint"), texture);
                 assert_eq!(visible("Transparency"), texture);
                 assert_eq!(visible("UV scale"), material || texture);
-                assert_eq!(visible("Add Material child"), !material && !texture);
-                assert_eq!(visible("Add Texture child"), !material && !texture);
+                assert!(!visible("Add Material child"));
+                assert!(!visible("Add Texture child"));
             }
         }
     }

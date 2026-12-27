@@ -3317,6 +3317,12 @@ impl EditorViewer<'_> {
                 });
                 changed |= property_widget(
                     ui,
+                    "Reflection",
+                    egui::Slider::new(&mut attributes.reflection, 0.0..=1.0),
+                )
+                .changed();
+                changed |= property_widget(
+                    ui,
                     "Visibility layer mask",
                     egui::DragValue::new(&mut attributes.visibility_layers),
                 )
@@ -4163,6 +4169,7 @@ fn viewport_scene(
         let instance_key = hash_value(&entity);
         let attributes = document.world().part_attributes(entity).unwrap_or_default();
         meshes.push(ViewportMesh {
+            reflection: attributes.reflection,
             double_sided: attributes.double_sided,
             textures: {
                 let mut textures = document.world().resolved_textures(entity);
@@ -4222,6 +4229,7 @@ fn viewport_scene(
                     .map_or([0.55, 0.62, 0.72, 1.0], |material| material.base_color)
             };
             meshes.push(ViewportMesh {
+                reflection: attributes.reflection,
                 double_sided: attributes.double_sided,
                 textures: textures.clone(),
                 instance_key: hash_value(&(extracted.entity, mesh_index)),
@@ -4642,7 +4650,7 @@ fn primitive_icon(primitive: &Primitive) -> Icon {
         Primitive::Torus { .. } => Icon::Donut,
         Primitive::Rectangle2d { .. } => Icon::RectangleHorizontal,
         Primitive::Circle2d { .. } => Icon::Circle,
-        Primitive::Polygon2d { .. } => Icon::Triangle,
+        Primitive::Editable { .. } | Primitive::Polygon2d { .. } => Icon::Triangle,
     }
 }
 
@@ -4790,6 +4798,13 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
         Primitive::Circle2d { radius, segments } => {
             drag!("Radius", radius, 0.01);
             drag!("Segments", segments, 1.0);
+        }
+        Primitive::Editable { mesh } => {
+            ui.label(format!(
+                "{} vertices, {} triangles",
+                mesh.positions.len(),
+                mesh.indices.len() / 3
+            ));
         }
         Primitive::Polygon2d { points } => {
             for (index, point) in points.iter_mut().enumerate() {
@@ -6575,6 +6590,9 @@ fn edit_light(ui: &mut egui::Ui, light: &mut engine_world::Light) -> bool {
     let mut color = light.color.to_array();
     property_row(ui, "Light color", |ui| ui.color_edit_button_rgb(&mut color));
     light.color = color.into();
+    property_row(ui, "Cast shadows", |ui| {
+        ui.checkbox(&mut light.casts_shadows, "")
+    });
     property_row(ui, "Intensity", |ui| {
         ui.add(
             egui::DragValue::new(&mut light.intensity)

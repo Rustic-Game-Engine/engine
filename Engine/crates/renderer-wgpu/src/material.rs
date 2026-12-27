@@ -290,6 +290,7 @@ mod tests {
             camera_position: [0.0; 3],
             view_projection: glam::Mat4::IDENTITY.to_cols_array(),
             meshes: vec![super::super::ViewportMesh {
+                reflection: 0.0,
                 double_sided: false,
                 textures: SurfaceTextures {
                     material: Some(meta.asset_id),
@@ -675,6 +676,7 @@ mod boundary_tests {
             camera_position: [0.0; 3],
             view_projection: glam::Mat4::IDENTITY.to_cols_array(),
             meshes: vec![super::super::ViewportMesh {
+                reflection: 0.0,
                 double_sided: false,
                 instance_key: super::super::effect_geometry_key(target, 0),
                 mesh_key: 1,

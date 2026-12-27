@@ -428,6 +428,7 @@ mod tests {
             camera_position: [0.0, 0.0, -1.0],
             view_projection: identity_matrix(),
             meshes: vec![ViewportMesh {
+                reflection: 0.0,
                 double_sided: false,
                 textures: SurfaceTextures::default(),
                 instance_key: 1,

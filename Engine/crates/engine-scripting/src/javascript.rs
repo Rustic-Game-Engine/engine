@@ -25,6 +25,10 @@ const BRIDGE: &str = r#"
   }});
   const rustic = Object.freeze({
     game: objectAt("rustic.game"),
+    getEditableMesh: () => JSON.parse(rustic.get_attribute("EditableMesh")),
+    setEditableMesh: mesh => rustic.edit_attribute("EditableMesh", JSON.stringify(mesh)),
+    getEditableMeshTextures: () => JSON.parse(rustic.get_attribute("EditableMeshTextures")),
+    setEditableMeshTextures: textures => rustic.edit_attribute("EditableMeshTextures", JSON.stringify(textures)),
     query: request => {
       const pending=commands; commands=[];
       return JSON.parse(__rustic_query(JSON.stringify({query:request,commands:pending})));
@@ -43,8 +47,9 @@ const BRIDGE: &str = r#"
     set_translation: (x, y, z) => commands.push({op:"set_translation", value:[x,y,z]}),
     get_property: name => state.properties[name],
     set_property: (name, value) => commands.push({op:"set_property", name, value}),
-    get_attribute: name => state.attributes[name],
-    GetAttribute: name => state.attributes[name],
+    get_attribute: name => name === "EditableMesh" || name === "EditableMeshTextures"
+      ? rustic.get_object_attribute(state.entity_id, name) : state.attributes[name],
+    GetAttribute: name => rustic.get_attribute(name),
     edit_attribute: (name, value) => commands.push({op:"edit_attribute", name, value}),
     EditAttribute: (name, value) => commands.push({op:"edit_attribute", name, value}),
     input: name => Object.freeze(state.actions[String(name)] || {pressed:false, released:false, held:false, axis:0}),
@@ -392,6 +397,7 @@ impl JavaScriptBehavior {
                 "CanCollide",
                 "Anchored",
                 "Friction",
+                "Reflection",
                 "Parent",
             ]
             .into_iter()

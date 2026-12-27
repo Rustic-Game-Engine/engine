@@ -89,6 +89,11 @@ impl Default for EntitySnapshot {
 
 impl EntitySnapshot {
     pub(crate) fn validate(&self) -> Result<(), WorldError> {
+        if !(0.0..=1.0).contains(&self.part_attributes.reflection) {
+            return Err(WorldError::InvalidArgument(
+                "Reflection must be between 0 and 1".into(),
+            ));
+        }
         if !self.part_attributes.friction.is_finite()
             || !(0.0..=10.0).contains(&self.part_attributes.friction)
         {

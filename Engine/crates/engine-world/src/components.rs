@@ -88,6 +88,8 @@ pub struct PartAttributes {
     /// Coulomb friction coefficient, combined geometrically at contacts.
     #[serde(default = "default_friction")]
     pub friction: f32,
+    #[serde(default)]
+    pub reflection: f32,
     /// Scene visibility and receiver layers, independent of collision filtering.
     #[serde(default = "default_visibility_layers")]
     pub visibility_layers: u32,
@@ -121,6 +123,7 @@ impl Default for PartAttributes {
             anchored: false,
             double_sided: false,
             friction: default_friction(),
+            reflection: 0.0,
             visibility_layers: u32::MAX,
             wind_drag: 0.0,
         }

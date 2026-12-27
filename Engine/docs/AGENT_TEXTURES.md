@@ -1,8 +1,8 @@
 # Author HDR/PBR textures with an AI agent
 
-The Rustic agent plugin can inspect and edit all 17 optional surface map slots, create Material children and configure a sky and volumetric clouds in the open editor. These are scene-authoring tools with validation, undo/redo and save support. They do not add a gameplay material scripting API or generate/download images.
+The Rustic agent plugin can inspect and edit all 17 optional surface map slots, create Material children and configure a sky and volumetric clouds in the open editor. These are scene-authoring tools with validation, undo/redo and save support. For reflection, pass a number from 0 to 1 as `properties.part_attributes.reflection` to `object_update`. For runtime mesh changes see the editable mesh API in the surface guide.
 
-Use the editor's **Add Texture child** for a single image with tint, transparency and independent UV controls. The editor accepts direct image URLs for both Texture images and Material maps. The agent editing tools take local project paths for Material maps. `texture_inspect` can also read a Texture child's `image_texture` settings. [Surface textures and PBR maps](SURFACE_TEXTURES.md)
+Use the editor's **+ Add → Texture** for a single image with tint, transparency and independent UV controls. The editor accepts direct image URLs for both Texture images and Material maps. The agent editing tools take local project paths for Material maps. `texture_inspect` can also read a Texture child's `image_texture` settings. [Surface textures and PBR maps](SURFACE_TEXTURES.md)
 
 ## Setup
 

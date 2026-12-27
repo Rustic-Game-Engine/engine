@@ -227,6 +227,7 @@ impl EditorApp {
                                         | "can_collide"
                                         | "double_sided"
                                         | "friction"
+                                        | "reflection"
                                         | "wind_drag"
                                         | "visibility_layers"
                                 ) {
@@ -762,6 +763,7 @@ impl EditorApp {
             .iter()
             .enumerate()
             .map(|(i, m)| ViewportMesh {
+                reflection: 0.0,
                 double_sided: false,
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: i as u64,

@@ -42,7 +42,23 @@ interface RusticObjectPath extends RusticCaptureApi {
   GetAttribute(name: string): unknown;
   get_attribute(name: string): unknown;
 }
+interface RusticEditableMesh {
+  positions: [number,number,number][];
+  indices: number[];
+  normals?: [number,number,number][];
+  tex_coords?: [number,number][];
+}
+interface RusticMeshTextures {
+  maps: Record<string,string>;
+  uv_scale: [number,number];
+  uv_offset: [number,number];
+  [setting: string]: unknown;
+}
 interface RusticApi {
+  getEditableMesh(): RusticEditableMesh;
+  setEditableMesh(mesh: RusticEditableMesh): void;
+  getEditableMeshTextures(): RusticMeshTextures;
+  setEditableMeshTextures(surface: Partial<RusticMeshTextures>): void;
   print(...values: unknown[]): void;
   warn(...values: unknown[]): void;
   get_attribute(name: string): unknown;
