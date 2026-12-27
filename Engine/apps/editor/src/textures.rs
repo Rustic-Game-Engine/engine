@@ -307,6 +307,33 @@ impl EditorViewer<'_> {
         if renderable {
             ui.separator();
             ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
+                let current = snapshot
+                    .textures
+                    .as_ref()
+                    .map_or(engine_world::TexturePreset::Plastic, |s| s.preset);
+                let mut selected = current;
+                property_table(ui, "mesh-surface", |ui| {
+                    property_row(ui, "Texture preset", |ui| {
+                        egui::ComboBox::from_id_salt("preset")
+                            .selected_text(format!("{current:?}"))
+                            .show_ui(ui, |ui| {
+                                for preset in engine_world::TexturePreset::ALL {
+                                    ui.selectable_value(
+                                        &mut selected,
+                                        preset,
+                                        format!("{preset:?}"),
+                                    );
+                                }
+                            });
+                    });
+                });
+                if selected != current {
+                    let result = self
+                        .document
+                        .set_texture_preset(snapshot.id, selected)
+                        .map_err(|e| e.to_string());
+                    self.texture_result(result);
+                }
                 ui.horizontal_wrapped(|ui| {
                     for (label, image) in
                         [("Add Material child", false), ("Add Texture child", true)]
@@ -671,6 +698,7 @@ mod tests {
                 let visible = |label: &str| {
                     output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.job.text == label))
                 };
+                assert_eq!(visible("Texture preset"), !material && !texture);
                 assert_eq!(visible("Surface material"), material);
                 assert_eq!(visible("Tint"), texture);
                 assert_eq!(visible("Transparency"), texture);

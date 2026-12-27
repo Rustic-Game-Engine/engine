@@ -811,6 +811,30 @@ impl AuthoringDocument {
         Ok(())
     }
 
+    /// Change only the built-in surface, preserving maps and child overrides.
+    ///
+    /// # Errors
+    /// Rejects read-only documents and targets without renderable geometry.
+    pub fn set_texture_preset(
+        &mut self,
+        entity: EntityId,
+        preset: engine_world::TexturePreset,
+    ) -> Result<(), AuthoringError> {
+        self.ensure_writable()?;
+        if self.world.mesh(entity)?.is_none() && self.world.primitive(entity)?.is_none() {
+            return Err(WorldError::InvalidArgument(
+                "Select a mesh or primitive for a texture preset".into(),
+            )
+            .into());
+        }
+        let mut textures = self.world.surface_textures(entity)?.unwrap_or_default();
+        if textures.preset == preset {
+            return Ok(());
+        }
+        textures.preset = preset;
+        self.set_textures(entity, Some(textures))
+    }
+
     /// Creates a Highlight child on a mesh or primitive.
     ///
     /// # Errors
@@ -2167,6 +2191,7 @@ mod agent_authoring_tests {
 
     #[test]
     fn texture_child_authoring_saves_and_respects_undo_and_read_only() {
+        use engine_world::TexturePreset;
         let temporary = tempfile::tempdir().unwrap();
         let project = Project::create(
             temporary.path().join("textures"),
@@ -2178,6 +2203,19 @@ mod agent_authoring_tests {
         let owner = document
             .add_primitive("Cube", Primitive::Cube { size: 1.0 }, None)
             .unwrap();
+        assert_eq!(
+            document.world().resolved_textures(owner).preset,
+            TexturePreset::Plastic
+        );
+        document
+            .set_texture_preset(owner, TexturePreset::Brick)
+            .unwrap();
+        document.undo().unwrap();
+        assert_eq!(
+            document.world().resolved_textures(owner).preset,
+            TexturePreset::Plastic
+        );
+        document.redo().unwrap();
         let child = document.add_surface_child(owner, false).unwrap();
         assert_eq!(document.selected(), Some(child));
         let mut textures = engine_world::SurfaceTextures::default();
@@ -2204,6 +2242,7 @@ mod agent_authoring_tests {
         surface.image_texture = Some(overlay.clone());
         document.set_textures(image, Some(surface)).unwrap();
         document.undo().unwrap();
+        textures.preset = TexturePreset::Brick;
         assert_eq!(document.world().resolved_textures(owner), textures);
         document.redo().unwrap();
         textures.image_texture = Some(overlay);
@@ -2220,6 +2259,16 @@ mod agent_authoring_tests {
         );
         assert!(reopened.add_surface_child(owner, false).is_err());
         assert!(reopened.set_textures(child, None).is_err());
+        assert!(
+            reopened
+                .set_texture_preset(owner, TexturePreset::Gold)
+                .is_err()
+        );
+        assert!(
+            document
+                .set_texture_preset(child, TexturePreset::Gold)
+                .is_err()
+        );
         let folder = document.add_folder(None).unwrap();
         assert!(document.add_surface_child(folder, false).is_err());
     }
