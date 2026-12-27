@@ -3359,11 +3359,23 @@ fn default_dock(workspace: &EditorWorkspace) -> Tree<EditorTab> {
     let viewports = tiles.insert_tab_tile(viewport_tabs);
     let left = tiles.insert_pane(EditorTab::Inspector);
     let console = tiles.insert_pane(EditorTab::Console);
-    let center = tiles.insert_vertical_tile(vec![viewports, console]);
+    let center = tiles.insert_container(egui_tiles::Linear::new_binary(
+        egui_tiles::LinearDir::Vertical,
+        [viewports, console],
+        0.82,
+    ));
     let scene = tiles.insert_pane(EditorTab::Hierarchy);
     let explorer = tiles.insert_pane(EditorTab::ContentBrowser);
     let hierarchy = tiles.insert_tab_tile(vec![scene, explorer]);
-    let root = tiles.insert_horizontal_tile(vec![left, center, hierarchy]);
+    let mut columns = egui_tiles::Linear::new(
+        egui_tiles::LinearDir::Horizontal,
+        vec![left, center, hierarchy],
+    );
+    // Keep the average share at one so newly docked columns get a normal width.
+    columns.shares.set_share(left, 3.0 * 0.19);
+    columns.shares.set_share(center, 3.0 * 0.64);
+    columns.shares.set_share(hierarchy, 3.0 * 0.17);
+    let root = tiles.insert_container(columns);
     let mut tree = Tree::new("rustic-editor-dock", root, tiles);
     let visibility: Vec<_> = tree
         .tiles
@@ -5791,6 +5803,17 @@ mod explorer_tests {
                 output
             };
             let output = frame(&mut dock, vec![]);
+            let viewport = dock
+                .tiles
+                .iter()
+                .find_map(|(id, tile)| {
+                    matches!(tile, egui_tiles::Tile::Pane(EditorTab::Viewport3d)).then_some(*id)
+                })
+                .unwrap();
+            let group = dock.tiles.parent_of(viewport).unwrap();
+            let viewport_area = dock.tiles.rect(group).unwrap().area();
+            let dock_area = dock.tiles.rect(dock.root.unwrap()).unwrap().area();
+            assert!(viewport_area > dock_area * 0.5);
             for tab in [
                 EditorTab::Hierarchy,
                 EditorTab::ContentBrowser,
