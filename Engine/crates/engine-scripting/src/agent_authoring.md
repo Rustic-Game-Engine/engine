@@ -214,25 +214,18 @@ standard .NET install locations, PATH, and custom locations set through
 
 ## Exporting a game website
 
-Use File → Build Project… → Website (playable game). Hosted runtime supports all
-Rustic scripting languages through the native runtime; it packages launchers and
-a verified game snapshot, and requires a matching GPU-capable host with the used
-external language toolchains. Players need only a browser. Run start-website.cmd
-(Windows) or sh start-website.sh (Unix), then open http://127.0.0.1:8080. Remote
-hosting requires an HTTPS reverse proxy with /play WebSocket forwarding and
-matching Host/Origin. Each player gets temporary isolated game files; saves do
-not persist. PNG frames follow the browser aspect ratio with a 640-pixel maximum edge at up to 30 fps. Bandwidth varies by scene.
-Static WebAssembly mode needs no game server but only supports Lua 5.4,
-JavaScript and HTML/CSS; external script adapters must not be
-silently omitted. Existing saved build settings retain static mode. Do not create
-a separate web/ project or attach export helpers as gameplay scripts. See the
-project builds guide for host requirements and troubleshooting. There is no
-agent export tool; use the editor's build dialog.
-Both website modes deliver `Input.mouseButton` and `Input.mouseWheel` in
+Use File → Build Project… → Web (HTML5). The editor exports one static game.
+Publish website/ to a static host or submit website.zip to a portal accepting
+HTML5 archives. Both have index.html at the root. No native server is needed.
+Only Lua 5.4, JavaScript and HTML/CSS behaviors run in the browser. Flag
+unsupported scripts and discuss porting them before changing the project.
+Do not create a separate web/ project or attach export helpers as gameplay
+scripts. There is no agent export tool. Use the editor's build dialog.
+The web player delivers `Input.mouseButton` and `Input.mouseWheel` in
 `Update`. Test them over the displayed game image. Use `Input.onClick` for
 primary mouse or touch picking on CanTouch-enabled primitives. Re-export
 existing website builds for updated input and automatic display resolution.
-Both players account for display pixel density. Static games support up to
+The player accounts for display pixel density. Static games support up to
 4,096 pixels on the longest edge. Static games temporarily reduce resolution during sustained slow playback. Test wide
 and portrait framing in the browser. Android uses the same adaptive view as the
 static site. Packaged desktop games follow their resizable game window.

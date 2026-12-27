@@ -17,6 +17,7 @@ license policy on the complete transitive graph.
 | `thiserror` | Typed library error implementations | MIT OR Apache-2.0 | Application boundaries convert errors to diagnostics and nonzero exits |
 | `time` | Human-readable structured-log timestamps | MIT OR Apache-2.0 | Invalid timestamps fall back to Unix epoch formatting |
 | `rfd` | Native project/folder picker in the launcher | MIT OR Apache-2.0 | Cancellation is a no-op; manually entered paths remain validated |
+| `zip` / `walkdir` | Compress the generated HTML5 site for upload | MIT / MIT OR Unlicense | File and compression errors fail the build and discard the staging folder |
 | `wgpu` / `naga` | Private renderer adapter, native surface rendering, and WGSL validation/reflection | MIT OR Apache-2.0 | Backend types remain inside `renderer-wgpu`; surface/device/validation errors cross an engine-owned boundary |
 | `bevy_ecs` / `glam` | World storage/schedules and engine math values | MIT OR Apache-2.0 | Stable IDs and serialized engine components remain independent of ECS runtime handles |
 | `rusqlite` | Disposable asset index | MIT | `.rmeta` files remain authoritative and index corruption triggers rebuild/quarantine |

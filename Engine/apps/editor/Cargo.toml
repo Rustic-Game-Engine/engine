@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+walkdir = "2.5"
+zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 base64 = "0.22.1"
 kuchikiki = "0.8.9-speedreader"
 egui_tiles.workspace = true

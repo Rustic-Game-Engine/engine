@@ -1,5 +1,4 @@
 //! Project distribution UI and shell-free packaging jobs.
-mod hosted;
 mod installer_ui;
 mod portable;
 use eframe::egui;
@@ -26,18 +25,11 @@ impl Target {
     fn label(self) -> &'static str {
         match self {
             Self::Windows => "Windows game (.exe)",
-            Self::Website => "Website (playable game)",
+            Self::Website => "Web (HTML5)",
             Self::Apk => "Android APK (debug)",
             Self::Aab => "Android App Bundle (release)",
         }
     }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-enum WebsiteMode {
-    #[default]
-    Static,
-    Hosted,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -57,8 +49,6 @@ struct Settings {
     android_package: String,
     android_version_code: u32,
     compiler: String,
-    #[serde(default)]
-    website_mode: WebsiteMode,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -77,7 +67,6 @@ impl Default for Settings {
             android_package: "org.rustic.game".into(),
             android_version_code: 1,
             compiler: "ISCC.exe".into(),
-            website_mode: WebsiteMode::Hosted,
         }
     }
 }
@@ -190,13 +179,8 @@ impl ProjectBuild {
                             }
                         }
                         Target::Website => {
-                            ui.radio_value(&mut self.settings.website_mode, WebsiteMode::Hosted, "Hosted runtime (all scripting languages)");
-                            ui.radio_value(&mut self.settings.website_mode, WebsiteMode::Static, "Static WebAssembly (Lua 5.4, JavaScript, HTML/CSS)");
-                            if self.settings.website_mode == WebsiteMode::Hosted {
-                                ui.label("Packages a website and native game server. Run start-website on a matching host with the game’s language toolchains and a compatible GPU. Players use their browser; each connection gets its own game session. Static hosting alone cannot run this mode.");
-                            } else {
-                                ui.label("Packages the WebAssembly game runtime for any static host. No game server is needed. External desktop scripting languages require Hosted runtime mode.");
-                            }
+                            ui.label("Deploy website/ to a static host such as Vercel, or upload website.zip to an HTML5 game portal. Both contain the same game.");
+                            ui.small("Runs in the browser with WebAssembly. Supports Lua 5.4, JavaScript and HTML/CSS.");
                         }
                         Target::Apk | Target::Aab => {
                             field(ui, "Android package ID", &mut self.settings.android_package);
@@ -456,8 +440,7 @@ fn native_runtime_name() -> &'static str {
 }
 
 fn uses_browser_runtime(settings: &Settings) -> bool {
-    matches!(settings.target, Target::Apk | Target::Aab)
-        || (settings.target == Target::Website && settings.website_mode == WebsiteMode::Static)
+    matches!(settings.target, Target::Website | Target::Apk | Target::Aab)
 }
 
 fn readiness(root: &Path, settings: &Settings) -> Vec<String> {
@@ -490,14 +473,7 @@ fn readiness(root: &Path, settings: &Settings) -> Vec<String> {
                 missing.push(error);
             }
         }
-        Target::Website => {
-            if settings.website_mode == WebsiteMode::Hosted
-                && !std::env::current_exe()
-                    .is_ok_and(|exe| exe.with_file_name(native_runtime_name()).is_file())
-            {
-                missing.push(format!("{} beside the editor.", native_runtime_name()));
-            }
-        }
+        Target::Website => {}
         Target::Apk | Target::Aab => {
             if java_executable().is_none() {
                 missing.push("JAVA_HOME pointing to a JDK with bin/java.".into());
@@ -652,19 +628,9 @@ fn build(root: &Path, output: &Path, settings: &Settings, runtime: &Path) -> Res
                 installer_ui::export(root, output, settings)?;
             }
         }
-        Target::Website if settings.website_mode == WebsiteMode::Hosted => {
-            hosted::export(
-                &output.join("data"),
-                &output.join("website"),
-                runtime,
-                &settings.name,
-            )?;
-            fs::remove_dir_all(output.join("data")).map_err(|e| e.to_string())?;
-        }
         Target::Website => {
-            portable::export_website(
-                &output.join("data"),
-                &output.join("website"),
+            portable::export_web_build(
+                output,
                 &portable::runtime_directory(runtime),
                 &settings.name,
             )?;
@@ -948,21 +914,21 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 mod tests {
     use super::*;
     #[test]
-    fn old_website_settings_stay_static_and_new_builds_offer_all_languages() {
-        let previous: Settings =
-            serde_json::from_str(r#"{"target":"Website","name":"Old Game"}"#).unwrap();
-        assert!(previous.website_mode == WebsiteMode::Static);
-        assert!(uses_browser_runtime(&previous));
-        let current = Settings {
-            target: Target::Website,
-            ..Settings::default()
-        };
-        assert!(current.website_mode == WebsiteMode::Hosted);
-        assert!(!uses_browser_runtime(&current));
-        assert!(uses_browser_runtime(&Settings {
-            target: Target::Apk,
-            ..current
-        }));
+    fn all_website_settings_use_the_browser_runtime() {
+        for json in [
+            r#"{"target":"Website"}"#,
+            r#"{"target":"Website","website_mode":"Static"}"#,
+            r#"{"target":"Website","website_mode":"Hosted"}"#,
+        ] {
+            let settings: Settings = serde_json::from_str(json).unwrap();
+            assert!(uses_browser_runtime(&settings));
+            assert!(
+                serde_json::to_value(settings)
+                    .unwrap()
+                    .get("website_mode")
+                    .is_none()
+            );
+        }
     }
     #[test]
     fn rejects_installer_directive_and_path_injection() {
