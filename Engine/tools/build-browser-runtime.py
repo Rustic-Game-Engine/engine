@@ -11,6 +11,8 @@ import subprocess
 def bindgen_sysroot_arguments(sysroot):
     # bindgen parses this variable with POSIX shell rules, including on Windows.
     # Forward slashes preserve drive paths; quoting preserves spaces in SDK paths.
+    # Emscripten defaults to hidden visibility. QuickJS 0.15 no longer marks
+    # static-library declarations as visible, so bindgen would skip its API.
     # WebAssembly defaults to hidden symbols. Let bindgen see QuickJS's C API,
     # including JS_ToCStringLen2, without changing linker exports.
     # Like WASI, Emscripten defaults to hidden symbols. Let bindgen see the
