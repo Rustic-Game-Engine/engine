@@ -144,7 +144,7 @@ fn texture_tools() -> Vec<Value> {
         .map(|slot| (slot.into(), json!({"type":["string","null"]})))
         .collect();
     let pair = json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2});
-    let edit = json!({"type":"object","required":["entity_id"],"additionalProperties":false,"properties":{
+    let mut edit = json!({"type":"object","required":["entity_id"],"additionalProperties":false,"properties":{
         "entity_id":{"type":"string"},
         "maps":{"type":"object","properties":maps,"additionalProperties":false,"description":"Partial slot update. Project-relative PNG/JPEG/TGA/HDR paths; null clears a slot. Unspecified slots remain."},
         "clear_maps":{"type":"boolean","description":"Clear existing slots before applying maps; retains the texture component and controls."},
@@ -153,6 +153,7 @@ fn texture_tools() -> Vec<Value> {
         "emissive_strength":{"type":"number","minimum":0,"maximum":10000}
     }});
     let mut child = edit.clone();
+    edit["properties"]["preset"] = json!({"type":"string","enum":engine_world::TexturePreset::ALL,"description":"Mesh or primitive only. Send just entity_id and preset. Plastic is the default."});
     child["properties"]["name"] =
         json!({"type":"string","description":"Optional child name; defaults to Material."});
     let color =
@@ -176,7 +177,7 @@ fn texture_tools() -> Vec<Value> {
             "time":time
         }}}}}),
         json!({"name":"texture_inspect","description":"Inspect direct texture maps, effective maps and image texture settings, and immediate Material and Texture children for an object in the live editor.","inputSchema":{"type":"object","required":["entity_id"],"properties":{"entity_id":{"type":"string"}},"additionalProperties":false}}),
-        json!({"name":"texture_update","description":"Atomically edit optional HDR/PBR slots and UV/intensity controls on an existing Material child through editor undo. For meshes and primitives, use texture_create_child. Paths must be existing project-relative images. Validates all images before attaching; use null to clear slots. Save with scene_save.","inputSchema":edit}),
+        json!({"name":"texture_update","description":"Atomically edit optional HDR/PBR slots and UV/intensity controls on an existing Material child through editor undo. On meshes and primitives, set preset alone or use texture_create_child for maps. Paths must be existing project-relative images. Validates all images before attaching; use null to clear slots. Save with scene_save.","inputSchema":edit}),
         json!({"name":"texture_create_child","description":"Create a Material child of the mesh/primitive identified by entity_id, optionally with maps and controls, as one undoable scene edit. Child maps apply only to the immediate parent. Save with scene_save.","inputSchema":child}),
     ]
 }
@@ -192,6 +193,7 @@ mod tests {
             .find(|t| t["name"] == "texture_update")
             .unwrap();
         let properties = &update["inputSchema"]["properties"];
+        assert_eq!(properties["preset"]["enum"].as_array().unwrap().len(), 20);
         let maps = properties["maps"]["properties"].as_object().unwrap();
         assert_eq!(maps.len(), engine_world::TextureMap::ALL.len());
         for map in engine_world::TextureMap::ALL {

@@ -14,7 +14,7 @@ mod render;
 mod scene;
 mod scene_manager;
 mod texture;
-pub use texture::{ImageTexture, SurfaceTextures, TextureMap};
+pub use texture::{ImageTexture, SurfaceTextures, TextureMap, TexturePreset};
 mod undo;
 mod world;
 

@@ -60,7 +60,9 @@ pub fn ribbon_mesh(
     for (index, (_, point)) in points.iter().enumerate() {
         let before = points[index.saturating_sub(1)].1;
         let after = points[(index + 1).min(points.len() - 1)].1;
-        let tangent = (after - before).normalize_or_zero();
+        let tangent = (after - before)
+            .try_normalize()
+            .unwrap_or_else(|| (*point - before).normalize_or_zero());
         let toward_camera = (camera - *point).normalize_or_zero();
         let mut normal = if sides == 2 {
             tangent.cross(toward_camera).normalize_or_zero()
@@ -75,6 +77,9 @@ pub fn ribbon_mesh(
                     Vec3::Y
                 })
                 .normalize_or_zero();
+        }
+        if sides == 2 && index > 0 && normal.dot(previous_normal) < 0.0 {
+            normal = -normal;
         }
         previous_normal = normal;
         let binormal = tangent.cross(normal).normalize_or_zero();
@@ -352,6 +357,7 @@ struct Instance {
     particles: Vec<Particle>,
     deposits: Vec<WeatherDeposit>,
     points: VecDeque<(Vec3, f32)>,
+    provisional_head: bool,
     previous: Option<Vec3>,
     began: bool,
     completed_event: bool,
@@ -385,6 +391,7 @@ impl Instance {
             particles: Vec::new(),
             deposits: Vec::new(),
             points: VecDeque::new(),
+            provisional_head: false,
             previous: None,
             began: false,
             completed_event: false,
@@ -410,6 +417,7 @@ impl Instance {
         self.particles.clear();
         self.deposits.clear();
         self.points.clear();
+        self.provisional_head = false;
         self.previous = None;
         self.began = false;
         self.completed_event = false;
@@ -1262,10 +1270,18 @@ impl EffectRuntime {
                             }) {
                                 instance.points.clear();
                             }
-                            if instance.points.back().is_none_or(|(point, _)| {
+                            // Move the live tip between retained samples. Measure spacing
+                            // from the last anchor, but detect teleports from the live tip.
+                            if instance.provisional_head && instance.points.len() > 1 {
+                                instance.points.pop_back();
+                            }
+                            let distance = instance.points.back().map(|(point, _)| {
                                 parent.transform_point3(*point).distance(position)
-                                    >= trail.min_vertex_distance.max(0.001)
-                            }) {
+                            });
+                            instance.provisional_head = distance.is_some_and(|d| {
+                                d > 1e-5 && d < trail.min_vertex_distance.max(0.001)
+                            });
+                            if distance.is_none_or(|d| d > 1e-5) {
                                 instance.points.push_back((local_position, 0.0));
                             }
                             while instance.points.len() > trail.max_points.min(65536) as usize {
@@ -2709,131 +2725,148 @@ fn simulate_particles(
             particle.rotation3 += particle.angular_velocity3 * step;
             particle.rotation = particle.rotation3.z;
             if p.collision && step > 0.0 {
-                let start = if local {
-                    transform.transform_point3(old)
-                } else {
-                    old
-                };
-                let end = if local {
-                    transform.transform_point3(next)
-                } else {
-                    next
-                };
-                for volume in inputs {
-                    let EffectKind::CollisionVolume(c) = &volume.effect.kind else {
-                        continue;
-                    };
-                    if !active_fields.contains(&volume.entity) || c.layers & p.collision_layers == 0
-                    {
-                        continue;
-                    }
-                    let inverse = volume.transform.inverse();
-                    let a = inverse.transform_point3(start);
-                    let b = inverse.transform_point3(end);
-                    let half = Vec3::from(c.dimensions).abs() * 0.5;
-                    let contact = if p.collision_quality == ParticleCollisionQuality::Discrete
-                        || c.quality == ParticleCollisionQuality::Discrete
-                    {
-                        discrete_contact(b, c.shape, half).map(|normal| (1.0, normal))
+                let mut start = world_position;
+                let mut remaining = step;
+                // Match the compute shader's bounded contact budget.
+                for contact_index in 0..3 {
+                    let end = if local {
+                        transform.transform_point3(particle.position)
                     } else {
-                        match c.shape {
-                            VolumeShape::Sphere => sweep_sphere(a, b, half.max_element()),
-                            VolumeShape::Box => sweep_box(a, b, half),
-                            VolumeShape::Plane => {
-                                if a.y >= 0.0 && b.y <= 0.0 && (a.y - b.y) != 0.0 {
-                                    let fraction = a.y / (a.y - b.y);
-                                    let hit = a.lerp(b, fraction);
-                                    if hit.x.abs() <= half.x && hit.z.abs() <= half.z {
-                                        Some((fraction, Vec3::Y))
+                        particle.position
+                    };
+                    let mut closest = None;
+                    let mut earliest = f32::INFINITY;
+                    for volume in inputs {
+                        let EffectKind::CollisionVolume(c) = &volume.effect.kind else {
+                            continue;
+                        };
+                        if !active_fields.contains(&volume.entity)
+                            || c.layers & p.collision_layers == 0
+                        {
+                            continue;
+                        }
+                        let inverse = volume.transform.inverse();
+                        let a = inverse.transform_point3(start);
+                        let b = inverse.transform_point3(end);
+                        let half = Vec3::from(c.dimensions).abs() * 0.5;
+                        let contact = if p.collision_quality == ParticleCollisionQuality::Discrete
+                            || c.quality == ParticleCollisionQuality::Discrete
+                        {
+                            discrete_contact(b, c.shape, half).map(|normal| (1.0, normal))
+                        } else {
+                            match c.shape {
+                                VolumeShape::Sphere => sweep_sphere(a, b, half.max_element()),
+                                VolumeShape::Box => sweep_box(a, b, half),
+                                VolumeShape::Plane => {
+                                    if a.y >= 0.0 && b.y <= 0.0 && (a.y - b.y) != 0.0 {
+                                        let fraction = a.y / (a.y - b.y);
+                                        let hit = a.lerp(b, fraction);
+                                        if hit.x.abs() <= half.x && hit.z.abs() <= half.z {
+                                            Some((fraction, Vec3::Y))
+                                        } else {
+                                            None
+                                        }
                                     } else {
                                         None
                                     }
-                                } else {
-                                    None
+                                }
+                                VolumeShape::Cylinder => {
+                                    sweep_cylinder(a, b, half.x.max(half.z), half.y)
                                 }
                             }
-                            VolumeShape::Cylinder => {
-                                sweep_cylinder(a, b, half.x.max(half.z), half.y)
-                            }
+                        };
+                        if let Some((fraction, normal)) = contact
+                            && fraction < earliest
+                        {
+                            earliest = fraction;
+                            closest = Some((
+                                c,
+                                inverse
+                                    .transpose()
+                                    .transform_vector3(normal)
+                                    .normalize_or_zero(),
+                            ));
                         }
+                    }
+                    let Some((c, normal)) = closest else { break };
+                    let fraction = earliest;
+                    let hit = start.lerp(end, fraction) + normal * 0.001;
+                    particle.position = if local {
+                        transform.inverse().transform_point3(hit)
+                    } else {
+                        hit
                     };
-                    if let Some((fraction, normal)) = contact {
-                        let normal = volume
-                            .transform
-                            .inverse()
-                            .transpose()
-                            .transform_vector3(normal)
-                            .normalize_or_zero();
-                        let hit = start.lerp(end, fraction) + normal * 0.001;
-                        particle.position = if local {
-                            transform.inverse().transform_point3(hit)
-                        } else {
-                            hit
-                        };
-                        if let EffectKind::Weather(weather) = &input.effect.kind
-                            && instance.deposits.len() < weather.max_accumulation as usize
-                            && instance.rng.unit() < weather.accumulation
-                        {
-                            instance.deposits.push(WeatherDeposit {
-                                position: hit,
+                    if let EffectKind::Weather(weather) = &input.effect.kind
+                        && instance.deposits.len() < weather.max_accumulation as usize
+                        && instance.rng.unit() < weather.accumulation
+                    {
+                        instance.deposits.push(WeatherDeposit {
+                            position: hit,
+                            normal,
+                            age: 0.0,
+                            size: particle.size.max(0.01),
+                        });
+                    }
+                    let response = if p.collision_response == CollisionResponse::Kill
+                        || c.response == CollisionResponse::Kill
+                    {
+                        CollisionResponse::Kill
+                    } else if p.collision_response == CollisionResponse::Stick
+                        || c.response == CollisionResponse::Stick
+                    {
+                        CollisionResponse::Stick
+                    } else {
+                        CollisionResponse::Bounce
+                    };
+                    let collision_velocity = if local {
+                        transform.transform_vector3(movement_velocity(particle, p))
+                    } else {
+                        movement_velocity(particle, p)
+                    };
+                    match response {
+                        CollisionResponse::Kill => particle.age = particle.lifetime,
+                        CollisionResponse::Stick => {
+                            particle.velocity = Vec3::ZERO;
+                            particle.stuck = true;
+                        }
+                        CollisionResponse::Bounce => {
+                            let v = bounce_velocity(
+                                collision_velocity,
                                 normal,
-                                age: 0.0,
-                                size: particle.size.max(0.01),
-                            });
+                                p.bounce * c.bounce,
+                                1.0 - (1.0 - p.friction) * (1.0 - c.friction),
+                            );
+                            let reflected = if local {
+                                transform.inverse().transform_vector3(v)
+                            } else {
+                                v
+                            };
+                            let progress = (particle.age / particle.lifetime).clamp(0.0, 1.0);
+                            particle.velocity = reflected
+                                - Vec3::from(std::array::from_fn(|axis| {
+                                    p.velocity_over_lifetime[axis].sample(progress)
+                                }));
                         }
-                        let response = if p.collision_response == CollisionResponse::Kill
-                            || c.response == CollisionResponse::Kill
-                        {
-                            CollisionResponse::Kill
-                        } else if p.collision_response == CollisionResponse::Stick
-                            || c.response == CollisionResponse::Stick
-                        {
-                            CollisionResponse::Stick
-                        } else {
-                            CollisionResponse::Bounce
-                        };
-                        let collision_velocity = if local {
-                            transform.transform_vector3(movement_velocity(particle, p))
-                        } else {
-                            movement_velocity(particle, p)
-                        };
-                        match response {
-                            CollisionResponse::Kill => particle.age = particle.lifetime,
-                            CollisionResponse::Stick => {
-                                particle.velocity = Vec3::ZERO;
-                                particle.stuck = true;
-                            }
-                            CollisionResponse::Bounce => {
-                                let v = bounce_velocity(
-                                    collision_velocity,
-                                    normal,
-                                    p.bounce * c.bounce,
-                                    1.0 - (1.0 - p.friction) * (1.0 - c.friction),
-                                );
-                                let reflected = if local {
-                                    transform.inverse().transform_vector3(v)
-                                } else {
-                                    v
-                                };
-                                let progress = (particle.age / particle.lifetime).clamp(0.0, 1.0);
-                                particle.velocity = reflected
-                                    - Vec3::from(std::array::from_fn(|axis| {
-                                        p.velocity_over_lifetime[axis].sample(progress)
-                                    }));
-                            }
-                        }
-                        particle_events(
-                            frame,
-                            input.entity,
-                            EffectEventKind::Collision,
-                            hit,
-                            collision_velocity,
-                            p,
-                            &mut instance.rng,
-                            c.impact_effect,
-                        );
+                    }
+                    particle_events(
+                        frame,
+                        input.entity,
+                        EffectEventKind::Collision,
+                        hit,
+                        collision_velocity,
+                        p,
+                        &mut instance.rng,
+                        c.impact_effect,
+                    );
+                    remaining *= 1.0 - fraction;
+                    if response != CollisionResponse::Bounce
+                        || remaining <= 0.0
+                        || contact_index == 2
+                    {
                         break;
                     }
+                    start = hit;
+                    particle.position += movement_velocity(particle, p) * remaining;
                 }
             }
         }
@@ -3443,6 +3476,82 @@ mod geometry_tests {
             );
             assert_eq!(p.y, 0.0);
             assert!(p.x >= 0.0 && p.z >= 0.0 && p.x + p.z <= 1.00001);
+        }
+    }
+
+    #[test]
+    fn swept_particles_use_nearest_plane_and_spend_remaining_time() {
+        let mut source = emitter();
+        source.transform = Mat4::from_translation(Vec3::Y);
+        let EffectKind::Particle(p) = &mut source.effect.kind else {
+            unreachable!()
+        };
+        p.rate = 0.0;
+        p.bursts = vec![Burst {
+            count: 1,
+            ..Default::default()
+        }];
+        p.initial_velocity = [0.0, -150.0, 0.0];
+        p.collision = true;
+        p.bounce = 1.0;
+        let plane = |y| EffectInput {
+            entity: EntityId::new(),
+            transform: Mat4::from_translation(Vec3::Y * y),
+            effect: EffectComponent::new(EffectKind::CollisionVolume(
+                crate::effects::CollisionVolume {
+                    bounce: 1.0,
+                    ..Default::default()
+                },
+            )),
+        };
+        let mut inputs = [source, plane(0.0), plane(0.5)];
+        for _ in 0..2 {
+            let mut runtime = EffectRuntime::new();
+            let frame = runtime.update(0.01, &inputs, Vec3::Z);
+            let particle = &frame.particles[0];
+            assert!((particle.position.y - 1.501).abs() < 1e-4);
+            assert!((particle.velocity.y - 150.0).abs() < 1e-4);
+            inputs.swap(1, 2);
+        }
+        // A downward-facing ceiling catches the rebound within the same substep.
+        let mut ceiling = plane(1.25);
+        ceiling.transform *= Mat4::from_rotation_x(std::f32::consts::PI);
+        inputs[1] = ceiling;
+        let mut runtime = EffectRuntime::new();
+        let frame = runtime.update(0.01, &inputs, Vec3::Z);
+        assert!((frame.particles[0].position.y - 0.998).abs() < 1e-4);
+        assert!(frame.particles[0].velocity.y < 0.0);
+    }
+
+    #[test]
+    fn live_tip_tracks_slow_motion_without_filling_history_and_breaks_on_teleport() {
+        let mut input = EffectInput {
+            entity: EntityId::new(),
+            transform: Mat4::IDENTITY,
+            effect: EffectComponent::new(EffectKind::Trail(TrailRenderer {
+                min_vertex_distance: 1.0,
+                teleport_distance: 2.0,
+                ..Default::default()
+            })),
+        };
+        let mut runtime = EffectRuntime::new();
+        runtime.update(0.01, std::slice::from_ref(&input), Vec3::Z);
+        for x in [0.1, 0.3, 0.6, 1.0, 1.2] {
+            input.transform = Mat4::from_translation(Vec3::X * x);
+            let frame = runtime.update(0.01, std::slice::from_ref(&input), Vec3::Z);
+            let positions = &frame.geometry[0].mesh.positions;
+            assert_eq!(positions.len(), if x > 1.0 { 6 } else { 4 });
+            assert!((positions.last().unwrap()[0] - x).abs() < 1e-5);
+        }
+        input.transform = Mat4::from_translation(Vec3::X * 4.0);
+        assert!(runtime.update(0.01, &[input], Vec3::Z).geometry.is_empty());
+    }
+
+    #[test]
+    fn reversing_ribbon_preserves_width_and_side_order() {
+        let mesh = ribbon_mesh(&[Vec3::ZERO, Vec3::X, Vec3::ZERO], &[1.0; 3], 0, Vec3::Z);
+        for pair in mesh.positions.as_chunks::<2>().0 {
+            assert!((pair[0][1] - pair[1][1] - 1.0).abs() < 1e-5);
         }
     }
 

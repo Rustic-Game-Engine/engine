@@ -184,6 +184,12 @@ position argument and uses the existing bounded signal queue. Completion is
 meaningful for non-looping effects. Cosmetic particle contacts do not apply
 authoritative damage or physics forces.
 
+For fast particles use Swept collision with matching volume layers. Each substep
+resolves the earliest contact and continues after a bounce, up to three contacts.
+A Trail follows its moving source between retained points. Tune
+`min_vertex_distance` for history density and keep `teleport_distance` above
+normal per-update travel to avoid breaking the strip.
+
 ## Native game windows
 
 Use `game.window.isSupported()` before requesting native window operations from a

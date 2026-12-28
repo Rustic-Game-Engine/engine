@@ -2,6 +2,14 @@
 
 Surface maps work on built-in primitives and imported mesh objects in the 3D editor and native Play renderer. Every map is optional. PNG, JPEG, TGA and Radiance HDR (`.hdr`) files are supported. A surface HDR map is sampled using the object's UVs; select **Sky** under **Environment** in **Scene Explorer** to set a panoramic sky.
 
+## Choose a built-in texture
+
+Select a primitive or imported mesh in **Scene Explorer**. In **Properties → Texture preset**, choose **Brick** to see staggered brickwork on the object. Save the scene to keep the choice. Undo and redo work in edit mode. Each object has its own setting, including separate instances of the same asset.
+
+The 20 options are Plastic, Wood, Brick, Concrete, Marble, Granite, Slate, Sand, Grass, Snow, Asphalt, Metal, Gold, Copper, Rust, Rubber, Leather, Fabric, Tile and Checkerboard. **Plastic** is the neutral default for new objects and older scenes. No image files are required.
+
+Choosing a preset preserves custom maps and Texture children. A Base Color map replaces the pattern, and an opaque Texture image can cover it. To see the pattern, clear the Base Color map and increase the Texture child's transparency. Set the object's color to white for an untinted result. Imported meshes need usable UVs to show the pattern. Stop Play and open a writable scene if the dropdown is disabled.
+
 ## Add a Material for PBR maps
 
 1. Select a primitive or imported mesh in **Scene Explorer**.
