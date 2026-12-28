@@ -11,7 +11,15 @@ import subprocess
 def bindgen_sysroot_arguments(sysroot):
     # bindgen parses this variable with POSIX shell rules, including on Windows.
     # Forward slashes preserve drive paths; quoting preserves spaces in SDK paths.
-    return shlex.join(['--sysroot=' + sysroot.as_posix()])
+    # Emscripten defaults to hidden symbols. Bindgen skips hidden QuickJS
+    # declarations, so expose them while parsing headers only.
+    # Emscripten defaults to hidden visibility. QuickJS 0.15 no longer marks
+    # static-library declarations as visible, so bindgen would skip its API.
+    # WebAssembly defaults to hidden symbols. Let bindgen see QuickJS's C API,
+    # including JS_ToCStringLen2, without changing linker exports.
+    # Like WASI, Emscripten defaults to hidden symbols. Let bindgen see the
+    # QuickJS API (including JS_ToCStringLen2) without changing linker exports.
+    return shlex.join(['--sysroot=' + sysroot.as_posix(), '-fvisibility=default'])
 
 
 def emscripten_tool_environment(resolve_tool=None):
@@ -66,7 +74,7 @@ def main():
         '-sENVIRONMENT=web', '-sEXIT_RUNTIME=0', '-sFORCE_FILESYSTEM=1',
         '-sMIN_WEBGL_VERSION=2', '-sMAX_WEBGL_VERSION=2', '-sFULL_ES3=1',
         '-sEXPORTED_FUNCTIONS=["_main","_rustic_tick"]',
-        '-sEXPORTED_RUNTIME_METHODS=["FS","addRunDependency","removeRunDependency"]', '-lEGL',
+        '-sEXPORTED_RUNTIME_METHODS=["FS","HEAPU8","addRunDependency","removeRunDependency"]', '-lEGL',
     ]
     flags = ['-C', 'panic=abort']
     for option in options:

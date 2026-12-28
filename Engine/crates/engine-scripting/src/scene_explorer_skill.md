@@ -5,7 +5,7 @@ description: Organize the Rustic scene explorer, create folders, parent objects,
 
 # Lay out the scene explorer
 
-The scene explorer (Hierarchy panel) represents the active scene's objects and parent links. A folder is an organizational scene entity with `folder:true`, not a disk directory or a separate scene. Creating a directory through file tools does not create an explorer folder. This skill organizes scene content; dock/tab layout is a separate editor preference.
+In Scene Explorer, the globe-icon Workspace group contains the active scene's objects, including lights and particle emitters. A tool call with `parent:null` targets the root of that group. Environment opens scene-wide lighting and time settings in Properties. Sky and Fog have their own entries under Environment. Clouds appears after an author adds it or configures cloud settings, for example by calling `environment_update` with `clouds_enabled: true`. Use `environment_update` for these settings, including the existing `haze_*` fields for Fog. To add Wind, pass `{"settings":{"wind":{"enabled":true,"strength":[5,12],"direction":[350,10]}}}`. To let an unanchored primitive respond, pass `{"part_attributes":{"wind_drag":1}}` in its `object_update` properties. Use `wind:null` to remove the Wind entry. A folder is an organizational scene entity with `folder:true`, not a disk directory or a separate scene. Creating a directory through file tools does not create an explorer folder. This skill organizes scene content; dock/tab layout is a separate editor preference.
 
 ## Inspect and plan
 
@@ -75,13 +75,23 @@ Pass that object to `object_create`. Use the returned `entity_id` as `parent` fo
 {"name":"Buildings","kind":"folder","parent":"<World UUID>"}
 ```
 
-`object_create` supports `folder`, `empty`, `camera`, `light` and deliberate `blockout` objects. Omit `parent` or pass null to create at the scene root. Visible finished objects should be modeled and placed with `model_create`; then use `object_update` to parent them under the appropriate folder:
+`object_create` supports `folder`, `empty`, `camera`, `light`, `highlight` and deliberate `blockout` objects. Omit `parent` or pass null to create at the scene root. Visible finished objects should be modeled and placed with `model_create`; then use `object_update` to parent them under the appropriate folder:
 
 ```json
 {"entity_id":"<model UUID>","properties":{"parent":"<Buildings UUID>"}}
 ```
 
 Use `object_update` with `name` to rename a folder or object. Use `parent:null` to move it back to scene root. Cycle, missing-parent and invalid-property edits fail without changing the hierarchy. Existing objects can be renamed or regrouped without recreating them. Folder grouping alone does not change script lifetime or make its children global.
+
+## Add a Highlight
+
+Call `object_create` with `kind:"highlight"`, a name, and the UUID of a mesh or primitive as `parent`. The child highlights that parent's rendered surface. Read the defaults with `editor_status`. Update just the properties you want to change through `object_update`, for example:
+
+```json
+{"entity_id":"<Highlight UUID>","properties":{"highlight":{"outline_enabled":true,"outline_color":[1,0,0],"outline_transparency":0.2,"outline_thickness":4,"always_on_top":true,"fill_enabled":true,"fill_color":[1,0.5,0],"fill_transparency":0.7}}}
+```
+
+Set `always_on_top` to `true` to show both outline and fill through foreground geometry. It defaults to `false` so foreground geometry hides the Highlight. Use RGB channels and transparency from 0 to 1. Thickness is an approximate 0 to 32 viewport pixels. Use one Highlight per mesh or primitive. Save and verify in Play.
 
 ## Duplicate a scene object or folder
 

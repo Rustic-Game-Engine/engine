@@ -252,7 +252,7 @@ features; other unchecked work remains independent and not started.
 | Category E | `InputContext.push()` | Not started |
 | Category E | `InputContext.pop()` | Not started |
 | Category E | `Gamepad.get_axis()` | Not started |
-| Category E | `Gamepad.get_button()` | Not started |
+| Category E | `Gamepad.get_button()` | Lua 5.4 and JavaScript, digital held state |
 | Category E | `Gamepad.set_vibration()` | Not started |
 | Category E | `Touch.get_points()` | Not started |
 | Category E | `Touch.get_swipe()` | Not started |

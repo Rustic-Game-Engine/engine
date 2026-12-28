@@ -64,6 +64,7 @@ interface RusticOperationHandle {
   cancel(): RusticOperationHandle;
   reverse(): RusticOperationHandle;
 }
+declare const Gamepad: { get_button(name: string): boolean };
 declare const Audio: {
   load(source: string): RusticLoadedAudio;
   play(source: string, options?: RusticAudioOptions): RusticAudioVoice;

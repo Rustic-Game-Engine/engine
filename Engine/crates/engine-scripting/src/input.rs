@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "device")]
 pub enum ActionBinding {
+    GamepadButton { button: String, scale_milli: i16 },
     Keyboard { key: String, scale_milli: i16 },
     MouseButton { button: u8, scale_milli: i16 },
     MouseAxisX { scale_milli: i16 },
@@ -77,6 +78,11 @@ impl InputFrame {
             held: self.keys.contains(key),
             axis: f32::from(self.keys.contains(key)),
         }
+    }
+
+    /// Read a digital controller button by position, e.g. "South".
+    pub fn gamepad_button(&self, button: &str) -> bool {
+        self.keys.contains(&format!("Gamepad{button}"))
     }
 
     pub fn any_key_pressed(&self) -> bool {
@@ -180,6 +186,13 @@ impl InputSystem {
             let mut axis = 0.0;
             for binding in &action.bindings {
                 let (active, amount) = match binding {
+                    ActionBinding::GamepadButton {
+                        button,
+                        scale_milli,
+                    } => (
+                        frame.gamepad_button(button),
+                        f32::from(*scale_milli) / 1000.0,
+                    ),
                     ActionBinding::Keyboard { key, scale_milli } => {
                         (frame.keys.contains(key), f32::from(*scale_milli) / 1000.0)
                     }
@@ -253,6 +266,29 @@ mod tests {
         })
         .unwrap()
     }
+    #[test]
+    fn gamepad_binding_tracks_release_and_keyboard_fallback() {
+        let mut s = system();
+        s.map.actions[0]
+            .bindings
+            .push(ActionBinding::GamepadButton {
+                button: "South".into(),
+                scale_milli: -500,
+            });
+        let mut frame = InputFrame::default();
+        frame.keys.insert("GamepadSouth".into());
+        s.sample_fixed(&frame);
+        assert!(s.action("move").pressed);
+        assert!((s.action("move").axis + 0.5).abs() < f32::EPSILON);
+        frame.keys.clear();
+        frame.keys.insert("KeyW".into());
+        s.sample_fixed(&frame);
+        assert!(s.action("move").held && !s.action("move").pressed);
+        frame.keys.clear();
+        s.sample_fixed(&frame);
+        assert!(s.action("move").released);
+    }
+
     #[test]
     fn pressed_held_released_and_focus_loss() {
         let mut s = system();

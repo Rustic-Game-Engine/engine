@@ -36,7 +36,7 @@ pub use external_editor::{
 };
 pub use external_runtime::{
     ExternalBehavior, ExternalRuntimeError, LanguageAvailability, PluginProgram, WebBehavior,
-    probe_language_toolchain, validate_external,
+    find_dotnet_sdk, probe_language_toolchain, validate_external,
 };
 pub use input::{
     ActionBinding, ActionMap, ActionState, InputAction, InputFrame, InputSystem, KeyEvent,

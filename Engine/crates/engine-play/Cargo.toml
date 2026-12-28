@@ -8,9 +8,10 @@ publish = false
 
 [features]
 default = ["native"]
-native = ["dep:interprocess"]
+native = ["dep:interprocess", "dep:gilrs"]
 
 [dependencies]
+gilrs = { version = "0.11", optional = true }
 serde_json.workspace = true
 hound.workspace = true
 engine-assets = { path = "../engine-assets", version = "0.1.0" }

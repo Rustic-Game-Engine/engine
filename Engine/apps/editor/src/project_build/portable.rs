@@ -62,11 +62,6 @@ pub(super) fn export_website(
             .to_str()
             .ok_or("Export paths must be valid UTF-8")?
             .replace('\\', "/");
-        if path.starts_with("ui/") && path.to_ascii_lowercase().ends_with(".php") {
-            return Err(format!(
-                "{path} requires a PHP server and cannot run in an offline browser/Android game."
-            ));
-        }
         files.push(path);
     }
     if !runtime_available(runtime) {
@@ -91,8 +86,14 @@ pub(super) fn export_website(
     fs::write(destination.join("Font-Copyright.txt"), "Ubuntu font: Copyright 2011 Canonical Ltd. Licensed under the Ubuntu Font Licence 1.0; see Ubuntu-Font-Licence.txt.\n").map_err(|e| e.to_string())?;
     fs::write(destination.join("index.html"), include_str!("player.html"))
         .map_err(|e| e.to_string())?;
-    fs::write(destination.join("player.js"), include_str!("player.js"))
-        .map_err(|e| e.to_string())?;
+    fs::write(
+        destination.join("player.js"),
+        concat!(
+            include_str!("../../../runtime/src/website/player-input.js"),
+            include_str!("player.js"),
+        ),
+    )
+    .map_err(|e| e.to_string())?;
     fs::write(
         destination.join("readme.md"),
         include_str!("website-readme.md"),
@@ -375,7 +376,7 @@ mod tests {
         let snapshot = engine_play::SnapshotBuilder::new(root.join("stage")).stage(engine_play::PlayMode::Standalone, engine_play::SnapshotInput::new("scene/main.scene", scene.to_bytes().unwrap()), &[
             engine_play::SnapshotInput::new("config/scripts.ron", ron::ser::to_string(&manifest).unwrap().into_bytes()),
             engine_play::SnapshotInput::new("scripts/start.lua", b"Game.setCurrentCamera('GameCamera'); rustic.log('info','lua-started')".to_vec()),
-            engine_play::SnapshotInput::new("scripts/controller.js", br"globalThis.behavior={Start(){rustic.log('info','javascript-started');Input.onClick(rustic.entity_id(),()=>rustic.log('info','object-clicked'));Input.onTouchStart(()=>rustic.log('info','touch-started'));},FixedUpdate(dt){if(rustic.key('KeyD').held){const[x,y,z]=rustic.get_translation();rustic.set_translation(x+dt*5,y,z);rustic.log('info','key-moved');}}};".to_vec()),
+            engine_play::SnapshotInput::new("scripts/controller.js", br"globalThis.behavior={Start(){rustic.log('info','javascript-started');Input.onClick(rustic.entity_id(),()=>rustic.log('info','object-clicked'));Input.onTouchStart(()=>rustic.log('info','touch-started'));},Update(){if(Input.mouseButton('right').clicked)rustic.log('info','mouse-clicked');if(Input.mouseWheel().y===2)rustic.log('info','wheel-scrolled');},FixedUpdate(dt){if(rustic.key('KeyD').held){const[x,y,z]=rustic.get_translation();rustic.set_translation(x+dt*5,y,z);rustic.log('info','key-moved');}}};".to_vec()),
         ]).unwrap();
         let runtime = runtime_directory(&std::env::current_exe().unwrap());
         export_website(
@@ -402,3 +403,7 @@ mod tests {
         assert!(valid_package("com.example.game_2"));
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tools/browser-tests/effects_fixture.rs"]
+mod effects_fixture;

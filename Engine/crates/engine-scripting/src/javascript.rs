@@ -56,6 +56,9 @@ const BRIDGE: &str = r#"
     log: (level, message) => commands.push({op:"log", level:String(level), message:String(message)}),
     set_enabled: enabled => commands.push({op:"set_enabled", enabled:Boolean(enabled)})
   });
+  Object.defineProperty(globalThis, "Gamepad", {value:Object.freeze({
+    get_button: name => rustic.key("Gamepad" + String(name)).held
+  })});
   Object.defineProperty(globalThis, "rustic", {value:rustic, writable:false, configurable:false});
   const writeLog = level => (...values) => rustic.log(level, values.map(value => String(value)).join(" "));
   const print = writeLog("info");
@@ -76,6 +79,8 @@ const BRIDGE: &str = r#"
     if (key === "isLoaded") return scene => rustic.query({op:"scene_is_loaded",scene});
     if (key === "getLoaded") return () => rustic.query({op:"scene_loaded"});
     if (key === "getActive") return () => rustic.query({op:"scene_active"});
+    if (key === "setWindowOptions") return (scene, options) => rustic.query({op:"window_scene_options", scene, options});
+    if (key === "openInWindow") return (scene, options) => rustic.query({op:"window_open", scene, options});
     if (key === "getEnvironment") return field => rustic.query(field===undefined?{op:"scene_environment"}:{op:"scene_environment_field",field});
     if (key === "setEnvironment") return settings => {
       if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new TypeError("environment settings must be an object");
@@ -89,7 +94,22 @@ const BRIDGE: &str = r#"
     if (key === "List") return (path="Game.scene") => Object.entries(state.scene_paths).filter(([name])=>name.startsWith((path||"Game.scene").replace(/[./]+$/,"")+".")).map(([,id])=>id);
     return state.scene_paths[String(key)];
   }});
-  Object.defineProperty(globalThis, "Game", {value:Object.freeze({scene, startRecording:(...a)=>RusticCapture.startRecording(...a),stopRecording:(...a)=>RusticCapture.stopRecording(...a),startHotMic:()=>RusticCapture.startHotMic(),stopHotMic:(...a)=>RusticCapture.stopHotMic(...a), setCurrentCamera: source => {
+  const windowApi = Object.freeze({
+    isSupported: () => rustic.query({op:"window_supported"}),
+    current: () => rustic.query({op:"window_current"}),
+    configure: (options, window) => rustic.query({op:"window_configure", options, window}),
+    minimize: window => rustic.query({op:"window_minimize", window}),
+    restore: window => rustic.query({op:"window_restore", window}),
+    close: window => rustic.query({op:"window_close", window})
+  });
+  const loading = Object.freeze({
+    timeLeft: () => rustic.query({op:"loading_time_left"}),
+    loadScene: path => rustic.query({op:"loading_load_scene",path}),
+    loadScript: path => rustic.query({op:"loading_load_script",path}),
+    loadAsset: path => rustic.query({op:"loading_load_asset",path}),
+    finish: delay => rustic.query({op:"loading_finish",delay})
+  });
+  Object.defineProperty(globalThis, "Game", {value:Object.freeze({scene, window:windowApi, loading, startRecording:(...a)=>RusticCapture.startRecording(...a),stopRecording:(...a)=>RusticCapture.stopRecording(...a),startHotMic:()=>RusticCapture.startHotMic(),stopHotMic:(...a)=>RusticCapture.stopHotMic(...a), setCurrentCamera: source => {
     if (typeof source !== "string") throw new TypeError("expected a camera path or entity ID");
     commands.push({op:"set_current_camera", source});
   }}), writable:false, configurable:false});
@@ -642,6 +662,12 @@ mod tests {
         fn find_entity(&self, _query: &str) -> Result<Option<EntityId>, String> {
             Ok(None)
         }
+        fn input_frame(&self) -> crate::InputFrame {
+            crate::InputFrame {
+                keys: ["GamepadSouth".into()].into(),
+                ..crate::InputFrame::default()
+            }
+        }
         fn input_action(&self, _name: &str) -> ActionState {
             ActionState::default()
         }
@@ -676,6 +702,18 @@ mod tests {
             properties: BTreeMap::from([("speed".into(), EngineValue::Number(2.0))]),
             logs: Vec::new(),
         })
+    }
+
+    #[test]
+    fn gamepad_button_reads_live_key_state() {
+        let source = br#"globalThis.behavior = { OnCreate() {
+            if (!Gamepad.get_button("South") || Gamepad.get_button("East")) {
+                throw new Error("incorrect controller state");
+            }
+        }};"#;
+        let mut behavior =
+            JavaScriptBehavior::load(ScriptId::new(), source, "pad.js", host(), 100_000).unwrap();
+        behavior.on_create().unwrap();
     }
 
     #[test]
