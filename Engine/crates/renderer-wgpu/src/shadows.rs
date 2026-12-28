@@ -29,16 +29,21 @@ fn sample_shadow(light_index:u32,position:vec3<f32>,normal_light:f32)->f32 {
         let projected=clip.xyz/clip.w;
         let uv=vec2<f32>(projected.x*0.5+0.5,0.5-projected.y*0.5);
         if projected.z<0.||projected.z>1.||any(uv<vec2<f32>(0.))||any(uv>vec2<f32>(1.)){continue;}
-        let pixel=vec2<i32>(uv*f32(size));
+        // Subpixel tent filter keeps visibility continuous across texel boundaries.
+        let texel=uv*f32(size)-vec2<f32>(0.5);
+        let pixel=vec2<i32>(floor(texel+vec2<f32>(0.5)));
+        let offset=texel-vec2<f32>(pixel);
         let bias=settings.z*(1.+2.*(1.-clamp(normal_light,0.,1.)));
         var lit=0.;
         for(var y=-1;y<=1;y+=1){for(var x=-1;x<=1;x+=1){
             let point=clamp(pixel+vec2<i32>(x,y),vec2<i32>(0),vec2<i32>(size-1));
             let encoded=textureLoad(shadow_depth,point,i32(face),0).rgb;
             let depth=dot(encoded,vec3<f32>(255.,65280.,16711680.))/16777215.;
-            lit+=select(0.,1.,projected.z-bias<=depth);
+            let delta=abs(vec2<f32>(f32(x),f32(y))-offset);
+            let weight=1.5-delta;
+            lit+=select(0.,weight.x*weight.y,projected.z-bias<=depth);
         }}
-        visibility=min(visibility,lit/9.);
+        visibility=min(visibility,lit/((2.5-abs(offset.x))*(2.5-abs(offset.y))));
     }
     return visibility;
 }

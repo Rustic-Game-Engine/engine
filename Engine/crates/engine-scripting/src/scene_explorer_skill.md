@@ -75,7 +75,7 @@ Pass that object to `object_create`. Use the returned `entity_id` as `parent` fo
 {"name":"Buildings","kind":"folder","parent":"<World UUID>"}
 ```
 
-`object_create` supports `folder`, `empty`, `camera`, `light`, `highlight` and deliberate `blockout` objects. Omit `parent` or pass null to create at the scene root. Visible finished objects should be modeled and placed with `model_create`; then use `object_update` to parent them under the appropriate folder:
+`object_create` supports `folder`, `empty`, `camera`, `light`, `highlight`, `mechanical` and deliberate `blockout` objects. Omit `parent` or pass null to create at the scene root. Visible finished objects should be modeled and placed with `model_create`; then use `object_update` to parent them under the appropriate folder:
 
 ```json
 {"entity_id":"<model UUID>","properties":{"parent":"<Buildings UUID>"}}
@@ -116,3 +116,7 @@ The result lists `deleted_entity_ids`. Asset files, script source files, global 
 ## Verify and persist
 
 Re-read `editor_status` after changes to confirm folder flags, fresh IDs and parent relationships, then use `viewport_capture` to inspect the scene for unintended placement changes. Save with `scene_save`; create, duplicate, reparent and delete operations initially affect the unsaved editor document. Stop play and resolve pending runtime-change review before editing. A read-only editor cannot perform authoring operations. If tools are missing, update/reopen Rustic and reload its MCP connection; use `scene_explorer_guide` to obtain the current bundled skill even when older customized instructions have been preserved. Never invent success or edit a stale saved scene behind an unsaved document as a fallback.
+
+## Mechanical children
+
+Read the supported `mechanical_kind` names from the `object_create` schema. Create a spring under a moving primitive with `{"kind":"mechanical","mechanical_kind":"SpringConstraint","name":"Suspension","parent":"<moving primitive UUID>"}`. Use `object_update` on the returned entity with `{"entity_id":"<spring UUID>","properties":{"mechanical":{"target":"<support UUID>","length":2,"stiffness":40,"damping":5}}}`. Target a different primitive or an Attachment or Bone under it. Create an Attachment the same way and edit its local translation to place the pivot. Inspect `editor_status` for the resulting settings. Enable Play only when requested. Mechanical objects do not render their own geometry. A Motor spins the moving parent around Y at `speed` radians per second. For overlapping linked parts add a separate NoCollisionConstraint targeting the same support.

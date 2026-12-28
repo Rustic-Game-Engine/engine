@@ -1,3 +1,4 @@
+use crate::Mechanical;
 use crate::components::{
     Camera, Children, Folder, Highlight, Light, LocalTransform, Material, Mesh, Name, Parent,
     PartAttributes, ScriptComponents, StableEntity, WorldTransform,
@@ -44,6 +45,8 @@ pub enum WorldError {
     InvalidScript { entity: EntityId, message: String },
     #[error("entity {0} has invalid camera or light attributes")]
     InvalidViewComponent(EntityId),
+    #[error("entity {0} has invalid mechanical attributes")]
+    InvalidMechanical(EntityId),
     #[error("entity {0} has invalid highlight attributes")]
     InvalidHighlight(EntityId),
     #[error("system `{system}` failed: {message}")]
@@ -83,6 +86,10 @@ pub enum WorldCommand {
     SetCamera {
         entity: EntityId,
         value: Option<Camera>,
+    },
+    SetMechanical {
+        entity: EntityId,
+        value: Option<Mechanical>,
     },
     SetHighlight {
         entity: EntityId,
@@ -514,12 +521,22 @@ impl SceneWorld {
                 WorldCommand::SetParent { child, parent } => {
                     parents.insert(*child, *parent);
                 }
+                WorldCommand::SetMechanical { entity, value } => {
+                    if value.is_some_and(|mechanical| !mechanical.is_valid()) {
+                        return Err(WorldError::InvalidMechanical(*entity));
+                    }
+                }
                 WorldCommand::SetHighlight { entity, value } => {
                     if value.is_some_and(|highlight| !highlight.is_valid()) {
                         return Err(WorldError::InvalidHighlight(*entity));
                     }
                 }
                 WorldCommand::SetPartAttributes { entity, value } => {
+                    if !(0.0..=1.0).contains(&value.reflection) {
+                        return Err(WorldError::InvalidArgument(
+                            "Reflection must be between 0 and 1".into(),
+                        ));
+                    }
                     if !value.friction.is_finite() || !(0.0..=10.0).contains(&value.friction) {
                         return Err(WorldError::InvalidFriction(*entity));
                     }
@@ -574,6 +591,7 @@ impl SceneWorld {
                 | WorldCommand::SetMaterial { entity, .. }
                 | WorldCommand::SetCamera { entity, .. }
                 | WorldCommand::SetLight { entity, .. }
+                | WorldCommand::SetMechanical { entity, .. }
                 | WorldCommand::SetHighlight { entity, .. }
                 | WorldCommand::SetPrimitive { entity, .. }
                 | WorldCommand::SetEffect { entity, .. }
@@ -703,6 +721,9 @@ impl SceneWorld {
                     self.insert_or_remove(*entity, *value);
                 }
                 WorldCommand::SetLight { entity, value } => self.insert_or_remove(*entity, *value),
+                WorldCommand::SetMechanical { entity, value } => {
+                    self.insert_or_remove(*entity, *value);
+                }
                 WorldCommand::SetHighlight { entity, value } => {
                     self.insert_or_remove(*entity, *value);
                 }
@@ -859,6 +880,23 @@ impl SceneWorld {
             .map_or(&[], |scripts| scripts.0.as_slice()))
     }
 
+    /// Resolve a primitive or one of its nested attachment frames.
+    pub fn mechanical_body(&self, mut id: EntityId) -> Option<EntityId> {
+        while self.primitive(id).ok()?.is_none() {
+            if !self.mechanical(id)?.kind.is_anchor() {
+                return None;
+            }
+            id = self.parent(id).ok()??;
+        }
+        Some(id)
+    }
+
+    pub fn mechanical(&self, id: EntityId) -> Option<Mechanical> {
+        self.ecs
+            .get::<Mechanical>(self.ecs_entity(id).ok()?)
+            .copied()
+    }
+
     /// Finds the first Highlight child in stable entity order.
     pub fn resolved_highlight(&self, id: EntityId) -> Option<Highlight> {
         self.children(id).ok()?.iter().find_map(|child| {
@@ -890,6 +928,7 @@ impl SceneWorld {
             textures: self.ecs.get::<crate::SurfaceTextures>(entity).cloned(),
             camera: self.ecs.get::<Camera>(entity).copied(),
             light: self.ecs.get::<Light>(entity).copied(),
+            mechanical: self.ecs.get::<Mechanical>(entity).copied(),
             highlight: self.ecs.get::<Highlight>(entity).copied(),
             primitive: self.ecs.get::<Primitive>(entity).cloned(),
             effect: self.ecs.get::<crate::EffectComponent>(entity).cloned(),
@@ -1769,18 +1808,24 @@ impl SceneWorld {
                     continue;
                 }
                 if let Ok(Some(value)) = self.surface_textures(*child) {
-                    if let Some(texture) = value.image_texture
-                        && texture.image.is_some()
-                    {
-                        result.image_texture = Some(texture);
+                    if let Some(texture) = value.image_texture {
+                        if texture.image.is_some() {
+                            result.image_texture = Some(texture);
+                        }
+                        continue;
                     }
-                    if !value.maps.is_empty() {
-                        result.maps.extend(value.maps);
-                        result.uv_scale = value.uv_scale;
-                        result.uv_offset = value.uv_offset;
-                        result.height_scale = value.height_scale;
-                        result.emissive_strength = value.emissive_strength;
+                    let source = self.material(*child).ok().flatten().map(|m| m.asset);
+                    if source.is_none() && value == crate::SurfaceTextures::default() {
+                        continue;
                     }
+                    // Material controls belong to the last populated Material child.
+                    // Preserve independent overlays and merge map slots in ID order.
+                    let mut next = value;
+                    next.material = source.or(next.material).or(result.material);
+                    next.image_texture = result.image_texture;
+                    result.maps.extend(next.maps);
+                    next.maps = result.maps;
+                    result = next;
                 }
             }
         }
@@ -1906,6 +1951,9 @@ impl SceneWorld {
                 .parent
                 .and_then(|parent| entity_map.get(&parent).copied())
                 .or(root_parent);
+            if let Some(m) = &mut entity.mechanical {
+                m.remap_entities(&entity_map);
+            }
             if let Some(effect) = &mut entity.effect {
                 effect.remap_entities(&entity_map);
             }
@@ -1962,6 +2010,9 @@ impl SceneWorld {
         }
         if let Some(camera) = snapshot.camera {
             entity.insert(camera);
+        }
+        if let Some(mechanical) = snapshot.mechanical {
+            entity.insert(mechanical);
         }
         if let Some(highlight) = snapshot.highlight {
             entity.insert(highlight);
@@ -2307,6 +2358,7 @@ mod tests {
             anchored: true,
             double_sided: false,
             friction: 0.5,
+            reflection: 0.0,
             visibility_layers: u32::MAX,
             wind_drag: 0.0,
         };

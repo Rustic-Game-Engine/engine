@@ -91,6 +91,7 @@ impl PointerInput {
         for event in self.pending.drain(..) {
             let key = (event.device, event.id.clone());
             let hit = || pick(world, &event);
+            let captured = self.pressed.get(&key).copied();
             match event.phase {
                 PointerPhase::Start => {
                     if self.active.len() >= 64 && !self.active.contains_key(&key) {
@@ -100,7 +101,7 @@ impl PointerInput {
                     if let Some(hit) = hit() {
                         self.pressed.insert(key.clone(), hit.entity);
                     }
-                    self.active.insert(key, event.clone());
+                    self.active.insert(key.clone(), event.clone());
                 }
                 PointerPhase::Move => {
                     let Some(active) = self.active.get_mut(&key) else {
@@ -124,12 +125,40 @@ impl PointerInput {
                             },
                             arguments(&event),
                         );
+                        for child in
+                            detectors(world, target, engine_world::MechanicalKind::ClickDetector)
+                        {
+                            let _ = signals.emit(
+                                &Signal {
+                                    name: "Click".into(),
+                                    source: Some(child),
+                                },
+                                arguments(&event),
+                            );
+                        }
                         self.clicks.push(ObjectClick {
                             entity: target,
                             pointer: event.clone(),
                             point: hit.point,
                         });
                     }
+                }
+            }
+            if let Some(owner) = self.pressed.get(&key).copied().or(captured) {
+                for child in detectors(world, owner, engine_world::MechanicalKind::DragDetector) {
+                    let name = match event.phase {
+                        PointerPhase::Start => "DragStart",
+                        PointerPhase::Move => "DragMove",
+                        PointerPhase::End => "DragEnd",
+                        PointerPhase::Cancel => "DragCancel",
+                    };
+                    let _ = signals.emit(
+                        &Signal {
+                            name: name.into(),
+                            source: Some(child),
+                        },
+                        arguments(&event),
+                    );
                 }
             }
             if event.device == PointerDevice::Touch {
@@ -150,6 +179,23 @@ impl PointerInput {
             self.events.push(event);
         }
     }
+}
+
+fn detectors(
+    world: &SceneWorld,
+    owner: EntityId,
+    kind: engine_world::MechanicalKind,
+) -> impl Iterator<Item = EntityId> + '_ {
+    world
+        .children(owner)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(move |id| {
+            world
+                .mechanical(*id)
+                .is_some_and(|m| m.enabled && m.kind == kind)
+        })
 }
 
 fn arguments(event: &PointerEvent) -> Vec<Payload> {
@@ -265,6 +311,55 @@ mod tests {
             }])
             .unwrap();
     }
+    #[test]
+    fn mechanical_detectors_emit_child_signals_without_duplicating_clicks() {
+        use engine_world::{Mechanical, MechanicalKind};
+        let (mut world, parent) = scene();
+        let owner = engine_core::gameplay::Owner {
+            entity_bound: true,
+            scene: engine_core::SceneId::new(),
+            entity: parent,
+            script: engine_scripting::ScriptId::new(),
+        };
+        let mut signals = Signals::default();
+        for (kind, name) in [
+            (MechanicalKind::ClickDetector, "Click"),
+            (MechanicalKind::DragDetector, "DragMove"),
+        ] {
+            let child = EntitySnapshot {
+                parent: Some(parent),
+                mechanical: Some(Mechanical::new(kind)),
+                ..Default::default()
+            };
+            signals
+                .connect(
+                    owner,
+                    name.into(),
+                    Signal {
+                        name: name.into(),
+                        source: Some(child.id),
+                    },
+                    false,
+                )
+                .unwrap();
+            world
+                .apply_commands(&[WorldCommand::Spawn(Box::new(child))])
+                .unwrap();
+        }
+        let mut input = PointerInput::default();
+        input.enqueue(vec![
+            event("1", PointerPhase::Start),
+            event("1", PointerPhase::Move),
+            event("1", PointerPhase::End),
+        ]);
+        input.begin_frame(&mut world, &mut signals);
+        assert_eq!(input.clicks.len(), 1);
+        let deliveries = signals.drain(owner);
+        assert_eq!(deliveries.len(), 2);
+        assert_eq!(deliveries[0].token, "DragMove");
+        assert_eq!(deliveries[1].token, "Click");
+    }
+
     #[test]
     fn multitouch_and_mouse_clicks_are_once_per_frame_and_independent_of_collision() {
         let (mut world, target) = scene();

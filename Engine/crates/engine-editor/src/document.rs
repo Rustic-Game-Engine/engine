@@ -861,6 +861,54 @@ impl AuthoringDocument {
         Ok(id)
     }
 
+    /// Adds a mechanical object using the selected parent as the first endpoint.
+    /// # Errors
+    /// Rejects missing parents and read-only documents.
+    pub fn add_mechanical(
+        &mut self,
+        kind: engine_world::MechanicalKind,
+        parent: Option<EntityId>,
+    ) -> Result<EntityId, AuthoringError> {
+        self.ensure_writable()?;
+        let snapshot = EntitySnapshot {
+            name: Some(kind.label()),
+            parent,
+            mechanical: Some(engine_world::Mechanical::new(kind)),
+            ..Default::default()
+        };
+        let id = snapshot.id;
+        self.undo
+            .execute(&mut self.world, SceneEdit::Create { snapshot })?;
+        self.selected = Some(id);
+        Ok(id)
+    }
+
+    /// Edits a Mechanical using the authoring undo history.
+    ///
+    /// # Errors
+    /// Rejects invalid properties, missing Mechanicals and read-only documents.
+    pub fn set_mechanical(
+        &mut self,
+        entity: EntityId,
+        after: engine_world::Mechanical,
+    ) -> Result<(), AuthoringError> {
+        self.ensure_writable()?;
+        let before = self.world.snapshot(entity)?.mechanical.ok_or_else(|| {
+            WorldError::InvalidArgument("Select a mechanical object to edit its settings".into())
+        })?;
+        if before != after {
+            self.undo.execute(
+                &mut self.world,
+                SceneEdit::Mechanical {
+                    entity,
+                    before: Some(before),
+                    after: Some(after),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// Edits a Highlight using the authoring undo history.
     ///
     /// # Errors
@@ -905,18 +953,41 @@ impl AuthoringDocument {
             ))
             .into());
         }
+        // Expose legacy direct settings in the new inspector without duplicating
+        // their effect. Undo restores both the original owner and its components.
+        let mut edits = Vec::new();
+        let mut remaining = owner.textures.clone().unwrap_or_default();
+        let mut surface = engine_world::SurfaceTextures::default();
+        if image_texture {
+            surface.image_texture = Some(remaining.image_texture.take().unwrap_or_default());
+        } else {
+            std::mem::swap(&mut remaining, &mut surface);
+            remaining.image_texture = surface.image_texture.take();
+            if let Some(material) = owner.material {
+                surface.material = surface.material.or(Some(material.asset));
+                edits.push(SceneEdit::Material {
+                    entity: parent,
+                    before: Some(material.asset),
+                    after: None,
+                });
+            }
+        }
+        if owner.textures.as_ref().is_some_and(|old| old != &remaining) {
+            edits.push(SceneEdit::Textures {
+                entity: parent,
+                before: owner.textures,
+                after: (remaining != engine_world::SurfaceTextures::default()).then_some(remaining),
+            });
+        }
         let snapshot = EntitySnapshot {
             name: Some(name.into()),
             parent: Some(parent),
-            textures: Some(engine_world::SurfaceTextures {
-                image_texture: image_texture.then(engine_world::ImageTexture::default),
-                ..Default::default()
-            }),
+            textures: Some(surface),
             ..EntitySnapshot::default()
         };
         let id = snapshot.id;
-        self.undo
-            .execute(&mut self.world, SceneEdit::Create { snapshot })?;
+        edits.push(SceneEdit::Create { snapshot });
+        self.edit_transaction("Add surface child", edits)?;
         self.selected = Some(id);
         Ok(id)
     }
@@ -1048,6 +1119,9 @@ impl AuthoringDocument {
             .map(|snapshot| {
                 let mut copy = snapshot.clone();
                 copy.id = ids[&snapshot.id];
+                if let Some(m) = &mut copy.mechanical {
+                    m.remap_entities(&ids);
+                }
                 if let Some(effect) = &mut copy.effect {
                     effect.remap_entities(&ids);
                 }
@@ -2152,6 +2226,50 @@ mod agent_authoring_tests {
         assert!(document.world().contains(id));
     }
     #[test]
+    fn mechanical_catalog_round_trips_and_paste_relinks_internal_targets() {
+        use engine_world::{Mechanical, MechanicalKind};
+        let temporary = tempfile::tempdir().unwrap();
+        let project = Project::create(
+            temporary.path().join("machines"),
+            "Machines",
+            ProjectTemplate::Blank,
+        )
+        .unwrap();
+        let mut doc = AuthoringDocument::open(project.clone(), false).unwrap();
+        let root = doc.add_folder(None).unwrap();
+        let mut objects = Vec::new();
+        for &(_, kinds) in MechanicalKind::GROUPS {
+            for &kind in kinds {
+                let id = doc.add_mechanical(kind, Some(root)).unwrap();
+                objects.push((id, kind));
+            }
+        }
+        let target = objects[0].0;
+        let rod = doc
+            .add_mechanical(MechanicalKind::RodConstraint, Some(root))
+            .unwrap();
+        let mut settings = Mechanical::new(MechanicalKind::RodConstraint);
+        settings.target = Some(target);
+        settings.length = 6.;
+        doc.set_mechanical(rod, settings).unwrap();
+        assert!(doc.undo().unwrap());
+        assert_eq!(doc.world().mechanical(rod).unwrap().target, None);
+        assert!(doc.redo().unwrap());
+        let source = doc.snapshot_tree(root).unwrap();
+        let copy = doc.paste_tree(&source, None).unwrap().unwrap();
+        let copied = doc.snapshot_tree(copy).unwrap();
+        let new_target = copied.iter().find_map(|s| s.mechanical?.target).unwrap();
+        assert_ne!(new_target, target);
+        assert_eq!(doc.world().parent(new_target).unwrap(), Some(copy));
+        doc.save().unwrap();
+        let reopened = AuthoringDocument::open(project, true).unwrap();
+        for (id, kind) in objects {
+            assert_eq!(reopened.world().mechanical(id), Some(Mechanical::new(kind)));
+        }
+        assert_eq!(reopened.world().mechanical(rod), Some(settings));
+    }
+
+    #[test]
     fn highlight_child_round_trips_through_undo_and_scene_reload() {
         let temporary = tempfile::tempdir().unwrap();
         let project = Project::create(
@@ -2203,6 +2321,11 @@ mod agent_authoring_tests {
         let owner = document
             .add_primitive("Cube", Primitive::Cube { size: 1.0 }, None)
             .unwrap();
+        let legacy = engine_world::SurfaceTextures {
+            roughness: Some(0.25),
+            ..Default::default()
+        };
+        document.set_textures(owner, Some(legacy.clone())).unwrap();
         assert_eq!(
             document.world().resolved_textures(owner).preset,
             TexturePreset::Plastic
@@ -2217,6 +2340,15 @@ mod agent_authoring_tests {
         );
         document.redo().unwrap();
         let child = document.add_surface_child(owner, false).unwrap();
+        assert_eq!(document.world().resolved_textures(owner), legacy);
+        assert!(document.world().surface_textures(owner).unwrap().is_none());
+        document.undo().unwrap();
+        assert_eq!(
+            document.world().surface_textures(owner).unwrap(),
+            Some(legacy)
+        );
+        document.redo().unwrap();
+        document.select(Some(child));
         assert_eq!(document.selected(), Some(child));
         let mut textures = engine_world::SurfaceTextures::default();
         textures
