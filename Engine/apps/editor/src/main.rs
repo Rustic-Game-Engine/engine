@@ -187,6 +187,40 @@ struct EditorApp {
     texture_import: Option<textures::TextureImport>,
 }
 
+fn upload_preview(
+    context: &egui::Context,
+    preview: &mut Option<egui::TextureHandle>,
+    image: egui::ColorImage,
+    options: egui::TextureOptions,
+) {
+    if let Some(texture) = preview {
+        if texture.size() == image.size {
+            // A full-sized subregion lets egui-wgpu retain the texture and bind group.
+            texture.set_partial([0, 0], image, options);
+        } else {
+            texture.set(image, options);
+        }
+    } else {
+        *preview = Some(context.load_texture("scene-preview", image, options));
+    }
+}
+
+#[test]
+fn preview_reuses_texture_and_updates_dimensions_on_resize() {
+    let context = egui::Context::default();
+    let mut preview = None;
+    let mut upload = |size| {
+        let image = egui::ColorImage::filled(size, egui::Color32::WHITE);
+        upload_preview(&context, &mut preview, image, egui::TextureOptions::LINEAR);
+        let texture = preview.as_ref().unwrap();
+        assert_eq!(texture.size(), size);
+        texture.id()
+    };
+    let id = upload([32, 16]);
+    assert_eq!(upload([32, 16]), id);
+    assert_eq!(upload([16, 32]), id);
+}
+
 impl EditorApp {
     #[allow(
         clippy::too_many_lines,
@@ -447,23 +481,30 @@ impl EditorApp {
             }
             match result {
                 Ok(Some(frame)) => {
-                    self.agent_frame =
-                        Some((frame.width, frame.height, frame.rgba8.clone(), sequence));
                     let image = egui::ColorImage::from_rgba_unmultiplied(
                         [frame.width as usize, frame.height as usize],
                         &frame.rgba8,
                     );
-                    self.preview = Some(context.load_texture(
-                        "loaded-scene-preview",
+                    upload_preview(
+                        context,
+                        &mut self.preview,
                         image,
                         egui::TextureOptions::LINEAR,
-                    ));
-                    self.preview_status = format!(
-                        "{} via {:?} ({})",
-                        frame.adapter.adapter_name,
-                        frame.adapter.backend,
-                        frame.digest_hex()
                     );
+                    self.preview_status = if self.effect_preview.playing {
+                        format!(
+                            "{} via {:?} (frame {sequence})",
+                            frame.adapter.adapter_name, frame.adapter.backend
+                        )
+                    } else {
+                        format!(
+                            "{} via {:?} ({})",
+                            frame.adapter.adapter_name,
+                            frame.adapter.backend,
+                            frame.digest_hex()
+                        )
+                    };
+                    self.agent_frame = Some((frame.width, frame.height, frame.rgba8, sequence));
                     if !self.effect_preview.playing {
                         self.log(Severity::Info, "renderer", self.preview_status.clone());
                     }
@@ -494,7 +535,6 @@ impl EditorApp {
                 for pixel in rgba.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
-                self.agent_frame = Some((frame.width, frame.height, rgba.clone(), frame.sequence));
                 let image = egui::ColorImage::from_rgba_unmultiplied(
                     [
                         usize::try_from(frame.width).unwrap_or_default(),
@@ -502,11 +542,13 @@ impl EditorApp {
                     ],
                     &rgba,
                 );
-                self.preview = Some(context.load_texture(
-                    "rustic-runtime-frame",
+                upload_preview(
+                    context,
+                    &mut self.preview,
                     image,
                     egui::TextureOptions::NEAREST,
-                ));
+                );
+                self.agent_frame = Some((frame.width, frame.height, rgba, frame.sequence));
                 self.preview_status = format!("Runtime frame {}", frame.sequence);
             }
             let _ = play.refresh_entity(self.document.selected());
@@ -1906,7 +1948,7 @@ impl EditorViewer<'_> {
     fn viewport(&mut self, ui: &mut egui::Ui, is_2d: bool) {
         ui.horizontal(|ui| {
             if self.playing {
-                ui.label("Game view · Active scene camera · 16:9");
+                ui.label("Game view · Active scene camera");
             }
             if !is_2d && !self.playing {
                 ui.selectable_value(&mut self.gizmo.space, GizmoSpace::World, "World");
@@ -1952,11 +1994,7 @@ impl EditorViewer<'_> {
             if let Some(texture) = self.preview {
                 // Preserve the last completed frame's aspect during asynchronous resize.
                 let rect = {
-                    let aspect = if self.playing {
-                        16.0 / 9.0
-                    } else {
-                        texture.size_vec2().x / texture.size_vec2().y
-                    };
+                    let aspect = texture.size_vec2().x / texture.size_vec2().y;
                     let size = if rect.width() / rect.height() > aspect {
                         egui::vec2(rect.height() * aspect, rect.height())
                     } else {
@@ -4077,11 +4115,23 @@ fn default_dock(workspace: &EditorWorkspace) -> Tree<EditorTab> {
     let viewports = tiles.insert_tab_tile(viewport_tabs);
     let left = tiles.insert_pane(EditorTab::Inspector);
     let console = tiles.insert_pane(EditorTab::Console);
-    let center = tiles.insert_vertical_tile(vec![viewports, console]);
+    let center = tiles.insert_container(egui_tiles::Linear::new_binary(
+        egui_tiles::LinearDir::Vertical,
+        [viewports, console],
+        0.82,
+    ));
     let scene = tiles.insert_pane(EditorTab::Hierarchy);
     let explorer = tiles.insert_pane(EditorTab::ContentBrowser);
     let hierarchy = tiles.insert_tab_tile(vec![scene, explorer]);
-    let root = tiles.insert_horizontal_tile(vec![left, center, hierarchy]);
+    let mut columns = egui_tiles::Linear::new(
+        egui_tiles::LinearDir::Horizontal,
+        vec![left, center, hierarchy],
+    );
+    // Keep the average share at one so newly docked columns get a normal width.
+    columns.shares.set_share(left, 3.0 * 0.19);
+    columns.shares.set_share(center, 3.0 * 0.64);
+    columns.shares.set_share(hierarchy, 3.0 * 0.17);
+    let root = tiles.insert_container(columns);
     let mut tree = Tree::new("rustic-editor-dock", root, tiles);
     let visibility: Vec<_> = tree
         .tiles
@@ -6985,6 +7035,17 @@ mod explorer_tests {
                 output
             };
             let output = frame(&mut dock, vec![]);
+            let viewport = dock
+                .tiles
+                .iter()
+                .find_map(|(id, tile)| {
+                    matches!(tile, egui_tiles::Tile::Pane(EditorTab::Viewport3d)).then_some(*id)
+                })
+                .unwrap();
+            let group = dock.tiles.parent_of(viewport).unwrap();
+            let viewport_area = dock.tiles.rect(group).unwrap().area();
+            let dock_area = dock.tiles.rect(dock.root.unwrap()).unwrap().area();
+            assert!(viewport_area > dock_area * 0.5);
             for tab in [
                 EditorTab::Hierarchy,
                 EditorTab::ContentBrowser,

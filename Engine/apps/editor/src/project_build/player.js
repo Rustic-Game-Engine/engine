@@ -45,28 +45,6 @@ function fail(error) {
   console.error(error);
 }
 // Browser GPU readback can span several ticks. Measure only completed frames.
-let lastPresented = null;
-let slowFrames = 0;
-let fastFrames = 0;
-let renderScale = 1;
-function recordPresentation(timestamp) {
-  const elapsed = timestamp - lastPresented;
-  slowFrames = lastPresented !== null && elapsed > 45 ? slowFrames + 1 : 0;
-  fastFrames = lastPresented !== null && elapsed < 36 ? fastFrames + 1 : 0;
-  lastPresented = timestamp;
-  // Drop quality quickly under load, then require sustained recovery before raising it.
-  if (slowFrames >= 8 || fastFrames >= 90) {
-    renderScale = Math.max(0.25, Math.min(1, renderScale + (slowFrames >= 8 ? -0.125 : 0.125)));
-    slowFrames = fastFrames = 0;
-  }
-}
-function renderSize(canvas) {
-  const [width, height] = gameViewport(canvas);
-  const edge = Math.max(width, height);
-  // Apply scaling within the runtime's 4096-pixel limit and keep small views sharp.
-  const scale = Math.min(1, Math.max(960, Math.min(4096, edge) * renderScale) / edge);
-  return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
-}
 document.addEventListener("visibilitychange", () => {
   previous = 0;
   lastPresented = null;
@@ -82,12 +60,22 @@ function frame(timestamp) {
     Module._rustic_tick(width, height, delta);
     if (exists("/error.txt")) throw new Error(Module.FS.readFile("/error.txt", { encoding: "utf8" }));
     if (!exists("/frame.json")) { requestAnimationFrame(frame); return; }
-    const [w, h, sequence] = JSON.parse(Module.FS.readFile("/frame.json", { encoding: "utf8" }));
+    const [w, h, sequence, offset, length] = JSON.parse(Module.FS.readFile("/frame.json", { encoding: "utf8" }));
     const completedFrame = String(sequence ?? timestamp);
     if (canvas.dataset.frame !== completedFrame) {
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      const pixels = Module.FS.readFile("/frame.rgba");
-      const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+      // Memory growth can replace the heap buffer. Never cache a view across ticks.
+      let rgba;
+      if (offset !== undefined) {
+        const heap = Module.HEAPU8;
+        if (!Number.isSafeInteger(offset) || offset < 0 || length !== w * h * 4 ||
+            offset + length > heap.byteLength) throw new Error("Invalid game frame buffer");
+        rgba = new Uint8ClampedArray(heap.buffer, heap.byteOffset + offset, length);
+      } else {
+        // Editors can also package an existing runtime built before direct presentation.
+        const pixels = Module.FS.readFile("/frame.rgba");
+        rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+      }
       context.putImageData(new ImageData(rgba, w, h), 0, 0);
       canvas.dataset.frame = completedFrame;
       recordPresentation(timestamp);

@@ -6,6 +6,27 @@ Game packages contain a validated snapshot of the **active scene, including unsa
 
 The editor and game runtime automatically reuse geometry for repeated primitives and imported meshes. They skip camera draws for meshes whose bounds are fully outside the view. Shadow passes can still use objects outside the camera view. Games carry the runtime from the engine version used to build them, so rebuild and redistribute your project after updating the engine to get rendering improvements in an existing game.
 
+Desktop games now pass rendered pixels directly to the window in the same
+color format. Embedded Play keeps only the latest completed frame. Static web
+and Android players read completed frames directly from WebAssembly memory.
+Rebuild and deploy the whole package together so the loader and runtime match.
+For a performance comparison, use the same scene, camera and window size,
+then compare frame times after the scene finishes loading.
+
+## Resolution and aspect ratio
+
+Rebuild your game with the updated editor and runtime. Desktop, web and
+Android builds use the available physical pixels automatically.
+No script or resolution setting is required. The engine fits each frame within 7,680 pixels per edge and 33,177,600 pixels total (8K UHD). Larger views scale proportionally.
+For example, a 7,680 × 4,320 display can render at full resolution when the
+game fills the screen. Rotate or resize the game and click an object near
+the edge to check that its shape and picking stay aligned. If a desktop game
+still shows bars, check startup scripts for an explicit `aspectRatio` and
+clear it with `game.window.configure({aspectRatio=false})` in Lua.
+
+8K requires sufficient GPU texture capacity and memory. A single uncompressed
+8K color frame uses about 127 MiB. Reduce the window size if rendering stalls.
+
 ## Windows game, installer and uninstaller
 
 Build on Windows with `rustic-runtime.exe` beside the editor. Installed engine distributions include it; source users should build the workspace. A compatible Windows GPU/driver is required to run the game.
@@ -502,8 +523,8 @@ Open `http://localhost:8080`. The game starts automatically with no engine-added
 The player adjusts the resolution to the visible game area and display pixel
 density as you resize the window, resize an embedded frame or rotate your phone.
 For example, an 800 × 450 game area on a 2× display renders at 1,600 × 900 by
-default. The engine scales larger frames proportionally to limit the longest
-edge to 4,096 pixels.
+default. The engine scales larger frames proportionally to fit within
+7,680 pixels per edge and 33,177,600 pixels total (8K UHD).
 When playback stays slow, static games temporarily lower the render resolution
 while keeping the same screen coverage. Detail returns gradually as playback
 recovers.

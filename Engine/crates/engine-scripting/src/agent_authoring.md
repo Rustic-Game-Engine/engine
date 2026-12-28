@@ -230,10 +230,11 @@ The web player delivers `Input.mouseButton` and `Input.mouseWheel` in
 `Update`. Test them over the displayed game image. Use `Input.onClick` for
 primary mouse or touch picking on CanTouch-enabled primitives. Re-export
 existing website builds for updated input and automatic display resolution.
-The player accounts for display pixel density. Static games support up to
-4,096 pixels on the longest edge. Static games temporarily reduce resolution during sustained slow playback. Test wide
+The player accounts for display pixel density and supports up to 7,680 pixels
+per edge and 33,177,600 pixels total (8K UHD). It temporarily reduces resolution
+during sustained slow playback. Test wide
 and portrait framing in the browser. Android uses the same adaptive view as the
-static site. Packaged desktop games follow their resizable game window.
+static site. Embedded Play, New Window and desktop games follow the available area by default. Clear an explicit desktop lock with `game.window.configure({aspectRatio=false})` in Lua.
 
 ## Scene-space UI
 

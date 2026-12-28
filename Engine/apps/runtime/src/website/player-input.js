@@ -6,6 +6,30 @@ function gameViewport(canvas) {
   return [canvas.clientWidth, canvas.clientHeight].map(size => Math.max(1, Math.round(size * ratio)));
 }
 
+let lastPresented = null;
+let slowFrames = 0;
+let fastFrames = 0;
+let renderScale = 1;
+function recordPresentation(timestamp, slowMs = 45, fastMs = 36) {
+  const elapsed = timestamp - lastPresented;
+  slowFrames = lastPresented !== null && elapsed > slowMs ? slowFrames + 1 : 0;
+  fastFrames = lastPresented !== null && elapsed < fastMs ? fastFrames + 1 : 0;
+  lastPresented = timestamp;
+  // Drop quality quickly under load, then require sustained recovery before raising it.
+  if (slowFrames >= 8 || fastFrames >= 90) {
+    renderScale = Math.max(0.25, Math.min(1, renderScale + (slowFrames >= 8 ? -0.125 : 0.125)));
+    slowFrames = fastFrames = 0;
+  }
+}
+function renderSize(canvas) {
+  const [width, height] = gameViewport(canvas);
+  const edge = Math.max(width, height);
+  // Match the engine's edge and area budgets before adapting to frame pacing.
+  const limit = Math.min(1, 7680 / edge, Math.sqrt((7680 * 4320) / (width * height)));
+  const scale = Math.min(limit, Math.max(960 / edge, limit * renderScale));
+  return [width, height].map(size => Math.max(1, Math.floor(size * scale)));
+}
+
 function createGameInput(canvas, maxEvents = 1024) {
   const keys = new Set();
   // W3C standard mapping, indexed by Gamepad.buttons position.
