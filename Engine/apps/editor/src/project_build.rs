@@ -38,7 +38,7 @@ impl Target {
 struct Settings {
     target: Target,
     web_app: web_app::Framework,
-    web_typescript: bool,
+    web_language: web_app::Language,
     name: String,
     version: String,
     publisher: String,
@@ -58,7 +58,7 @@ impl Default for Settings {
         Self {
             target: Target::Windows,
             web_app: web_app::Framework::default(),
-            web_typescript: false,
+            web_language: web_app::Language::JavaScript,
             name: "Game".into(),
             version: "1.0.0".into(),
             publisher: String::new(),
@@ -194,8 +194,8 @@ impl ProjectBuild {
                             if self.settings.web_app != web_app::Framework::Static {
                                 ui.horizontal(|ui| {
                                     ui.label("App language");
-                                    ui.radio_value(&mut self.settings.web_typescript, false, "JavaScript");
-                                    ui.radio_value(&mut self.settings.web_typescript, true, "TypeScript");
+                                    ui.radio_value(&mut self.settings.web_language, web_app::Language::JavaScript, "JavaScript");
+                                    ui.radio_value(&mut self.settings.web_language, web_app::Language::TypeScript, "TypeScript");
                                 });
                                 ui.label("Open web-app/ with Node.js 24. Run npm install and npm run dev. This app includes its own copy of the game.");
                             }
@@ -654,7 +654,7 @@ fn build(root: &Path, output: &Path, settings: &Settings, runtime: &Path) -> Res
                 &portable::runtime_directory(runtime),
                 &settings.name,
             )?;
-            web_app::export(output, settings.web_app, settings.web_typescript)?;
+            web_app::export(output, settings.web_app, settings.web_language)?;
             fs::remove_dir_all(output.join("data")).map_err(|e| e.to_string())?;
         }
         Target::Apk | Target::Aab => {
@@ -940,13 +940,13 @@ mod tests {
             let settings = Settings {
                 target: Target::Website,
                 web_app,
-                web_typescript: true,
+                web_language: web_app::Language::TypeScript,
                 ..Settings::default()
             };
             let saved = serde_json::to_vec(&settings).unwrap();
             let loaded: Settings = serde_json::from_slice(&saved).unwrap();
             assert_eq!(loaded.web_app, web_app);
-            assert!(loaded.web_typescript);
+            assert_eq!(loaded.web_language, web_app::Language::TypeScript);
         }
     }
 

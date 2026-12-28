@@ -5,6 +5,13 @@ use serde_json::json;
 use std::{fs, path::Path};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) enum Language {
+    #[default]
+    JavaScript,
+    TypeScript,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) enum Framework {
     #[default]
     Static,
@@ -37,10 +44,11 @@ impl Framework {
     }
 }
 
-pub(super) fn export(output: &Path, app: Framework, ts: bool) -> Result<(), String> {
+pub(super) fn export(output: &Path, app: Framework, language: Language) -> Result<(), String> {
     if app == Framework::Static {
         return Ok(());
     }
+    let ts = language == Language::TypeScript;
     let root = output.join("web-app");
     let game = if app == Framework::Node {
         "public"
@@ -141,14 +149,15 @@ mod tests {
     #[test]
     fn optional_apps_keep_the_game_and_portal_files_separate() {
         for app in Framework::ALL {
-            for ts in [false, true] {
+            for language in [Language::JavaScript, Language::TypeScript] {
+                let ts = language == Language::TypeScript;
                 let temp = tempfile::tempdir().unwrap();
                 let output = temp.path();
                 let site = output.join("website");
                 fs::create_dir_all(site.join("data")).unwrap();
                 fs::write(site.join("index.html"), "<title>Fixture</title>").unwrap();
                 fs::write(site.join("data/test.bin"), b"asset").unwrap();
-                export(output, app, ts).unwrap();
+                export(output, app, language).unwrap();
                 assert!(!site.join("package.json").exists());
                 let root = output.join("web-app");
                 if app == Framework::Static {
