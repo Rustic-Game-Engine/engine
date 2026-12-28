@@ -16,8 +16,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let validate = args.first().is_some_and(|a| a == "--validate");
+    let plugin = args.first().is_some_and(|a| a == "--plugin");
     let path = args
-        .get(usize::from(validate))
+        .get(usize::from(validate || plugin))
         .ok_or("missing source path")?;
     let source = std::fs::read(path)?;
     if source.len() > 1024 * 1024 {
@@ -28,6 +29,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     lua.set_memory_limit(64 * 1024 * 1024)?;
     let script = lua.load(source).set_name(path).into_function()?;
     if validate {
+        return Ok(());
+    }
+    if plugin {
+        lua.sandbox(true)?;
+        let request: serde_json::Value =
+            serde_json::from_reader(std::io::stdin().take(8 * 1024 * 1024 + 1))?;
+        let handler: Function = script.call(())?;
+        let result: Value = handler.call(lua.to_value(&request)?)?;
+        let response: serde_json::Value = lua.from_value(result)?;
+        serde_json::to_writer(std::io::stdout(), &response)?;
         return Ok(());
     }
     // SDK output is explicitly flushed; no CLI prompt or console buffering.

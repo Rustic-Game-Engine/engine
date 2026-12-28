@@ -1,6 +1,9 @@
-//! Project-local Lua tools. Discovery never evaluates project code.
+//! Project-local editor tools. Discovery never evaluates project code.
 use super::{EditorApp, EntityId, Severity, VirtualDirectory, egui};
+mod bridge;
+mod install;
 use engine_editor::AuthoringDocument;
+use engine_scripting::ScriptLanguage;
 use engine_world::SceneEdit;
 use mlua::{ChunkMode, Error, Function, HookTriggers, Lua, LuaOptions, StdLib, Table, VmState};
 use serde::Deserialize;
@@ -20,16 +23,63 @@ struct Manifest {
     version: String,
     api: String,
     write_scene: bool,
+    #[serde(default = "default_entry")]
+    entry: String,
+    #[serde(default)]
+    commands: Vec<String>,
+    #[serde(default)]
+    hooks: Vec<String>,
+}
+
+fn default_entry() -> String {
+    "main.lua".into()
+}
+
+impl Manifest {
+    fn language(&self) -> Result<ScriptLanguage, String> {
+        let entry = &self.entry;
+        if !entry.starts_with("main.")
+            || entry.matches('.').count() != 1
+            || !entry[5..].bytes().all(|b| b.is_ascii_alphanumeric())
+            || entry[5..].eq_ignore_ascii_case("css")
+        {
+            return Err("Expected main.<language extension> at repository root".into());
+        }
+        let language =
+            ScriptLanguage::from_path(Path::new(entry)).ok_or("Unsupported plugin extension")?;
+        if language == ScriptLanguage::Lua54 {
+            if !self.commands.is_empty() || !self.hooks.is_empty() {
+                return Err("Declare Lua callbacks in main.lua".into());
+            }
+        } else if self.commands.len() > 64
+            || self
+                .commands
+                .iter()
+                .any(|label| label.trim().is_empty() || label.len() > 80)
+            || self.hooks.iter().any(|h| {
+                !matches!(
+                    h.as_str(),
+                    "activate" | "deactivate" | "scene_changed" | "selection_changed"
+                )
+            })
+            || (self.commands.is_empty() && self.hooks.is_empty())
+        {
+            return Err("Declare valid commands or hooks in plugin.json".into());
+        }
+        Ok(language)
+    }
 }
 
 struct Plugin {
     manifest: Manifest,
+    language: ScriptLanguage,
     source: String,
     running: Option<Runtime>,
 }
 
 #[derive(Default)]
 pub(super) struct Plugins {
+    installer: install::Installer,
     tools: Vec<Plugin>,
     errors: Vec<String>,
     scanned: bool,
@@ -71,10 +121,12 @@ impl Plugin {
         if !range.matches(&semver::Version::new(1, 0, 0)) {
             return Err("Requires a different plugin API (editor provides 1.0.0)".into());
         }
-        let source =
-            read(&dir.join("main.lua"), 256 * 1024).map_err(|e| format!("main.lua: {e}"))?;
+        let language = manifest.language()?;
+        let source = read(&dir.join(&manifest.entry), 256 * 1024)
+            .map_err(|e| format!("{}: {e}", manifest.entry))?;
         Ok(Self {
             manifest,
+            language,
             source,
             running: None,
         })
@@ -380,7 +432,7 @@ impl EditorApp {
         let id = plugin.manifest.id.clone();
         let result = (|| {
             if !command && label == "activate" {
-                plugin.running = Some(Runtime::start(&plugin.source)?);
+                plugin.running = Some(plugin.start()?);
             }
             let Some(runtime) = &plugin.running else {
                 return Ok(None);
@@ -438,6 +490,37 @@ impl EditorApp {
         }
     }
 
+    fn scan_plugins(&mut self, ui: &mut egui::Ui, root: &Path) {
+        if self.plugins.tools.is_empty()
+            && !self.document.is_read_only()
+            && !self.plugins.installer.busy()
+            && ui.button("Create Selection Tools example").clicked()
+        {
+            match self
+                .document
+                .project()
+                .validate()
+                .map_err(|e| e.to_string())
+                .and_then(|()| create_example(root).map_err(|e| e.to_string()))
+            {
+                Ok(()) => self.plugins = Plugins::default(),
+                Err(error) => self.plugins.errors.push(error),
+            }
+        }
+        if !self.plugins.scanned {
+            self.plugins.scanned = true;
+            if let Err(error) = self
+                .document
+                .project()
+                .validate()
+                .map_err(|e| e.to_string())
+                .and_then(|()| self.plugins.discover(root))
+            {
+                self.plugins.errors.push(error);
+            }
+        }
+    }
+
     pub(super) fn plugin_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Plugins", |ui| {
             let root = match self.document.project().directory(VirtualDirectory::Plugins) {
@@ -449,42 +532,26 @@ impl EditorApp {
             };
             ui.label("Enable only trusted plugins for this session.");
             ui.label(root.display().to_string());
-            if ui.button("Disable all and rescan").clicked() {
+            if !self.document.is_read_only() {
+                self.plugins.installer.show(ui);
+                ui.separator();
+            }
+            if ui
+                .add_enabled(
+                    !self.plugins.installer.busy(),
+                    egui::Button::new("Disable all and rescan"),
+                )
+                .clicked()
+            {
                 self.stop_plugins();
                 self.plugins = Plugins::default();
             }
-            if self.plugins.tools.is_empty()
-                && !self.document.is_read_only()
-                && ui.button("Create Selection Tools example").clicked()
-            {
-                match self
-                    .document
-                    .project()
-                    .validate()
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| create_example(&root).map_err(|e| e.to_string()))
-                {
-                    Ok(()) => self.plugins = Plugins::default(),
-                    Err(error) => self.plugins.errors.push(error),
-                }
-            }
-            if !self.plugins.scanned {
-                self.plugins.scanned = true;
-                if let Err(error) = self
-                    .document
-                    .project()
-                    .validate()
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| self.plugins.discover(&root))
-                {
-                    self.plugins.errors.push(error);
-                }
-            }
+            self.scan_plugins(ui, &root);
             for error in &self.plugins.errors {
                 ui.label(error);
             }
             if self.plugins.tools.is_empty() {
-                ui.label("Add a folder with plugin.json and main.lua, then rescan.");
+                ui.label("No plugins installed.");
             }
             for index in 0..self.plugins.tools.len() {
                 let plugin = &self.plugins.tools[index];
@@ -500,6 +567,16 @@ impl EditorApp {
                             "Read scene"
                         }
                     ));
+                    ui.label(plugin.language.display_name());
+                    if !matches!(
+                        plugin.language,
+                        ScriptLanguage::Lua54
+                            | ScriptLanguage::JavaScript
+                            | ScriptLanguage::Web
+                            | ScriptLanguage::Luau
+                    ) {
+                        ui.label("External code runs with your account’s file and network access.");
+                    }
                     if let Some(runtime) = &plugin.running {
                         if ui.button("Disable").clicked() {
                             action = Some(("deactivate".to_owned(), false));

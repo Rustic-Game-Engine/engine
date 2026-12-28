@@ -4,14 +4,17 @@ Read this guide at the start of every Rustic authoring task. User requests gover
 
 ## Editor add-ons
 
-For editor tools, use the configured project plugins directory (normally
-`plugins/<tool>/`). Read the Editor plugins guide for the Lua API. Provide
-`plugin.json` with a unique id, name, semantic version, api "^1.0" and boolean
-write_scene, plus `main.lua` returning a commands table. Request write_scene
-only for commands needing ctx.create, ctx.update or ctx.select. Do not register an add-on
-as a gameplay script. Ask the user to review the source, use Plugins → Disable
-all and rescan, then enable the tool for that session. Verify scene changes
-with Edit → Undo and Redo. The agent bridge does not enable plugins.
+For editor tools, put plugin.json and one main.<extension> source at the root
+of a public Git repository. For local testing put those files under the
+configured plugins directory in a dedicated folder. Follow the Editor plugins
+guide for manifest fields and examples. Lua 5.4 returns callbacks in main.lua.
+For Luau, JavaScript, Web, Python, PHP, C, C++, C# or Java, specify entry and
+commands or hooks in plugin.json and use the plugin request/response API.
+Declare write_scene only for tools that change the scene or selection.
+Do not attach plugins as gameplay scripts. Install using Plugins → Install
+from Git with an anonymous HTTPS clone URL. Review the installed source and
+ORIGIN.txt before enabling. External programs run with the user's permissions.
+Verify edits with Undo and Redo. The agent bridge does not enable plugins.
 
 ## Plan and build a playable game
 
