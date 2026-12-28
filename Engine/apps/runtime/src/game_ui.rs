@@ -1,88 +1,270 @@
+use engine_scripting::{ScriptId, ScriptLanguage};
+use engine_world::SceneWorld;
+use glam::{Mat4, Vec3};
+use kuchikiki::traits::TendrilSink as _;
 use resvg::{tiny_skia, usvg};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::sync::Arc;
 
+const BILLBOARD_WIDTH: u32 = 240;
+const BILLBOARD_HEIGHT: u32 = 120;
+const DEFAULT_OBJECT_OFFSET: Vec3 = Vec3::new(0.0, 1.5, 0.0);
+
+#[derive(Default)]
 pub struct GameUi {
-    tree: Option<usvg::Tree>,
+    paths: Vec<PathBuf>,
+    tree: Option<Arc<usvg::Tree>>,
+    world_pages: Vec<Arc<Billboard>>,
+    object_paths: HashMap<ScriptId, PathBuf>,
+    object_pages: HashMap<ScriptId, Option<Arc<Billboard>>>,
+    css: String,
+    options: Option<usvg::Options<'static>>,
+}
+
+struct Billboard {
+    pixels: tiny_skia::Pixmap,
+    position: Option<Vec3>,
+}
+
+pub struct UiFrame {
+    extent: [u32; 2],
+    tree: Option<Arc<usvg::Tree>>,
+    billboards: Vec<(Arc<Billboard>, Vec3)>,
 }
 
 impl GameUi {
     pub fn load(root: &Path) -> Result<Self, String> {
-        let directory = root.join("ui");
-        if !directory.is_dir() {
-            return Ok(Self { tree: None });
+        let registry = read_ui_source(&root.join("config/scripts.ron"))?;
+        let mut ui = Self::default();
+        if let Some(registry) = registry {
+            ui.object_paths = engine_scripting::load_manifest(registry.as_bytes())
+                .map_err(|error| error.to_string())?
+                .manifest
+                .scripts
+                .into_iter()
+                .filter(|entry| {
+                    html_page(&entry.relative_path) && entry.language == ScriptLanguage::Web
+                })
+                .map(|entry| (entry.id, entry.relative_path))
+                .collect();
         }
-        let mut files = collect_files(&directory)?;
-        files.sort();
-        // PHP behavior assets run through the gameplay host, which supplies the
-        // SDK and callback protocol. Running them again as pages bypasses that
-        // host and can fail on SDK imports or emit protocol JSON into the UI.
-        let php_behaviors = php_behavior_paths(root)?;
-        let css = files
-            .iter()
-            .filter(|p| extension(p) == "css")
-            .map(std::fs::read_to_string)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("could not read game UI stylesheet: {e}"))?
-            .join("\n");
-        let mut html = String::new();
-        for path in files {
-            match extension(&path).as_str() {
-                "html" | "htm" => html.push_str(
-                    &std::fs::read_to_string(&path)
-                        .map_err(|e| format!("could not read {}: {e}", path.display()))?,
-                ),
-                "php" if !php_behaviors.contains(&path) => html.push_str(&render_php(&path)?),
-                _ => {}
-            }
-        }
-        if html.trim().is_empty() {
-            return Ok(Self { tree: None });
-        }
-        let svg = html_to_svg(&html, &css);
-        let mut options = usvg::Options::default();
-        let mut fonts = usvg::fontdb::Database::new();
-        #[cfg(not(target_os = "emscripten"))]
-        fonts.load_system_fonts();
-        #[cfg(target_os = "emscripten")]
-        {
-            fonts.load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
-            fonts.set_serif_family("Ubuntu");
-            fonts.set_sans_serif_family("Ubuntu");
-            options.font_family = "Ubuntu".into();
-        }
-        options.fontdb = std::sync::Arc::new(fonts);
-        let tree = usvg::Tree::from_str(&svg, &options)
-            .map_err(|e| format!("could not layout game UI: {e}"))?;
-        Ok(Self { tree: Some(tree) })
+        Ok(ui)
     }
 
+    pub fn update(&mut self, root: &Path, paths: &[PathBuf]) -> Result<(), String> {
+        if self.paths == paths {
+            return Ok(());
+        }
+        let mut css = String::new();
+        for path in paths.iter().filter(|path| extension_is(path, "css")) {
+            if let Some(source) = read_ui_source(&root.join(path))? {
+                css.push_str(&source);
+                css.push('\n');
+            }
+        }
+        let mut screen = String::new();
+        let mut world_pages = Vec::new();
+        for path in paths.iter().filter(|path| html_page(path)) {
+            let path = root.join(path);
+            let Some(source) = read_ui_source(&path)? else {
+                continue;
+            };
+            let document = kuchikiki::parse_html().one(source.as_str()).document_node;
+            if let Ok(body) = document.select_first("body")
+                && body.attributes.borrow().get("data-rustic-ui-space") == Some("scene")
+            {
+                let options = self.options.get_or_insert_with(svg_options);
+                let page = Billboard::load(&body, &css, options)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                world_pages.push(Arc::new(page));
+            } else {
+                screen.push_str(&source);
+                screen.push('\n');
+            }
+        }
+        let tree = if screen.trim().is_empty() {
+            None
+        } else {
+            let options = self.options.get_or_insert_with(svg_options);
+            Some(Arc::new(svg_tree(&screen, &css, [640, 360], options)?))
+        };
+        self.paths = paths.to_vec();
+        self.tree = tree;
+        self.world_pages = world_pages;
+        self.object_pages.clear();
+        self.css = css;
+        Ok(())
+    }
+
+    pub fn frame(
+        &mut self,
+        root: &Path,
+        world: &SceneWorld,
+        view_projection: [f32; 16],
+        extent: [u32; 2],
+    ) -> Result<UiFrame, String> {
+        let mut frame = UiFrame {
+            extent,
+            tree: self.tree.clone(),
+            billboards: Vec::new(),
+        };
+        let camera = Mat4::from_cols_array(&view_projection);
+        if camera == Mat4::IDENTITY {
+            // The renderer returns an identity view-projection without an active camera.
+            return Ok(frame);
+        }
+        let mut add = |page: &Arc<Billboard>, position| {
+            if let Some(point) = project(camera, position) {
+                frame.billboards.push((Arc::clone(page), point));
+            }
+        };
+        for page in &self.world_pages {
+            add(page, page.position.unwrap_or(Vec3::ZERO));
+        }
+        if !self.object_paths.is_empty() {
+            for entity in world.entity_ids() {
+                let (Ok(scripts), Ok(transform)) = (
+                    world.script_components(entity),
+                    world.world_transform(entity),
+                ) else {
+                    continue;
+                };
+                for script in scripts.iter().filter(|script| script.enabled) {
+                    let Some(path) = self.object_paths.get(&script.script_id) else {
+                        continue;
+                    };
+                    let page = match self.object_pages.entry(script.script_id) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let path = root.join(path);
+                            let options = self.options.get_or_insert_with(svg_options);
+                            entry.insert(load_object_page(&path, &self.css, options)?.map(Arc::new))
+                        }
+                    };
+                    if let Some(page) = page {
+                        let offset = page.position.unwrap_or(DEFAULT_OBJECT_OFFSET);
+                        add(page, transform.0.w_axis.truncate() + offset);
+                    }
+                }
+            }
+        }
+        // Draw distant panels first so nearer labels appear on top.
+        frame.billboards.sort_by(|a, b| b.1.z.total_cmp(&a.1.z));
+        Ok(frame)
+    }
+}
+
+impl Billboard {
+    fn load(
+        body: &kuchikiki::NodeDataRef<kuchikiki::ElementData>,
+        css: &str,
+        options: &usvg::Options<'_>,
+    ) -> Result<Self, String> {
+        let position = body
+            .attributes
+            .borrow()
+            .get("data-rustic-ui-position")
+            .map(parse_position)
+            .transpose()?;
+        let tree = svg_tree(
+            &body.as_node().to_string(),
+            css,
+            [BILLBOARD_WIDTH, BILLBOARD_HEIGHT],
+            options,
+        )?;
+        let mut pixels = tiny_skia::Pixmap::new(BILLBOARD_WIDTH, BILLBOARD_HEIGHT)
+            .ok_or("invalid billboard dimensions")?;
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::identity(),
+            &mut pixels.as_mut(),
+        );
+        Ok(Self { pixels, position })
+    }
+}
+
+fn load_object_page(
+    path: &Path,
+    css: &str,
+    options: &usvg::Options<'_>,
+) -> Result<Option<Billboard>, String> {
+    let Some(source) = read_ui_source(path)? else {
+        return Ok(None);
+    };
+    let document = kuchikiki::parse_html().one(source).document_node;
+    document
+        .select_first("body")
+        .ok()
+        .map(|body| {
+            Billboard::load(&body, css, options)
+                .map_err(|error| format!("{}: {error}", path.display()))
+        })
+        .transpose()
+}
+
+fn read_ui_source(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
+    }
+}
+
+fn extension_is(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+}
+
+fn html_page(path: &Path) -> bool {
+    extension_is(path, "html") || extension_is(path, "htm")
+}
+
+impl UiFrame {
     #[allow(
         clippy::cast_precision_loss,
         reason = "screen dimensions are bounded by GPU texture limits and converted to float layout coordinates"
     )]
-    pub fn composite_rgba(&self, width: u32, height: u32, target: &mut [u8]) -> Result<(), String> {
-        let Some(tree) = &self.tree else {
+    pub fn composite_rgba(&self, target: &mut [u8]) -> Result<(), String> {
+        if self.tree.is_none() && self.billboards.is_empty() {
             return Ok(());
-        };
+        }
+        let [width, height] = self.extent;
         let mut overlay = tiny_skia::Pixmap::new(width, height).ok_or("invalid game UI size")?;
-        resvg::render(
-            tree,
-            tiny_skia::Transform::from_scale(width as f32 / 640.0, height as f32 / 360.0),
-            &mut overlay.as_mut(),
-        );
+        let sx = width as f32 / 640.0;
+        let sy = height as f32 / 360.0;
+        for (page, point) in &self.billboards {
+            let x = point.x.midpoint(1.0) * width as f32 - BILLBOARD_WIDTH as f32 * sy * 0.5;
+            let y = (1.0 - point.y) * 0.5 * height as f32 - BILLBOARD_HEIGHT as f32 * sy * 0.5;
+            overlay.draw_pixmap(
+                0,
+                0,
+                page.pixels.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                tiny_skia::Transform::from_scale(sy, sy).post_translate(x, y),
+                None,
+            );
+        }
+        if let Some(tree) = &self.tree {
+            resvg::render(
+                tree,
+                tiny_skia::Transform::from_scale(sx, sy),
+                &mut overlay.as_mut(),
+            );
+        }
         for (dst, src) in target
             .as_chunks_mut::<4>()
             .0
             .iter_mut()
             .zip(overlay.data().as_chunks::<4>().0.iter())
         {
-            let a = u16::from(src[3]);
+            let inverse_alpha = 255 - u16::from(src[3]);
             for channel in 0..3 {
+                // tiny-skia stores premultiplied RGBA.
                 dst[channel] = u8::try_from(
-                    (u16::from(src[channel]) * a + u16::from(dst[channel]) * (255 - a)) / 255,
+                    u16::from(src[channel]) + (u16::from(dst[channel]) * inverse_alpha + 127) / 255,
                 )
                 .unwrap_or(u8::MAX);
             }
@@ -91,82 +273,54 @@ impl GameUi {
     }
 }
 
-fn collect_files(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut found = Vec::new();
-    let mut pending = vec![root.to_owned()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let kind = entry.file_type().map_err(|e| e.to_string())?;
-            if kind.is_dir() && !kind.is_symlink() {
-                pending.push(entry.path());
-            } else if kind.is_file() {
-                found.push(entry.path());
-            }
-        }
+fn parse_position(value: &str) -> Result<Vec3, String> {
+    let values: Vec<_> = value
+        .split_whitespace()
+        .map(str::parse::<f32>)
+        .collect::<Result<_, _>>()
+        .map_err(|_| "invalid data-rustic-ui-position")?;
+    let xyz: [f32; 3] = values
+        .try_into()
+        .map_err(|_| "data-rustic-ui-position must contain X Y Z")?;
+    let point = Vec3::from_array(xyz);
+    if !point.is_finite() {
+        return Err("data-rustic-ui-position coordinates must be finite".into());
     }
-    Ok(found)
-}
-fn extension(path: &Path) -> String {
-    path.extension()
-        .and_then(|v| v.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
+    Ok(point)
 }
 
-fn php_behavior_paths(root: &Path) -> Result<HashSet<PathBuf>, String> {
-    let path = root.join("config/scripts.ron");
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
-        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
-    };
-    let loaded = engine_scripting::load_manifest(&bytes)
-        .map_err(|error| format!("could not load {}: {error}", path.display()))?;
-    Ok(loaded
-        .manifest
-        .scripts
-        .into_iter()
-        .filter(|entry| entry.language == engine_scripting::ScriptLanguage::Php)
-        .map(|entry| root.join(entry.relative_path))
-        .collect())
+fn project(camera: Mat4, position: Vec3) -> Option<Vec3> {
+    let clip = camera * position.extend(1.0);
+    if !clip.is_finite() || clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w {
+        return None;
+    }
+    let point = clip.truncate() / clip.w;
+    point.is_finite().then_some(point)
 }
 
-fn render_php(path: &Path) -> Result<String, String> {
-    // Resolve before changing cwd so relative snapshot roots do not repeat ui/.
-    let path = std::path::absolute(path)
-        .map_err(|e| format!("could not resolve PHP UI {}: {e}", path.display()))?;
-    let output = Command::new("php")
-        .args(["-d", "display_errors=stderr"])
-        .arg(&path)
-        .current_dir(path.parent().unwrap_or(Path::new(".")))
-        .output()
-        .map_err(|e| format!("could not render {} (PHP is required): {e}", path.display()))?;
-    if !output.status.success() {
-        return Err(php_failure(&path, &output));
-    }
-    String::from_utf8(output.stdout).map_err(|e| format!("PHP UI output is not UTF-8: {e}"))
+fn svg_options() -> usvg::Options<'static> {
+    let mut options = usvg::Options::default();
+    let mut fonts = usvg::fontdb::Database::new();
+    #[cfg(not(target_os = "emscripten"))]
+    fonts.load_system_fonts();
+    fonts.load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
+    fonts.set_sans_serif_family("Ubuntu");
+    options.font_family = "Ubuntu".into();
+    options.fontdb = std::sync::Arc::new(fonts);
+    options
 }
 
-fn php_failure(path: &Path, output: &std::process::Output) -> String {
-    let mut message = format!("PHP UI {} failed ({}).", path.display(), output.status);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stderr.trim().is_empty() {
-        let _ = write!(message, "\nstderr: {}", stderr.trim());
-    }
-    if !stdout.trim().is_empty() {
-        let _ = write!(message, "\nstdout: {}", stdout.trim());
-    }
-    if stderr.trim().is_empty() && stdout.trim().is_empty() {
-        message.push_str(
-            " PHP produced no diagnostic output; check the page and PHP CLI configuration.",
-        );
-    }
-    message
+fn svg_tree(
+    html: &str,
+    css: &str,
+    size: [u32; 2],
+    options: &usvg::Options<'_>,
+) -> Result<usvg::Tree, String> {
+    usvg::Tree::from_str(&html_to_svg(html, css, size), options)
+        .map_err(|e| format!("could not layout game UI: {e}"))
 }
 
-fn html_to_svg(html: &str, css: &str) -> String {
+fn html_to_svg(html: &str, css: &str, [width, height]: [u32; 2]) -> String {
     let html = without_blocks(html, "script");
     let html = without_blocks(&html, "style");
     let background = css_value(css, "background-color")
@@ -174,7 +328,7 @@ fn html_to_svg(html: &str, css: &str) -> String {
         .unwrap_or("none");
     let color = css_value(css, "color").unwrap_or("white");
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="{}"/>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="{width}" height="{height}" fill="{}"/>"#,
         escape(background)
     );
     let mut y = 32;
@@ -259,100 +413,126 @@ fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_scripting::{
-        ScriptApiVersion, ScriptId, ScriptLanguage, ScriptManifest, ScriptManifestEntry,
-        save_manifest_atomic,
-    };
 
     #[test]
-    fn registered_php_behaviors_are_not_executed_as_ui_pages() {
+    fn overlay_uses_current_scene_links_only() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        std::fs::create_dir_all(root.join("ui/nested")).unwrap();
-        std::fs::create_dir_all(root.join("config")).unwrap();
-        let mut manifest = ScriptManifest::default();
-        // Include unused/disabled behaviors as well: registration identifies the
-        // asset's role even when no instance currently runs it.
-        for relative_path in ["ui/hardware.php", "ui/nested/unused.PHP"] {
-            std::fs::write(
-                root.join(relative_path),
-                "<?php require __DIR__ . '/rustic.php'; exit(99);",
-            )
-            .unwrap();
-            manifest.scripts.push(ScriptManifestEntry {
-                id: ScriptId::new(),
-                language: ScriptLanguage::Php,
-                relative_path: relative_path.into(),
-                api_version: ScriptApiVersion::CURRENT,
-                public_properties: Vec::new(),
-            });
-        }
-        save_manifest_atomic(&root.join("config/scripts.ron"), &manifest).unwrap();
-        assert!(GameUi::load(root).unwrap().tree.is_none());
+        std::fs::create_dir(root.join("ui")).unwrap();
         std::fs::write(root.join("ui/index.html"), "<p>Game HUD</p>").unwrap();
-        assert!(GameUi::load(root).unwrap().tree.is_some());
-    }
+        std::fs::write(root.join("ui/standalone.php"), "<?php exit(99);").unwrap();
+        std::fs::write(root.join("ui/hud.css"), "body { background: red; }").unwrap();
 
-    #[test]
-    fn php_failure_includes_status_and_both_output_streams() {
-        #[cfg(unix)]
-        use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)]
-        use std::os::windows::process::ExitStatusExt;
-
-        let mut output = std::process::Output {
-            status: std::process::ExitStatus::from_raw(256),
-            stdout: b"Fatal error: missing SDK".to_vec(),
-            stderr: Vec::new(),
-        };
-        let message = php_failure(Path::new("ui/hardware.php"), &output);
-        assert!(message.contains("ui/hardware.php"));
-        assert!(message.contains(&output.status.to_string()));
-        assert!(message.contains("stdout: Fatal error: missing SDK"));
-        output.stderr = b"PHP startup error".to_vec();
-        let message = php_failure(Path::new("ui/hardware.php"), &output);
-        assert!(message.contains("stderr: PHP startup error"));
-        assert!(message.contains("stdout: Fatal error: missing SDK"));
-        output.stdout.clear();
-        output.stderr.clear();
-        assert!(
-            php_failure(Path::new("ui/hardware.php"), &output)
-                .contains("PHP produced no diagnostic output")
-        );
-    }
-
-    #[test]
-    fn standalone_php_pages_render_and_report_errors() {
-        if !Command::new("php")
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-        {
-            eprintln!("skipping PHP page integration check: PHP CLI is unavailable");
-            return;
-        }
-        // Keep the path relative and include spaces to exercise command/cwd handling.
-        let directory = tempfile::Builder::new()
-            .prefix("php ui ")
-            .tempdir_in(".")
+        let mut ui = GameUi::default();
+        ui.update(root, &[]).unwrap();
+        assert!(ui.tree.is_none());
+        ui.update(root, &["ui/index.html".into(), "ui/hud.css".into()])
             .unwrap();
+        assert!(ui.tree.is_some());
+        let mut pixel = [0, 0, 0, 255];
+        ui.frame(
+            root,
+            &SceneWorld::new(),
+            Mat4::IDENTITY.to_cols_array(),
+            [1, 1],
+        )
+        .unwrap()
+        .composite_rgba(&mut pixel)
+        .unwrap();
+        assert_eq!(pixel, [255, 0, 0, 255]);
+        ui.update(root, &[]).unwrap();
+        assert!(ui.tree.is_none());
+    }
+
+    #[test]
+    fn scene_and_object_pages_project_and_follow_enabled_attachments() {
+        use engine_scripting::{
+            ScriptApiVersion, ScriptManifest, ScriptManifestEntry, save_manifest_atomic,
+        };
+        use engine_world::{EntitySnapshot, LocalTransform, ScriptComponent, WorldCommand};
+
+        let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         std::fs::create_dir(root.join("ui")).unwrap();
-        let page = root.join("ui/index.php");
-        std::fs::write(&page, "<?php echo '<p>PHP HUD</p>';").unwrap();
-        assert_eq!(render_php(&page).unwrap(), "<p>PHP HUD</p>");
-        assert!(GameUi::load(root).unwrap().tree.is_some());
-        std::fs::write(&page, "<?php echo 'stdout failure'; exit(23);").unwrap();
-        assert!(render_php(&page).unwrap_err().contains("stdout failure"));
-        std::fs::write(&page, "<?php missing_ui_function();").unwrap();
+        std::fs::create_dir(root.join("config")).unwrap();
+        let id = ScriptId::new();
+        let mut manifest = ScriptManifest::default();
+        manifest.scripts.push(ScriptManifestEntry {
+            id,
+            language: ScriptLanguage::Web,
+            relative_path: "ui/label.html".into(),
+            api_version: ScriptApiVersion::CURRENT,
+            public_properties: Vec::new(),
+        });
+        save_manifest_atomic(&root.join("config/scripts.ron"), &manifest).unwrap();
+        std::fs::write(root.join("ui/label.html"), "<p>Object</p>").unwrap();
+        std::fs::write(root.join("ui/world.html"), r#"<body data-rustic-ui-space="scene" data-rustic-ui-position="0 0 -4"><p>World</p></body>"#).unwrap();
+        let mut ui = GameUi::load(root).unwrap();
+        ui.update(root, &["ui/world.html".into()]).unwrap();
+        assert!(ui.tree.is_none());
+
+        let camera = glam::camera::rh::proj::directx::perspective(1.0, 16.0 / 9.0, 0.1, 100.0)
+            .to_cols_array();
+        let mut world = SceneWorld::new();
+        let object = EntitySnapshot {
+            local_transform: LocalTransform {
+                translation: Vec3::new(0.0, -1.5, -3.0),
+                ..Default::default()
+            },
+            scripts: vec![ScriptComponent::new(id)],
+            ..Default::default()
+        };
+        let entity = object.id;
+        world
+            .apply_commands(&[WorldCommand::Spawn(Box::new(object))])
+            .unwrap();
+        world.propagate_transforms();
+        let extent = [640, 360];
+        let frame = ui.frame(root, &world, camera, extent).unwrap();
+        assert_eq!(frame.billboards.len(), 2);
+        assert!(frame.billboards[1].1.x.abs() < f32::EPSILON);
+
+        world
+            .apply_commands(&[WorldCommand::SetLocalTransform {
+                entity,
+                value: LocalTransform {
+                    translation: Vec3::new(1.0, -1.5, -3.0),
+                    ..Default::default()
+                },
+            }])
+            .unwrap();
+        world.propagate_transforms();
         assert!(
-            render_php(&page)
-                .unwrap_err()
-                .contains("missing_ui_function")
+            ui.frame(root, &world, camera, extent).unwrap().billboards[1]
+                .1
+                .x
+                > 0.0
         );
-        std::fs::write(&page, "<?php exit(23);").unwrap();
-        let error = render_php(&page).unwrap_err();
-        assert!(error.contains("23"), "{error}");
-        assert!(error.contains("PHP produced no diagnostic output"));
+
+        let mut disabled = ScriptComponent::new(id);
+        disabled.enabled = false;
+        world
+            .apply_commands(&[WorldCommand::SetScripts {
+                entity,
+                value: vec![disabled],
+            }])
+            .unwrap();
+        assert_eq!(
+            ui.frame(root, &world, camera, extent)
+                .unwrap()
+                .billboards
+                .len(),
+            1
+        );
+        ui.update(root, &[]).unwrap();
+        assert!(
+            ui.frame(root, &world, camera, extent)
+                .unwrap()
+                .billboards
+                .is_empty()
+        );
+        let mut pixels = vec![0; 640 * 360 * 4];
+        frame.composite_rgba(&mut pixels).unwrap();
+        assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[0] > 0));
     }
 }

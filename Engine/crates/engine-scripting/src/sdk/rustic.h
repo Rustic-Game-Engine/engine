@@ -13,6 +13,8 @@ typedef struct { double x,y,z; } RusticVector3;
 typedef enum { RUSTIC_NULL, RUSTIC_BOOL, RUSTIC_INTEGER, RUSTIC_NUMBER, RUSTIC_STRING, RUSTIC_VECTOR } RusticType;
 typedef struct { RusticType type; bool boolean; int64_t integer; double number; const char *string; double vector[4]; size_t length; } RusticValue;
 typedef struct { bool pressed,released,held; double axis; } RusticActionState;
+typedef struct { bool pressed,released,held,clicked; } RusticMouseButtonState;
+typedef struct { double x,y; } RusticMouseWheel;
 typedef struct { const char *key,*state; bool repeat; } RusticKeyEvent;
 typedef struct { size_t count; const char **items; } RusticList;
 typedef struct { const char *id,*name; } RusticAudioDevice;
@@ -171,6 +173,22 @@ static const struct {
 } rustic={{r_edit_object_attribute,r_object_attribute,r_recording_start,r_recording_stop,r_mic_start,r_mic_stop},r_entity_id,r_delta_time,r_fixed_delta_time,r_translation,r_set_translation,r_property,r_attribute,r_set_property,r_edit_attribute,r_input,r_key,r_events,r_any,r_log,r_enabled,r_find_live,r_object_attribute,r_edit_object_path,r_print,r_warn};
 static const struct {void (*add)(const char*,const char*),(*clone)(const char*,const char*);} instance={r_add,r_clone};
 
+/* Pass this ID to target the calling scene's window. Zero is the main window. */
+#define RUSTIC_CURRENT_WINDOW INT64_C(-1)
+static bool r_window_supported(void);
+static int64_t r_window_current(void);
+static void r_window_configure(const char *options_json, int64_t window);
+static void r_window_minimize(int64_t window);
+static void r_window_restore(int64_t window);
+static void r_window_close(int64_t window);
+static void r_scene_window_options(const char *scene, const char *options_json);
+static int64_t r_scene_window_open(const char *scene, const char *options_json);
+static RusticValue r_loading_time_left(void);
+static const char *r_loading_load_scene(const char *path);
+static bool r_loading_load_script(const char *path);
+static bool r_loading_load_asset(const char *path);
+static bool r_loading_finish(double delay);
+
 static const char *r_scene_load(const char *scene);
 static void r_scene_unload(const char *scene);
 static void r_scene_switchTo(const char *scene);
@@ -180,9 +198,30 @@ static const char *r_scene_getActive(void);
 static RusticValue r_environment_get(const char *field);
 static void r_environment_set(const char *field,RusticValue value);
 static void r_environment_sky(const char *path);
-static const struct {struct {const char *(*load)(const char *scene);void (*unload)(const char *scene);void (*switchTo)(const char *scene);bool (*isLoaded)(const char *scene);RusticList (*getLoaded)(void);const char *(*getActive)(void);RusticValue (*getEnvironment)(const char*);void (*setEnvironment)(const char*,RusticValue);void (*setSkyTexture)(const char*);const char *(*Find)(const char*);RusticList (*List)(const char*);} scene;void (*setCurrentCamera)(const char*);
+static void r_environment_wind(bool enabled,double minimum,double maximum,double start,double end);
+static const struct {struct {const char *(*load)(const char *scene);void (*unload)(const char *scene);void (*switchTo)(const char *scene);bool (*isLoaded)(const char *scene);RusticList (*getLoaded)(void);const char *(*getActive)(void);RusticValue (*getEnvironment)(const char*);void (*setEnvironment)(const char*,RusticValue);void (*setSkyTexture)(const char*);const char *(*Find)(const char*);RusticList (*List)(const char*);
+    void (*setWind)(bool,double,double,double,double);
+    void (*setWindowOptions)(const char*,const char*);
+    int64_t (*openInWindow)(const char*,const char*);
+} scene;
+struct {
+    bool (*isSupported)(void);
+    int64_t (*current)(void);
+    void (*configure)(const char*,int64_t);
+    void (*minimize)(int64_t),(*restore)(int64_t),(*close)(int64_t);
+} window;
+void (*setCurrentCamera)(const char*);
 RusticCaptureHandle (*startRecording)(const char*,const char*);void (*stopRecording)(const RusticCaptureHandle*);
-RusticCaptureHandle (*startHotMic)(void);void (*stopHotMic)(const RusticCaptureHandle*);} Game={{r_scene_load,r_scene_unload,r_scene_switchTo,r_scene_isLoaded,r_scene_getLoaded,r_scene_getActive,r_environment_get,r_environment_set,r_environment_sky,r_find,r_list},r_camera,r_recording_start,r_recording_stop,r_mic_start,r_mic_stop};
+RusticCaptureHandle (*startHotMic)(void);void (*stopHotMic)(const RusticCaptureHandle*);
+struct {
+    RusticValue (*timeLeft)(void);
+    const char *(*loadScene)(const char*);
+    bool (*loadScript)(const char*);
+    bool (*loadAsset)(const char*);
+    bool (*finish)(double);
+} loading;} Game={{r_scene_load,r_scene_unload,r_scene_switchTo,r_scene_isLoaded,r_scene_getLoaded,r_scene_getActive,r_environment_get,r_environment_set,r_environment_sky,r_find,r_list,r_environment_wind,r_scene_window_options,r_scene_window_open},
+    {r_window_supported,r_window_current,r_window_configure,r_window_minimize,r_window_restore,r_window_close},r_camera,r_recording_start,r_recording_stop,r_mic_start,r_mic_stop,
+    {r_loading_time_left,r_loading_load_scene,r_loading_load_script,r_loading_load_asset,r_loading_finish}};
 
 /* Queries preserve the lifecycle snapshot while flushing earlier writes in order. */
 typedef struct {char id[65],device[8],phase[8];double position[2],pressure,aspect;} RusticPointerEvent;
@@ -202,7 +241,7 @@ typedef struct {bool found;char entity[64];RusticVector3 normal;double angle;boo
 typedef struct {double value,velocity;} RusticDamping;
 typedef struct {bool found;char status[16],error[256];} RusticOperationState;
 typedef struct {double scale;bool paused;} RusticClockState;
-typedef struct {RusticClockState clock;RusticOperationState operation;RusticValue value;RusticHit hit;RusticGround ground;RusticDamping damping;char *json;RusticList list;RusticAudioDevices devices;RusticCaptureData capture;RusticPointerEvents pointers;RusticObjectClicks clicks;} RQueryResult;
+typedef struct {RusticClockState clock;RusticOperationState operation;RusticValue value;RusticHit hit;RusticGround ground;RusticDamping damping;char *json;RusticList list;RusticAudioDevices devices;RusticCaptureData capture;RusticPointerEvents pointers;RusticObjectClicks clicks;RusticMouseButtonState mouse_button;RusticMouseWheel mouse_wheel;} RQueryResult;
 static char *r_query_owned[8192];static size_t r_query_owned_count;
 static char *r_owned(const char *s,size_t length){if(r_query_owned_count>=8192)r_fail("Rustic C: query allocation budget");char *copy=(char*)malloc(length+1);if(!copy)r_fail("Rustic C: allocation failed");if(s)memcpy(copy,s,length);else memset(copy,0,length);copy[length]=0;r_query_owned[r_query_owned_count++]=copy;return copy;}
 static RQuerySave r_query_begin(const char *op){
@@ -225,6 +264,8 @@ static RQueryResult r_query_end(RQuerySave saved){
     size_t result=r_field(0,"result");RQueryResult out={0};
     if(result<r_count){out.json=r_owned(r_source+r_tokens[result].start,r_tokens[result].end-r_tokens[result].start);
         if(r_tokens[result].kind=='{'){
+            out.mouse_button=(RusticMouseButtonState){r_bool(r_field(result,"pressed")),r_bool(r_field(result,"released")),r_bool(r_field(result,"held")),r_bool(r_field(result,"clicked"))};
+            out.mouse_wheel=(RusticMouseWheel){r_number(r_field(result,"x")),r_number(r_field(result,"y"))};
             out.clock.scale=r_number(r_field(result,"scale"));out.clock.paused=r_bool(r_field(result,"paused"));
             size_t samples=r_field(result,"samples");
             if(samples<r_count&&r_tokens[samples].kind=='['){
@@ -325,6 +366,75 @@ static RusticList r_world_find_by_tag(const char* name){RQuerySave s=r_query_beg
 static RusticList r_world_find_in_radius(RusticVector3 center,double radius){RQuerySave s=r_query_begin("world_find_in_radius");r_q_value("center",r_vec(center));r_q_number("radius",radius);return r_query_end(s).list;}
 static const struct {RusticList(*find_by_tag)(const char*);RusticList(*find_in_radius)(RusticVector3,double);} World={r_world_find_by_tag,r_world_find_in_radius};
 
+static void r_q_window(int64_t window) {
+    if (window != RUSTIC_CURRENT_WINDOW) {
+        char value[32];
+        snprintf(value, sizeof value, "%" PRId64, window);
+        r_append(",\"window\":");
+        r_append(value);
+    }
+}
+static void r_q_window_options(const char *options_json) {
+    if (options_json) {
+        r_append(",\"options\":");
+        r_append(options_json);
+    }
+}
+static bool r_window_supported(void) {
+    return r_query_end(r_query_begin("window_supported")).value.boolean;
+}
+static int64_t r_window_current(void) {
+    return r_query_end(r_query_begin("window_current")).value.integer;
+}
+static void r_window_configure(const char *options_json, int64_t window) {
+    RQuerySave saved = r_query_begin("window_configure");
+    r_q_window_options(options_json);
+    r_q_window(window);
+    (void)r_query_end(saved);
+}
+static void r_window_control(const char *operation, int64_t window) {
+    RQuerySave saved = r_query_begin(operation);
+    r_q_window(window);
+    (void)r_query_end(saved);
+}
+static void r_window_minimize(int64_t window) { r_window_control("window_minimize", window); }
+static void r_window_restore(int64_t window) { r_window_control("window_restore", window); }
+static void r_window_close(int64_t window) { r_window_control("window_close", window); }
+static void r_scene_window_options(const char *scene, const char *options_json) {
+    RQuerySave saved = r_query_begin("window_scene_options");
+    r_q_string("scene", scene);
+    r_q_window_options(options_json);
+    (void)r_query_end(saved);
+}
+static int64_t r_scene_window_open(const char *scene, const char *options_json) {
+    RQuerySave saved = r_query_begin("window_open");
+    r_q_string("scene", scene);
+    r_q_window_options(options_json);
+    return r_query_end(saved).value.integer;
+}
+static RusticValue r_loading_time_left(void) {
+    return r_query_end(r_query_begin("loading_time_left")).value;
+}
+static RusticValue r_loading_query_path(const char *op,const char *path) {
+    RQuerySave saved=r_query_begin(op);
+    r_q_string("path",path);
+    return r_query_end(saved).value;
+}
+static const char *r_loading_load_scene(const char *path) {
+    return r_loading_query_path("loading_load_scene",path).string;
+}
+static bool r_loading_load_script(const char *path) {
+    return r_loading_query_path("loading_load_script",path).boolean;
+}
+static bool r_loading_load_asset(const char *path) {
+    return r_loading_query_path("loading_load_asset",path).boolean;
+}
+static bool r_loading_finish(double delay) {
+    RQuerySave saved=r_query_begin("loading_finish");
+    r_q_number("delay",delay);
+    return r_query_end(saved).value.boolean;
+}
+
 static const char *r_scene_load(const char *scene){RQuerySave saved=r_query_begin("scene_load");r_q_string("scene",scene);return r_query_end(saved).value.string;}
 static void r_scene_unload(const char *scene){RQuerySave saved=r_query_begin("scene_unload");r_q_string("scene",scene);r_query_end(saved);}
 static void r_scene_switchTo(const char *scene){RQuerySave saved=r_query_begin("scene_switch");r_q_string("scene",scene);r_query_end(saved);}
@@ -334,6 +444,13 @@ static const char *r_scene_getActive(void){RQuerySave saved=r_query_begin("scene
 static RusticValue r_environment_get(const char *field){RQuerySave s=r_query_begin("scene_environment_field");r_q_string("field",field);return r_query_end(s).value;}
 static void r_environment_set(const char *field,RusticValue value){RQuerySave s=r_query_begin("scene_environment");r_append(",\"settings\":{");r_quote(field);r_append(":");r_write_value(value);r_append("}");(void)r_query_end(s);}
 static void r_environment_sky(const char *path){r_environment_set("sky_image",(RusticValue){.type=RUSTIC_STRING,.string=path});}
+static void r_environment_wind(bool enabled,double minimum,double maximum,double start,double end){
+    RQuerySave saved=r_query_begin("scene_environment");
+    r_append(",\"settings\":{\"wind\":{\"enabled\":");r_append(enabled?"true":"false");
+    r_append(",\"strength\":[");r_double(minimum);r_append(",");r_double(maximum);
+    r_append("],\"direction\":[");r_double(start);r_append(",");r_double(end);
+    r_append("]}}");(void)r_query_end(saved);
+}
 static RusticValue r_smooth_lerp(RusticValue a,RusticValue b,double progress,const char *easing){RQuerySave s=r_query_begin("lerp");r_q_value("from",a);r_q_value("to",b);r_q_number("progress",progress);r_q_string("easing",easing?easing:"Linear");return r_query_end(s).value;}
 static RusticValue r_smooth_slerp(RusticValue a,RusticValue b,double progress,const char *easing){RQuerySave s=r_query_begin("slerp");r_q_value("from",a);r_q_value("to",b);r_q_number("progress",progress);r_q_string("easing",easing?easing:"Linear");return r_query_end(s).value;}
 static double r_inverse_lerp(double a,double b,double v){RQuerySave s=r_query_begin("inverse_lerp");r_q_number("from",a);r_q_number("to",b);r_q_number("value",v);RusticValue result=r_query_end(s).value;return result.type==RUSTIC_INTEGER?(double)result.integer:result.number;}
@@ -531,6 +648,8 @@ static const struct{void(*timeScale)(double),(*pause)(void),(*resume)(void);Rust
 static const struct {RusticAudioVoice(*play)(const char*,const RusticAudioOptions*),(*playAt)(const char*,RusticVector3,const RusticAudioOptions*);void(*stop)(RusticAudioVoice),(*pause)(RusticAudioVoice),(*resume)(RusticAudioVoice),(*volume)(RusticAudioVoice,double),(*pitch)(RusticAudioVoice,double);RusticGameplayHandle(*fadeIn)(RusticAudioVoice,double,const char*,void(*)(void)),(*fadeOut)(RusticAudioVoice,double,const char*,void(*)(void)),(*crossfade)(RusticAudioVoice,RusticAudioVoice,double,const char*,void(*)(void));RusticAudioDevices(*get_output_devices)(void),(*get_input_devices)(void);void(*set_output_device)(const char*),(*set_input_device)(const char*);RusticLoadedAudio(*load)(const char*);} Audio={r_audio_play,r_audio_at,r_audio_stop,r_audio_pause,r_audio_resume,r_audio_volume,r_audio_pitch,r_audio_fade_in,r_audio_fade_out,r_audio_crossfade,r_audio_get_output_devices,r_audio_get_input_devices,r_audio_set_output_device,r_audio_set_input_device,r_audio_load};
 static const struct {void(*addMarker)(const char*,const char*,double,const char*);RusticGameplayHandle(*value)(const RusticKeyframe*,size_t,void(*)(RusticValue),void(*)(void));RusticAnimationOptions(*defaults)(void);RusticList(*load)(const char*,const char*),(*clips)(const char*);void(*registerClip)(const char*,RusticAnimationClip);RusticGameplayHandle(*play)(const char*,const char*,const RusticAnimationOptions*,void(*)(void));void(*onMarker)(RusticGameplayHandle,const char*,void(*)(void)),(*stop)(RusticGameplayHandle),(*pause)(RusticGameplayHandle),(*speed)(RusticGameplayHandle,double),(*loop)(RusticGameplayHandle,bool);RusticGameplayHandle(*blend)(const char*,const char*,const char*,double,const char*,void(*)(void)),(*transition)(const char*,const char*,const char*,double,const char*,void(*)(void)),(*ik)(const char*,const char*,const char*,RusticVector3,RusticVector3,double,double,const char*,void(*)(void)),(*footPlacement)(const char*,const char*,const char*,RusticVector3,RusticVector3,double,double,const char*,void(*)(void)),(*lookAt)(const char*,RusticVector3,double,const char*,void(*)(void)),(*headTracking)(const char*,RusticVector3,double,const char*,void(*)(void)),(*recoil)(const char*,RusticValue,double,const char*,void(*)(void));} Animation={r_animation_add_marker,r_animation_value,r_animation_defaults,r_animation_load,r_animation_refs,r_animation_register,r_animation_play,r_animation_marker,r_gameplay_cancel,r_gameplay_pause,r_gameplay_speed,r_gameplay_loop,r_animation_blend,r_animation_blend,r_animation_ik,r_animation_ik,r_look_at,r_look_at,r_recoil};
 static const struct {RusticConnection(*on)(const char*,void(*)(const RusticValue*,size_t)),(*once)(const char*,void(*)(const RusticValue*,size_t)),(*connect)(const char*,const char*,void(*)(const RusticValue*,size_t),bool);void(*emit)(const char*,const RusticValue*,size_t,const char*),(*disconnect)(RusticConnection);} Events={r_events_on,r_events_once,r_events_connect,r_events_emit,r_events_disconnect};
+static RusticMouseButtonState r_input_mouse_button(const char *button){RQuerySave s=r_query_begin("input_mouse_button");r_q_string("button",button);return r_query_end(s).mouse_button;}
+static RusticMouseWheel r_input_mouse_wheel(void){RQuerySave s=r_query_begin("input_mouse_wheel");return r_query_end(s).mouse_wheel;}
 static RusticPointerEvents r_input_touches(void){RQuerySave s=r_query_begin("input_touches");return r_query_end(s).pointers;}
 static RusticPointerEvents r_input_touch_events(void){RQuerySave s=r_query_begin("input_touch_events");return r_query_end(s).pointers;}
 static RusticObjectClicks r_input_clicks(const char *entity){const char *id=entity?r_resolve(entity):NULL;RQuerySave s=r_query_begin("input_clicks");r_q_string("entity",id);return r_query_end(s).clicks;}
@@ -544,7 +663,7 @@ static RusticConnection r_collision_enter(const char *e,void(*fn)(const RusticVa
 static RusticConnection r_collision_stay(const char *e,void(*fn)(const RusticValue*,size_t)){return r_events_connect(e,"CollisionStay",fn,false);}
 static RusticConnection r_collision_exit(const char *e,void(*fn)(const RusticValue*,size_t)){return r_events_connect(e,"CollisionExit",fn,false);}
 static const struct {RusticHit(*raycast)(RusticVector3,RusticVector3,double),(*sphereCast)(RusticVector3,RusticVector3,double,double);RusticList(*overlap)(RusticVector3,double);void(*impulse)(const char*,RusticVector3),(*launch)(const char*,RusticVector3),(*knockback)(const char*,RusticVector3),(*force)(const char*,RusticVector3,double);RusticList(*explosion)(RusticVector3,double,double);RusticGround(*ground)(const char*,double);RusticConnection(*onCollisionEnter)(const char*,void(*)(const RusticValue*,size_t)),(*onCollisionStay)(const char*,void(*)(const RusticValue*,size_t)),(*onCollisionExit)(const char*,void(*)(const RusticValue*,size_t));} Physics={r_raycast,r_sphere_cast,r_overlap,r_impulse,r_launch,r_impulse,r_force,r_explosion,r_ground,r_collision_enter,r_collision_stay,r_collision_exit};
-static const struct {RusticPointerEvents(*touches)(void),(*touchEvents)(void);RusticObjectClicks(*clicks)(const char*);RusticConnection(*onClick)(const char*,void(*)(const RusticValue*,size_t));RusticConnection(*onTouchStart)(void(*)(const RusticValue*,size_t)),(*onTouchMove)(void(*)(const RusticValue*,size_t)),(*onTouchEnd)(void(*)(const RusticValue*,size_t)),(*onTouchCancel)(void(*)(const RusticValue*,size_t));} Input={r_input_touches,r_input_touch_events,r_input_clicks,r_input_on_click,r_input_touch_start,r_input_touch_move,r_input_touch_end,r_input_touch_cancel};
+static const struct {RusticPointerEvents(*touches)(void),(*touchEvents)(void);RusticObjectClicks(*clicks)(const char*);RusticConnection(*onClick)(const char*,void(*)(const RusticValue*,size_t));RusticConnection(*onTouchStart)(void(*)(const RusticValue*,size_t)),(*onTouchMove)(void(*)(const RusticValue*,size_t)),(*onTouchEnd)(void(*)(const RusticValue*,size_t)),(*onTouchCancel)(void(*)(const RusticValue*,size_t));RusticMouseButtonState(*mouseButton)(const char*);RusticMouseWheel(*mouseWheel)(void);} Input={r_input_touches,r_input_touch_events,r_input_clicks,r_input_on_click,r_input_touch_start,r_input_touch_move,r_input_touch_end,r_input_touch_cancel,r_input_mouse_button,r_input_mouse_wheel};
 typedef struct {double duration,speed;bool useSpeed;const char *easing;} RusticMotionOptions;
 static RusticGameplayHandle r_tween_options(const char *e,const char *p,RusticValue to,RusticMotionOptions opts,void(*fn)(void)){const char *id=r_resolve(e);RActionSave s=r_action_begin();r_append("{\"kind\":\"tween\",\"target\":{\"entity\":");r_quote(id);r_q_string("property",p);r_append("}");r_q_value("to",to);r_q_number(opts.useSpeed?"speed":"duration",opts.useSpeed?opts.speed:opts.duration);r_q_string("easing",opts.easing?opts.easing:"Linear");r_append("}");return r_run_action(r_action_end(s),fn);}
 static RusticGameplayHandle r_move_options(const char *e,RusticVector3 p,RusticMotionOptions opts,void(*fn)(void)){return r_tween_options(e,"Position",r_vec(p),opts,fn);}
@@ -555,7 +674,38 @@ static const struct {RusticGameplayHandle (*after)(double,void(*)(void)),(*every
 #define R_SEQUENCE_API {r_sequence_new,r_sequence_to,r_sequence_move,r_sequence_wait,r_sequence_call,r_sequence_parallel,r_sequence_play,r_sequence_destroy,r_sequence_animation}
 static const struct {RusticSequence(*create)(void);RusticSequence*(*to)(RusticSequence*,const char*,const char*,RusticValue,double,const char*),*(*move)(RusticSequence*,const char*,RusticVector3,double,const char*),*(*wait)(RusticSequence*,double),*(*call)(RusticSequence*,void(*)(void)),*(*parallel)(RusticSequence*,RusticSequence*,size_t);RusticGameplayHandle(*play)(RusticSequence*,void(*)(void));void(*destroy)(RusticSequence*);RusticSequence*(*animation)(RusticSequence*,const char*,const char*,const RusticAnimationOptions*);} Sequence=R_SEQUENCE_API,Timeline=R_SEQUENCE_API;
 static const struct {RusticPath(*create)(const RusticPathPoint*,size_t,const char*);RusticGameplayHandle(*follow)(const char*,RusticPath,double,double,const char*,bool,bool,bool,void(*)(void));void(*destroy)(RusticPath*);} Path={r_path_create,r_path_follow,r_path_destroy};
-static const struct {RusticGameplayHandle(*fade)(const char*,double,double,const char*,void(*)(void)),(*flash)(const char*,RusticVector3,double,const char*,void(*)(void)),(*pulse)(const char*,RusticVector3,double,const char*,void(*)(void)),(*shake)(const char*,double,double,const char*,void(*)(void));} Effects={r_fade,r_flash,r_pulse,r_shake};
+/* Scene effect JSON results share existing query ownership: valid until the lifecycle
+ * invocation returns. Copy a result to retain it across later lifecycle calls.
+ * Configuration is serialized JSON, validated atomically by the shared Rust service. */
+typedef const char *RusticEffectJson;
+static RusticEffectJson r_effect_types(void){RQuerySave q=r_query_begin("effect_types");return r_query_end(q).json;}
+static RusticEffectJson r_effect_read(const char *entity,const char *op){const char *id=r_resolve(entity);RQuerySave q=r_query_begin(op);r_q_string("entity",id);return r_query_end(q).json;}
+static RusticEffectJson r_effect_get(const char *entity){return r_effect_read(entity,"effect_get");}
+static RusticEffectJson r_effect_group(const char *entity){return r_effect_read(entity,"effect_group_get");}
+static RusticEffectJson r_effect_create(const char *entity,const char *kind){const char *id=r_resolve(entity);RQuerySave q=r_query_begin("effect_create");r_q_string("entity",id);r_q_string("kind",kind);return r_query_end(q).json;}
+static RusticEffectJson r_effect_patch(const char *entity,const char *settings,const char *op){const char *id=r_resolve(entity);RQuerySave q=r_query_begin(op);r_q_string("entity",id);r_append(",\"settings\":");r_append(settings?settings:"{}");return r_query_end(q).json;}
+static RusticEffectJson r_effect_configure(const char *entity,const char *settings){return r_effect_patch(entity,settings,"effect_configure");}
+static RusticEffectJson r_effect_configure_group(const char *entity,const char *settings){return r_effect_patch(entity,settings,"effect_group_configure");}
+static uint64_t r_effect_refresh_probe(const char *entity){const char *id=r_resolve(entity);RQuerySave q=r_query_begin("effect_refresh_probe");r_q_string("entity",id);return (uint64_t)strtoull(r_query_end(q).json,NULL,10);}
+static const char *r_effect_state(const char *entity){const char *id=r_resolve(entity);RQuerySave q=r_query_begin("effect_state");r_q_string("entity",id);return r_query_end(q).value.string;}
+static const char *r_effect_instantiate(const char *asset,const char *parent,RusticVector3 position){const char *resolved=parent?r_resolve(parent):NULL;RQuerySave q=r_query_begin("effect_instantiate");r_q_string("asset",asset);r_q_string("parent",resolved);r_q_value("position",r_vec(position));return r_query_end(q).value.string;}
+static const char *r_effect_spawn(const char *asset,RusticVector3 position,double lifetime,const char *parent){const char *resolved=parent?r_resolve(parent):NULL;RQuerySave q=r_query_begin("effect_spawn");r_q_string("asset",asset);r_q_string("parent",resolved);r_q_value("position",r_vec(position));r_q_number("lifetime",lifetime);return r_query_end(q).value.string;}
+static RusticVector3 r_effect_sample_wind(RusticVector3 position,double time,uint32_t layers){RQuerySave q=r_query_begin("effect_wind");r_q_value("position",r_vec(position));r_q_number("time",time);r_q_number("layers",layers);return r_as_vec(r_query_end(q).value);}
+static void r_effect_control(const char *entity,const char *action){const char *id=r_resolve(entity);RQuerySave q=r_query_begin("effect_control");r_q_string("entity",id);r_q_string("action",action);(void)r_query_end(q);}
+static void r_effect_play(const char *entity){r_effect_control(entity,"play");}
+static void r_effect_pause(const char *entity){r_effect_control(entity,"pause");}
+static void r_effect_resume(const char *entity){r_effect_control(entity,"resume");}
+static void r_effect_stop(const char *entity){r_effect_control(entity,"stop");}
+static void r_effect_restart(const char *entity){r_effect_control(entity,"restart");}
+static void r_effect_reset(const char *entity){r_effect_control(entity,"reset");}
+static void r_effect_dispose(const char *entity){r_effect_control(entity,"dispose");}
+static const struct {
+    RusticGameplayHandle(*fade)(const char*,double,double,const char*,void(*)(void)),(*flash)(const char*,RusticVector3,double,const char*,void(*)(void)),(*pulse)(const char*,RusticVector3,double,const char*,void(*)(void)),(*shake)(const char*,double,double,const char*,void(*)(void));
+    RusticEffectJson(*types)(void),(*create)(const char*,const char*),(*get)(const char*),(*group)(const char*),(*configure)(const char*,const char*),(*configureGroup)(const char*,const char*);
+    uint64_t(*refreshProbe)(const char*);const char *(*state)(const char*);const char *(*instantiate)(const char*,const char*,RusticVector3);const char *(*spawn)(const char*,RusticVector3,double,const char*);
+    RusticVector3(*sampleWind)(RusticVector3,double,uint32_t);
+    void(*play)(const char*),(*pause)(const char*),(*resume)(const char*),(*stop)(const char*),(*restart)(const char*),(*reset)(const char*),(*dispose)(const char*);
+} Effects={r_fade,r_flash,r_pulse,r_shake,r_effect_types,r_effect_create,r_effect_get,r_effect_group,r_effect_configure,r_effect_configure_group,r_effect_refresh_probe,r_effect_state,r_effect_instantiate,r_effect_spawn,r_effect_sample_wind,r_effect_play,r_effect_pause,r_effect_resume,r_effect_stop,r_effect_restart,r_effect_reset,r_effect_dispose};
 static const struct {RusticGameplayHandle(*moveTo)(const char*,RusticVector3,double,const char*,void(*)(void)),(*zoom)(const char*,double,double,const char*,void(*)(void)),(*fov)(const char*,double,double,const char*,void(*)(void)),(*follow)(const char*,const char*,RusticVector3,double,const char*,void(*)(void)),(*lookAt)(const char*,RusticVector3,double,const char*,void(*)(void)),(*orbit)(const char*,RusticVector3,double,double,double,const char*,void(*)(void)),(*shake)(const char*,double,double,const char*,void(*)(void)),(*transition)(const char*,RusticVector3,RusticValue,double,double,const char*,void(*)(void));const char *(*current)(void);} Camera={r_tween_move,r_camera_zoom,r_camera_zoom,r_follow,r_look_at,r_orbit,r_shake,r_camera_transition,r_camera_current};
 static const struct {RusticOperationState(*state)(RusticGameplayHandle);void (*pause)(RusticGameplayHandle),(*resume)(RusticGameplayHandle),(*cancel)(RusticGameplayHandle),(*reverse)(RusticGameplayHandle),(*onFinished)(RusticGameplayHandle,void(*)(void)),(*speed)(RusticGameplayHandle,double),(*loop)(RusticGameplayHandle,bool);} Gameplay={r_gameplay_state,r_gameplay_pause,r_gameplay_resume,r_gameplay_cancel,r_gameplay_reverse,r_gameplay_finished,r_gameplay_speed,r_gameplay_loop};
 static const struct {const char *Linear,*InSine,*OutSine,*InOutSine,*InQuad,*OutQuad,*InOutQuad,*InCubic,*OutCubic,*InOutCubic,*InQuart,*OutQuart,*InOutQuart,*InQuint,*OutQuint,*InOutQuint,*InExpo,*OutExpo,*InOutExpo,*InCirc,*OutCirc,*InOutCirc,*InBack,*OutBack,*InOutBack,*InElastic,*OutElastic,*InOutElastic,*InBounce,*OutBounce,*InOutBounce;} Ease={"Linear","InSine","OutSine","InOutSine","InQuad","OutQuad","InOutQuad","InCubic","OutCubic","InOutCubic","InQuart","OutQuart","InOutQuart","InQuint","OutQuint","InOutQuint","InExpo","OutExpo","InOutExpo","InCirc","OutCirc","InOutCirc","InBack","OutBack","InOutBack","InElastic","OutElastic","InOutElastic","InBounce","OutBounce","InOutBounce"};

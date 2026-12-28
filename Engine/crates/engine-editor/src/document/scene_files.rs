@@ -22,6 +22,13 @@ impl AuthoringDocument {
     pub fn set_start_scene(&mut self, relative: &Path) -> Result<(), AuthoringError> {
         self.ensure_writable()?;
         let path = self.scene_file_path(relative)?;
+        if self
+            .project
+            .loading_scene_path()?
+            .is_some_and(|loading| same_file(&path, &loading))
+        {
+            return Err(engine_project::ProjectError::ConflictingStartupScenes.into());
+        }
         if same_file(&path, &self.scene_path) && (!path.is_file() || self.is_modified()) {
             self.save()?;
         }
@@ -30,8 +37,39 @@ impl AuthoringDocument {
         Ok(())
     }
 
+    /// Validates and assigns the optional loading scene without switching the editor.
+    /// # Errors
+    /// Returns an error for read-only access, invalid scene data, or failed persistence.
+    pub fn set_loading_scene(&mut self, relative: Option<&Path>) -> Result<(), AuthoringError> {
+        self.ensure_writable()?;
+        if let Some(relative) = relative {
+            let path = self.scene_file_path(relative)?;
+            if same_file(&path, &self.project.start_scene_path()?) {
+                return Err(engine_project::ProjectError::ConflictingStartupScenes.into());
+            }
+            if same_file(&path, &self.scene_path) && (!path.is_file() || self.is_modified()) {
+                self.save()?;
+            }
+            Self::open_scene(self.project.clone(), relative, self.project_read_only)?;
+        }
+        self.project.set_loading_scene(relative)?;
+        Ok(())
+    }
+
+    /// Clears the loading role after its file or parent directory has been deleted.
+    /// # Errors
+    /// Returns an error if the updated project descriptor cannot be saved.
+    pub fn clear_missing_loading_scene(&mut self) -> Result<(), AuthoringError> {
+        if self.project.descriptor().loading_scene.is_some()
+            && self.project.loading_scene_path()?.is_none()
+        {
+            self.set_loading_scene(None)?;
+        }
+        Ok(())
+    }
+
     /// Renames a scene file, retaining active edits, recovery files, asset metadata,
-    /// and its start-scene reference. A bare name retains the original extension.
+    /// and its startup role. A bare name retains the original extension.
     /// # Errors
     /// Returns an error for read-only access, invalid names, collisions, or I/O failure.
     pub fn rename_scene(&mut self, relative: &Path, name: &str) -> Result<PathBuf, AuthoringError> {
@@ -67,6 +105,10 @@ impl AuthoringDocument {
         }
         let active = same_file(&source, &self.scene_path);
         let start = same_file(&source, &self.project.start_scene_path()?);
+        let loading = self
+            .project
+            .loading_scene_path()?
+            .is_some_and(|path| same_file(&source, &path));
         if active && (self.is_modified() || !source.is_file()) {
             self.save()?;
         }
@@ -94,6 +136,9 @@ impl AuthoringDocument {
             completed.push((from, to));
         }
         if start && let Err(error) = self.project.set_start_scene(&renamed) {
+            return Err(rollback(&completed, &error.to_string()));
+        }
+        if loading && let Err(error) = self.project.set_loading_scene(Some(&renamed)) {
             return Err(rollback(&completed, &error.to_string()));
         }
         if active {

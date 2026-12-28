@@ -75,6 +75,8 @@ class Rustic {
     }
     static class Interpolation extends Smooth {}
     static class Input{
+        static Object mouseButton(String button){return query(args("input_mouse_button","button",button));}
+        static Object mouseWheel(){return query(args("input_mouse_wheel"));}
         static Object touches(){return query(args("input_touches"));}
         static Object touchEvents(){return query(args("input_touch_events"));}
         static Object clicks(){return query(args("input_clicks"));}
@@ -215,6 +217,26 @@ class Rustic {
         static Gameplay.Handle followSpeed(String e,Curve path,double speed,String easing,boolean loop,boolean pingPong,boolean orientToPath){return Gameplay.start(Map.of("kind","path","entity",Gameplay.entity(e),"path",path,"speed",speed,"easing",easing,"orient_to_path",orientToPath),loop,0,pingPong);}
     }
     static class Effects{
+        static Object types(){return query(args("effect_types"));}
+        static Object create(String entity,String kind){return query(args("effect_create","entity",Gameplay.entity(entity),"kind",kind));}
+        static Object get(String entity){return query(args("effect_get","entity",Gameplay.entity(entity)));}
+        static Object group(String entity){return query(args("effect_group_get","entity",Gameplay.entity(entity)));}
+        static Object configure(String entity,Object settings){return query(args("effect_configure","entity",Gameplay.entity(entity),"settings",settings));}
+        static Object configureGroup(String entity,Object settings){return query(args("effect_group_configure","entity",Gameplay.entity(entity),"settings",settings));}
+        static long refreshProbe(String entity){return ((Number)query(args("effect_refresh_probe","entity",Gameplay.entity(entity)))).longValue();}
+        static String state(String entity){return (String)query(args("effect_state","entity",Gameplay.entity(entity)));}
+        static String instantiate(String asset,String parent,double[] position){return (String)query(args("effect_instantiate","asset",asset,"parent",parent==null?null:Gameplay.entity(parent),"position",position));}
+        static String instantiate(String asset){return instantiate(asset,null,new double[]{0,0,0});}
+        static String spawn(String asset,double[] position,double lifetime,String parent){return (String)query(args("effect_spawn","asset",asset,"position",position,"lifetime",lifetime,"parent",parent==null?null:Gameplay.entity(parent)));}
+        static Object sampleWind(double[] position,double time,long layers){return query(args("effect_wind","position",position,"time",time,"layers",layers));}
+        static void play(String entity){query(args("effect_control","entity",Gameplay.entity(entity),"action","play"));}
+        static void pause(String entity){query(args("effect_control","entity",Gameplay.entity(entity),"action","pause"));}
+        static void resume(String entity){query(args("effect_control","entity",Gameplay.entity(entity),"action","resume"));}
+        static void stop(String entity){query(args("effect_control","entity",Gameplay.entity(entity),"action","stop"));}
+        static void restart(String entity){query(args("effect_control","entity",Gameplay.entity(entity),"action","restart"));}
+        static void reset(String entity){query(args("effect_control","entity",Gameplay.entity(entity),"action","reset"));}
+        static void dispose(String entity){query(args("effect_control","entity",Gameplay.entity(entity),"action","dispose"));}
+
         static Gameplay.Handle fade(String e,double opacity,double duration){return fade(e,opacity,duration,"Linear");}
         static Gameplay.Handle fade(String e,double opacity,double duration,String easing){return Tween.to(e,"Opacity",opacity,duration,easing);}
         static Gameplay.Handle flash(String e,double[] color,double duration){return flash(e,color,duration,"Linear");}
@@ -392,6 +414,13 @@ class Rustic {
         boolean isLoaded(String scene){return Boolean.TRUE.equals(query(args("scene_is_loaded","scene",scene)));}
         List<String> getLoaded(){return ((List<?>)query(args("scene_loaded"))).stream().map(v->(String)v).toList();}
         String getActive(){return (String)query(args("scene_active"));}
+        void setWindowOptions(String scene, Map<String,Object> options){
+            query(args("window_scene_options","scene",scene,"options",options));
+        }
+        long openInWindow(String scene){return openInWindow(scene,null);}
+        long openInWindow(String scene, Map<String,Object> options){
+            return ((Number)query(args("window_open","scene",scene,"options",options))).longValue();
+        }
         Object getEnvironment(String field){return query(args("scene_environment_field","field",field));}
         Object getEnvironment(){return query(args("scene_environment"));}
         Object setEnvironment(Map<String,Object> settings){return query(args("scene_environment","settings",settings));}
@@ -400,7 +429,33 @@ class Rustic {
         List<String> List(){return List("Game.scene");}
         List<String> List(String p){var out=new ArrayList<String>();for(var e:((Map<?,?>)state.get("scene_paths")).entrySet())if(((String)e.getKey()).startsWith((p.isEmpty()?"Game.scene":p)+"."))out.add((String)e.getValue());return out;}
     }
+    static class WindowApi {
+        boolean isSupported(){return Boolean.TRUE.equals(query(args("window_supported")));}
+        long current(){return ((Number)query(args("window_current"))).longValue();}
+        void configure(Map<String,Object> options){configure(options,null);}
+        void configure(Map<String,Object> options, Long window){
+            query(args("window_configure","options",options,"window",window));
+        }
+        void minimize(){minimize(null);}
+        void minimize(Long window){query(args("window_minimize","window",window));}
+        void restore(){restore(null);}
+        void restore(Long window){query(args("window_restore","window",window));}
+        void close(){close(null);}
+        void close(Long window){query(args("window_close","window",window));}
+    }
+    static class LoadingApi {
+        Double timeLeft() {
+            var seconds = (Number)query(args("loading_time_left"));
+            return seconds == null ? null : seconds.doubleValue();
+        }
+        String loadScene(String path) { return (String)query(args("loading_load_scene", "path", path)); }
+        boolean loadScript(String path) { return (Boolean)query(args("loading_load_script", "path", path)); }
+        boolean loadAsset(String path) { return (Boolean)query(args("loading_load_asset", "path", path)); }
+        boolean finish() { return finish(0); }
+        boolean finish(double delay) { return (Boolean)query(args("loading_finish", "delay", delay)); }
+    }
     static class GameApi {
+        final LoadingApi loading = new LoadingApi();
         CaptureHandle startRecording(){return startRecording(null,"game");}
         CaptureHandle startRecording(String path){return startRecording(path,"game");}
         CaptureHandle startRecording(String path,String source){return new CaptureHandle((String)query(args("capture_recording_start","path",path,"source",source)),true);}
@@ -409,7 +464,9 @@ class Rustic {
         CaptureHandle startHotMic(){return new CaptureHandle((String)query(args("capture_mic_start")),false);}
         void stopHotMic(){stopHotMic(null);}
         void stopHotMic(CaptureHandle handle){query(args("capture_mic_stop","id",handle==null?null:handle.id));}
-        final SceneApi scene=new SceneApi();void setCurrentCamera(String s){command("set_current_camera","source",s);} }
+        final SceneApi scene=new SceneApi();
+        final WindowApi window=new WindowApi();
+        void setCurrentCamera(String s){command("set_current_camera","source",s);} }
     private static String quote(String s){StringBuilder b=new StringBuilder("\"");for(char c:s.toCharArray()){if(c<32||c=='"'||c=='\\')b.append(String.format("\\u%04x",(int)c));else b.append(c);}return b.append('"').toString();}
     private static String encode(Object v){
         if(v instanceof Record){var fields=new LinkedHashMap<String,Object>();try{for(var c:v.getClass().getRecordComponents())fields.put(c.getName(),c.getAccessor().invoke(v));}catch(ReflectiveOperationException e){throw new IllegalArgumentException(e);}return encode(fields);}
@@ -442,6 +499,9 @@ class Rustic {
         boolean isLoaded(String scene){return Game.scene.isLoaded(scene);}
         List<String> getLoaded(){return Game.scene.getLoaded();}
         String getActive(){return Game.scene.getActive();}
+        void setWindowOptions(String scene, Map<String,Object> options){Game.scene.setWindowOptions(scene,options);}
+        long openInWindow(String scene){return Game.scene.openInWindow(scene);}
+        long openInWindow(String scene, Map<String,Object> options){return Game.scene.openInWindow(scene,options);}
         final String source;
         CanonicalScenePath(String source){this.source=source;}
         CanonicalScenePath scene(String name){return new CanonicalScenePath(source+"."+name);}
@@ -713,5 +773,6 @@ class Rustic {
     static class CanonicalGame {
         final CanonicalScenePath scene=new CanonicalScenePath("game.scene");
         final CanonicalGlobalApi rustic=new CanonicalGlobalApi();
+        final WindowApi window=Game.window;
     }
 }

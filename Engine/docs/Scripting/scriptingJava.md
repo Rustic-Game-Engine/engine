@@ -67,7 +67,7 @@ instance creation, and camera selection. Use native member syntax for your langu
 Mutations apply after the callback, in call order. Getters read the callback's
 snapshot, so a getter after a setter still reads the original state. Properties and
 attributes must retain their engine types; numbers must be finite. Attribute names
-are `Name`, `Position`, `Size`, `Color`, `CanTouch`, `CanCollide`, `Anchored`, `Friction`, and
+are `Name`, `Position`, `Size`, `Color`, `CanTouch`, `CanCollide`, `DoubleSided`, `Anchored`, `Friction`, and
 `Parent`. Color is three RGB numbers. Instance parents must be stable entity IDs;
 resolve a path with `Game.scene.Find` first. Scene List returns IDs, not path strings.
 
@@ -95,7 +95,7 @@ returns a `RusticList` with count/items.
 
 ## Current limits and diagnosis
 
-The embedded Play viewport forwards held WASD, arrows, and Shift. Other keys,
+The embedded Play viewport forwards held WASD, arrows, Shift and controller buttons such as `GamepadSouth`. Other keys,
 press/release events, named actions, and separate runtime-window input are not wired
 in this build. Collision callbacks and cross-language event emit/subscribe are not
 exposed by these external SDKs. Coordinate through shared engine state.

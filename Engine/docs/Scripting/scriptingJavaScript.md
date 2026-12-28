@@ -5,6 +5,12 @@ JavaScript is bundled and sandboxed. A script assigns one behavior object to
 APIs. Create `.js` or `.mjs` gameplay files with the editor so an Asset ID and the
 chosen global, scene, or component attachment are created automatically.
 
+JavaScript under the project's top-level `ui/` folder, including subfolders,
+automatically uses the Web/UI category. It keeps the same lifecycle, scene access
+and `Events` APIs. Attachments still determine when it runs. See
+[UI JavaScript and gameplay signals](scriptingWeb.md#javascript-in-ui) for setup,
+a working example and runtime limitations.
+
 ## Behavior lifecycle
 
 ```javascript
@@ -66,7 +72,7 @@ to select a level dynamically.
 Lower-case `get_attribute`/`edit_attribute` are equivalent. Set `Color`, `Position`,
 and `Size` with three-number arrays, and `Parent` with an entity ID string or `null`.
 Supported built-ins are
-`Name`, `Position`, `Size`, `Color`, `CanTouch`, `CanCollide`, `Anchored`, `Friction`, and
+`Name`, `Position`, `Size`, `Color`, `CanTouch`, `CanCollide`, `DoubleSided`, `Anchored`, `Friction`, and
 `Parent`. Properties must already be declared and writes must preserve their type.
 Mutations are queued and applied in issue order after the callback.
 
@@ -80,7 +86,7 @@ instance.add("Cube");
 instance.clone("assets/models/chair.obj", camera); // optional parent ID
 Game.setCurrentCamera(camera);
 
-if (rustic.key("KeyW").held) {
+if (rustic.key("KeyW").held || Gamepad.get_button("South")) {
   rustic.log("debug", "forward key is held");
 }
 ```
@@ -96,7 +102,7 @@ keys. Use `rustic.key(name).held` with `KeyW`, `KeyA`, `KeyS`, `KeyD`,
 `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `ShiftLeft`, or `ShiftRight`.
 The API exposes `pressed`, `released`, `key_events()`, `any_key_pressed()`, and
 named `input()` actions, but those values are not populated by the current Play
-bridge. Other key names and separate runtime windows do not forward input yet.
+bridge. For controllers, `Gamepad.get_button("South")` reads the bottom face button, equivalent to `rustic.key("GamepadSouth").held`.
 For focus and setup steps, see the [Lua input guide](scriptingLua.md#input); the
 input transport and limitations are the same for JavaScript.
 

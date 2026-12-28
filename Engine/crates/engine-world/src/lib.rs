@@ -3,23 +3,25 @@
 #![forbid(unsafe_code)]
 
 mod components;
+pub mod effects;
 mod environment;
+pub use effects::EffectComponent;
 mod foundations;
-pub use environment::SceneEnvironment;
+pub use environment::{SceneEnvironment, SceneTimeSettings, SceneWind};
 mod ids;
 mod primitive;
 mod render;
 mod scene;
 mod scene_manager;
 mod texture;
-pub use texture::{SurfaceTextures, TextureMap};
+pub use texture::{ImageTexture, SurfaceTextures, TextureMap};
 mod undo;
 mod world;
 
 pub use components::{
-    Camera, CameraProjection, Children, Folder, Light, LightKind, LocalTransform, Material, Mesh,
-    Name, Parent, PartAttributes, ScriptComponent, ScriptComponents, ScriptReference, StableEntity,
-    WorldTransform,
+    Camera, CameraProjection, Children, Folder, Highlight, Light, LightKind, LocalTransform,
+    Material, Mesh, Name, Parent, PartAttributes, ScriptComponent, ScriptComponents,
+    ScriptReference, StableEntity, WorldTransform,
 };
 pub use ids::{AssetId, EntityId, RuntimeEntityRef, SceneId, SceneInstanceId, WorldId};
 pub use primitive::{Primitive, PrimitiveError, PrimitiveMesh};

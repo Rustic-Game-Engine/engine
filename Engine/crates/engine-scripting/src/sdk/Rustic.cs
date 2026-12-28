@@ -61,6 +61,8 @@ static class Rustic {
         public static (double value,double velocity) smoothDamp(double current,double target,double velocity,double smoothTime,double delta){var r=Query(new{op="smooth_damp",current,target,velocity,smooth_time=smoothTime,delta});return(r.GetProperty("value").GetDouble(),r.GetProperty("velocity").GetDouble());}
     }
     public static class Input{
+        public static JsonElement mouseButton(string button)=>Query(new{op="input_mouse_button",button});
+        public static JsonElement mouseWheel()=>Query(new{op="input_mouse_wheel"});
         public static JsonElement touches()=>Query(new{op="input_touches"});
         public static JsonElement touchEvents()=>Query(new{op="input_touch_events"});
         public static JsonElement clicks(string? entity=null)=>Query(new{op="input_clicks",entity=entity is null?null:Gameplay.Entity(entity)});
@@ -217,6 +219,25 @@ static class Rustic {
         public static Gameplay.Handle followSpeed(string? e,Curve path,double speed,string easing="Linear",bool loop=false,bool pingPong=false,bool orientToPath=false)=>Gameplay.Start(new{kind="path",entity=Gameplay.Entity(e),path,speed,easing,orient_to_path=orientToPath},loop,0,pingPong);
     }
     public static class Effects {
+        public static JsonElement types()=>Query(new{op="effect_types"});
+        public static JsonElement create(string? entity,string kind)=>Query(new{op="effect_create",entity=Gameplay.Entity(entity),kind});
+        public static JsonElement get(string? entity)=>Query(new{op="effect_get",entity=Gameplay.Entity(entity)});
+        public static JsonElement group(string? entity)=>Query(new{op="effect_group_get",entity=Gameplay.Entity(entity)});
+        public static JsonElement configure(string? entity,object settings)=>Query(new{op="effect_configure",entity=Gameplay.Entity(entity),settings});
+        public static JsonElement configureGroup(string? entity,object settings)=>Query(new{op="effect_group_configure",entity=Gameplay.Entity(entity),settings});
+        public static ulong refreshProbe(string? entity)=>Query(new{op="effect_refresh_probe",entity=Gameplay.Entity(entity)}).GetUInt64();
+        public static string state(string? entity)=>Query(new{op="effect_state",entity=Gameplay.Entity(entity)}).GetString()!;
+        public static string instantiate(string asset,string? parent=null,double[]? position=null)=>Query(new{op="effect_instantiate",asset,parent=parent==null?null:Gameplay.Entity(parent),position=position??new double[]{0,0,0}}).GetString()!;
+        public static string spawn(string asset,double[] position,double lifetime,string? parent=null)=>Query(new{op="effect_spawn",asset,parent=parent==null?null:Gameplay.Entity(parent),position,lifetime}).GetString()!;
+        public static JsonElement sampleWind(double[] position,double time,uint layers=uint.MaxValue)=>Query(new{op="effect_wind",position,time,layers});
+        public static void play(string? entity)=>Query(new{op="effect_control",entity=Gameplay.Entity(entity),action="play"});
+        public static void pause(string? entity)=>Query(new{op="effect_control",entity=Gameplay.Entity(entity),action="pause"});
+        public static void resume(string? entity)=>Query(new{op="effect_control",entity=Gameplay.Entity(entity),action="resume"});
+        public static void stop(string? entity)=>Query(new{op="effect_control",entity=Gameplay.Entity(entity),action="stop"});
+        public static void restart(string? entity)=>Query(new{op="effect_control",entity=Gameplay.Entity(entity),action="restart"});
+        public static void reset(string? entity)=>Query(new{op="effect_control",entity=Gameplay.Entity(entity),action="reset"});
+        public static void dispose(string? entity)=>Query(new{op="effect_control",entity=Gameplay.Entity(entity),action="dispose"});
+
         public static Gameplay.Handle flash(string? e,double[] color,double d,string ease="Linear")=>Gameplay.Start(Tween.Action(e,"Color",color,d,ease),false,1,true);
         public static Gameplay.Handle pulse(string? e,double[] scale,double d,string ease="Linear")=>Gameplay.Start(Tween.Action(e,"Scale",scale,d,ease),false,1,true);
         public static Gameplay.Handle shake(string? e,double strength,double duration,string easing="Linear")=>Gameplay.Start(new{kind="shake",entity=Gameplay.Entity(e),strength,duration,easing});
@@ -383,6 +404,8 @@ sealed class SceneApi {
     public bool isLoaded(string scene)=>Rustic.Query(new{op="scene_is_loaded",scene}).GetBoolean();
     public string[] getLoaded()=>Rustic.Query(new{op="scene_loaded"}).EnumerateArray().Select(v=>v.GetString()!).ToArray();
     public string? getActive()=>Rustic.Query(new{op="scene_active"}).GetString();
+    public void setWindowOptions(string scene, object options)=>Rustic.Query(new{op="window_scene_options",scene,options});
+    public uint openInWindow(string scene, object? options=null)=>Rustic.Query(new{op="window_open",scene,options}).GetUInt32();
     public JsonElement getEnvironment(string field)=>Rustic.Query(new{op="scene_environment_field",field});
     public JsonElement getEnvironment() => Rustic.Query(new {op="scene_environment"});
     public JsonElement setEnvironment(object settings) => Rustic.Query(new {op="scene_environment", settings});
@@ -391,12 +414,32 @@ sealed class SceneApi {
     public string? Find(string path) => State.TryGetProperty(path, out var value) ? value.GetString() : null;
     public IEnumerable<string> List(string path="Game.scene") => State.EnumerateObject().Where(x => x.Name.StartsWith((string.IsNullOrEmpty(path)?"Game.scene":path)+".")).Select(x => x.Value.GetString()!);
 }
+sealed class WindowApi {
+    public bool isSupported()=>Rustic.Query(new{op="window_supported"}).GetBoolean();
+    public uint current()=>Rustic.Query(new{op="window_current"}).GetUInt32();
+    public void configure(object options, uint? window=null)=>Rustic.Query(new{op="window_configure",options,window});
+    public void minimize(uint? window=null)=>Rustic.Query(new{op="window_minimize",window});
+    public void restore(uint? window=null)=>Rustic.Query(new{op="window_restore",window});
+    public void close(uint? window=null)=>Rustic.Query(new{op="window_close",window});
+}
+sealed class LoadingApi {
+    public double? timeLeft() {
+        var seconds = Rustic.Query(new { op="loading_time_left" });
+        return seconds.ValueKind == JsonValueKind.Null ? null : seconds.GetDouble();
+    }
+    public string loadScene(string path) => Rustic.Query(new { op="loading_load_scene", path }).GetString()!;
+    public bool loadScript(string path) => Rustic.Query(new { op="loading_load_script", path }).GetBoolean();
+    public bool loadAsset(string path) => Rustic.Query(new { op="loading_load_asset", path }).GetBoolean();
+    public bool finish(double delay=0) => Rustic.Query(new { op="loading_finish", delay }).GetBoolean();
+}
 sealed class GameApi {
+    public LoadingApi loading { get; } = new();
     public Rustic.CaptureHandle startRecording(string? path=null,string source="game")=>new(Rustic.Query(new{op="capture_recording_start",path,source}).GetString()!,true);
     public void stopRecording(Rustic.CaptureHandle? handle=null)=>Rustic.Query(new{op="capture_recording_stop",id=handle?.Id});
     public Rustic.CaptureHandle startHotMic()=>new(Rustic.Query(new{op="capture_mic_start"}).GetString()!,false);
     public void stopHotMic(Rustic.CaptureHandle? handle=null)=>Rustic.Query(new{op="capture_mic_stop",id=handle?.Id});
     public SceneApi scene { get; } = new();
+    public WindowApi window { get; } = new();
     private readonly List<object> commands;
     public GameApi(List<object> commands) => this.commands = commands;
     public void SetCurrentCamera(string source) => commands.Add(new { op="set_current_camera", source });
@@ -413,6 +456,8 @@ sealed class CanonicalScenePath : System.Dynamic.DynamicObject {
     public bool isLoaded(string scene)=>Rustic.Game.scene.isLoaded(scene);
     public string[] getLoaded()=>Rustic.Game.scene.getLoaded();
     public string? getActive()=>Rustic.Game.scene.getActive();
+    public void setWindowOptions(string scene, object options)=>Rustic.Game.scene.setWindowOptions(scene,options);
+    public uint openInWindow(string scene, object? options=null)=>Rustic.Game.scene.openInWindow(scene,options);
     public CanonicalScenePath(string source="game.scene") { this.source=source; }
     public CanonicalScenePath this[string name] => new(source+"."+name);
     public override bool TryGetMember(System.Dynamic.GetMemberBinder binder,out object? result) { result=this[binder.Name];return true; }
@@ -631,4 +676,5 @@ sealed class CanonicalGlobalApi {
 sealed class CanonicalGame {
     public CanonicalScenePath scene { get; } = new();
     public CanonicalGlobalApi rustic { get; } = new();
+    public WindowApi window => Rustic.Game.window;
 }

@@ -1,72 +1,29 @@
 use super::{
-    RendererError, VIEWPORT_SAMPLE_COUNT, ViewportScene, f32_bytes, validate_and_reflect_wgsl,
+    RendererError, VIEWPORT_COLOR_FORMAT, VIEWPORT_SAMPLE_COUNT, ViewportScene, f32_bytes,
+    validate_and_reflect_wgsl,
 };
+use engine_world::SceneEnvironment;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-const SKY_SHADER: &str = r"
-struct Uniforms {
-    inverse_view_projection: mat4x4<f32>,
-    sky: vec4<f32>,
-    options: vec4<f32>,
-    haze: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> uniforms: Uniforms;
-@group(0) @binding(1) var panorama: texture_2d<f32>;
-struct Output {
-    @builtin(position) position: vec4<f32>,
-    @location(0) clip: vec2<f32>,
-};
-@vertex fn vs_main(@builtin(vertex_index) index: u32) -> Output {
-    let positions = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-    var output: Output;
-    output.clip = positions[index];
-    output.position = vec4<f32>(output.clip, 1.0, 1.0);
-    return output;
-}
-fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
-    return select(pow((color + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), color / 12.92, color <= vec3<f32>(0.04045));
-}
-fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
-    return select(1.055 * pow(color, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), color * 12.92, color <= vec3<f32>(0.0031308));
-}
-fn texel(p: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
-    let color = textureLoad(panorama, vec2<i32>(((p.x % size.x) + size.x) % size.x, clamp(p.y, 0, size.y - 1)), 0).rgb;
-    // HDR pixels are linear; ordinary panorama pixels need decoding before filtering.
-    if uniforms.options.w > 0.5 { return color; }
-    return srgb_to_linear(color);
-}
-@fragment fn fs_main(input: Output) -> @location(0) vec4<f32> {
-    let near = uniforms.inverse_view_projection * vec4<f32>(input.clip, 0.0, 1.0);
-    let far = uniforms.inverse_view_projection * vec4<f32>(input.clip, 0.99, 1.0);
-    let direction = normalize(far.xyz / far.w - near.xyz / near.w);
-    var color = uniforms.sky.rgb;
-    if uniforms.options.x > 0.5 {
-        let uv = vec2<f32>(atan2(direction.z, direction.x) / 6.2831853 + 0.5 + uniforms.options.y, acos(clamp(direction.y, -1.0, 1.0)) / 3.1415927);
-        let size = vec2<i32>(textureDimensions(panorama));
-        let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
-        let p = vec2<i32>(floor(position));
-        let f = fract(position);
-        color = mix(mix(texel(p, size), texel(p + vec2<i32>(1, 0), size), f.x), mix(texel(p + vec2<i32>(0, 1), size), texel(p + vec2<i32>(1, 1), size), f.x), f.y);
-        color *= exp2(uniforms.options.z);
-        if uniforms.options.w > 0.5 { color = color / (vec3<f32>(1.0) + color); }
-    }
-    let horizon = exp(-abs(direction.y) * 8.0) * (1.0 - exp(-uniforms.haze.w * 100.0));
-    color = mix(color, uniforms.haze.rgb, horizon);
-    return vec4<f32>(linear_to_srgb(color), 1.0);
-}
-";
+const SKY_SHADER: &str = include_str!("sky.wgsl");
+const SKY_UNIFORM_SIZE: usize = 176;
+const CLOUD_NOISE_SIZE: u32 = 32;
 
 pub(super) struct SkyRenderer {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
+    noise: wgpu::TextureView,
+    sampler: wgpu::Sampler,
     bind_group: Option<wgpu::BindGroup>,
-    image_key: Option<(PathBuf, Option<std::time::SystemTime>, u64)>,
-    hdr: bool,
+    images: HashMap<String, SkyImage>,
+    bound_images: [String; 2],
 }
 
 impl SkyRenderer {
-    pub fn new(device: &wgpu::Device) -> Result<Self, RendererError> {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, RendererError> {
         validate_and_reflect_wgsl(SKY_SHADER)?;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rustic-sky-layout"),
@@ -81,32 +38,62 @@ impl SkyRenderer {
                     },
                     count: None,
                 },
+                panorama_binding(1),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
                         multisampled: false,
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                panorama_binding(4),
             ],
         });
         let pipeline = sky_pipeline(device, &layout);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rustic-sky-uniform"),
-            size: 112,
+            size: SKY_UNIFORM_SIZE as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let noise = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rustic-cloud-noise"),
+            size: cloud_noise_extent(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        upload_cloud_noise(queue, &noise);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rustic-cloud-noise-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
         Ok(Self {
             pipeline,
             layout,
             uniform,
+            noise: noise.create_view(&wgpu::TextureViewDescriptor::default()),
+            sampler,
             bind_group: None,
-            image_key: None,
-            hdr: false,
+            images: HashMap::new(),
+            bound_images: [String::new(), String::new()],
         })
     }
 
@@ -116,73 +103,47 @@ impl SkyRenderer {
         queue: &wgpu::Queue,
         root: &Path,
         scene: &ViewportScene,
+        hour: Option<f32>,
+        elapsed_seconds: f64,
     ) -> Result<(), RendererError> {
         let env = &scene.environment;
-        if !env.enabled {
-            return Ok(());
-        }
-        let image_path = if env.sky_image.is_empty() {
-            PathBuf::new()
+        let paths = if env.enabled {
+            env.sky_images()
         } else {
-            let project = root
-                .canonicalize()
-                .map_err(|e| RendererError::InvalidMesh(format!("sky project root: {e}")))?;
-            let path = project.join(&env.sky_image).canonicalize().map_err(|e| {
-                RendererError::InvalidMesh(format!("sky image {}: {e}", env.sky_image))
-            })?;
-            if !path.starts_with(&project) {
-                return Err(RendererError::InvalidMesh(
-                    "sky image must stay inside the project".into(),
-                ));
-            }
-            path
+            [""; 4]
         };
-        let metadata = if image_path.as_os_str().is_empty() {
-            None
-        } else {
-            Some(
-                std::fs::metadata(&image_path)
-                    .map_err(|e| RendererError::InvalidMesh(e.to_string()))?,
-            )
-        };
-        let key = (
-            image_path.clone(),
-            metadata.as_ref().and_then(|m| m.modified().ok()),
-            metadata.as_ref().map_or(0, std::fs::Metadata::len),
-        );
-        if self.image_key.as_ref() != Some(&key) {
-            let (width, height, pixels) = if image_path.as_os_str().is_empty() {
-                self.hdr = false;
-                (1, 1, vec![0.0, 0.0, 0.0, 1.0])
-            } else {
-                let reader = image::ImageReader::open(&image_path)
-                    .map_err(|e| RendererError::InvalidMesh(format!("sky image: {e}")))?
-                    .with_guessed_format()
-                    .map_err(|e| RendererError::InvalidMesh(e.to_string()))?;
-                let hdr = reader.format() == Some(image::ImageFormat::Hdr);
-                let mut reader = reader;
-                let mut limits = image::Limits::default();
-                let max_dimension =
-                    super::MAX_RENDER_DIMENSION.min(device.limits().max_texture_dimension_2d);
-                limits.max_image_width = Some(max_dimension);
-                limits.max_image_height = Some(max_dimension);
-                limits.max_alloc = Some(512 * 1024 * 1024);
-                reader.limits(limits);
-                let image = reader
-                    .decode()
-                    .map_err(|e| RendererError::InvalidMesh(format!("sky image: {e}")))?
-                    .to_rgba32f();
-                let (width, height) = image.dimensions();
-                if width != height * 2 {
-                    return Err(RendererError::InvalidMesh(
-                        "sky image must be a 2:1 equirectangular panorama".into(),
-                    ));
-                }
-                self.hdr = hdr;
-                (width, height, image.into_raw())
-            };
-            self.upload(device, queue, width, height, &pixels);
-            self.image_key = Some(key);
+        self.prepare_panoramas(device, queue, root, paths)?;
+        let sky = SkyBlend::at(env, hour);
+        let names = sky.phases.map(|phase| paths[phase]);
+        let [first, next] = names.map(|name| &self.images[name]);
+        if self.bind_group.is_none() || self.bound_images.each_ref().map(String::as_str) != names {
+            self.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rustic-sky-bind-group"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&first.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.noise),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&next.view),
+                    },
+                ],
+            }));
+            self.bound_images = names.map(str::to_owned);
         }
         let inverse = glam::Mat4::from_cols_array(&scene.view_projection).inverse();
         if !inverse.is_finite() {
@@ -191,39 +152,285 @@ impl SkyRenderer {
             ));
         }
         let mut values = inverse.to_cols_array().to_vec();
-        values.extend(env.sky_color);
-        values.push(1.0);
+        for ((phase, color), image) in sky.phases.into_iter().zip(sky.colors).zip([first, next]) {
+            values.extend(color);
+            values.push(
+                if image.kind == 0.0 && phase == 2 && (!env.enabled || env.sky_procedural) {
+                    3.0 // Built-in daylight sky.
+                } else {
+                    image.kind
+                },
+            );
+        }
+        let sun = glam::Vec3::from_array(env.sun_direction).normalize();
         values.extend([
-            if env.sky_image.is_empty() { 0.0 } else { 1.0 },
-            env.rotation_degrees / 360.0,
+            (env.rotation_degrees / 360.0 + sky.rotation).rem_euclid(1.0),
             env.exposure,
-            if self.hdr { 1.0 } else { 0.0 },
+            sky.weight,
+            hour.map_or(1.0, |_| ambient_factor(sun.y)),
         ]);
         values.extend(env.haze_color);
-        values.push(env.haze_density);
+        values.push(if env.enabled { env.haze_density } else { 0.0 });
+        values.extend(sun.to_array());
+        values.push(0.0);
+        values.extend([
+            if env.clouds_enabled {
+                env.cloud_coverage
+            } else {
+                0.0
+            },
+            env.cloud_density,
+            env.cloud_altitude,
+            env.cloud_thickness,
+        ]);
+        let drift = env
+            .wind
+            .filter(|_| env.clouds_enabled)
+            .map_or(glam::Vec2::ZERO, |wind| {
+                let lattice = wind.displacement_at(elapsed_seconds) / f64::from(env.cloud_scale);
+                let wrap = 4.0 * f64::from(CLOUD_NOISE_SIZE);
+                glam::DVec2::from_array(lattice.to_array().map(|v| v.rem_euclid(wrap))).as_vec2()
+            });
+        values.extend([env.cloud_scale, drift.x, drift.y, 0.0]);
+        debug_assert_eq!(values.len() * size_of::<f32>(), SKY_UNIFORM_SIZE);
         queue.write_buffer(&self.uniform, 0, &f32_bytes(&values));
         Ok(())
     }
 
-    fn upload(
+    fn prepare_panoramas(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        width: u32,
-        height: u32,
-        pixels: &[f32],
-    ) {
+        root: &Path,
+        paths: [&str; 4],
+    ) -> Result<(), RendererError> {
+        self.images.retain(|name, _| paths.contains(&name.as_str()));
+        let project = if paths.iter().any(|path| !path.is_empty()) {
+            root.canonicalize()
+                .map_err(|e| RendererError::InvalidMesh(format!("sky project root: {e}")))?
+        } else {
+            PathBuf::new()
+        };
+        // Load each phase once up front so the clock can cross a phase without an upload.
+        for name in paths {
+            let stamp = ImageStamp::read(&project, name)?;
+            if self
+                .images
+                .get(name)
+                .is_some_and(|image| image.stamp == stamp)
+            {
+                continue;
+            }
+            self.bind_group = None;
+            self.images
+                .insert(name.to_owned(), SkyImage::load(device, queue, stamp)?);
+        }
+        Ok(())
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(bind_group) = &self.bind_group {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+fn panorama_binding(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn smoothstep(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+struct SkyBlend {
+    phases: [usize; 2],
+    colors: [[f32; 3]; 2],
+    rotation: f32,
+    weight: f32,
+}
+
+impl SkyBlend {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the cycle hour is in [0, 24) and the phase index truncates to 0–3"
+    )]
+    fn at(env: &SceneEnvironment, hour: Option<f32>) -> Self {
+        let Some(hour) = hour else {
+            return Self {
+                phases: [2, 2],
+                colors: [env.sky_color; 2],
+                rotation: 0.0,
+                weight: 0.0,
+            };
+        };
+        let phase = hour / 6.0;
+        let first = phase as usize;
+        let next = (first + 1) % 4;
+        let palette = [
+            [0.005, 0.008, 0.025],
+            [0.52, 0.24, 0.15],
+            env.sky_color,
+            [0.39, 0.13, 0.14],
+        ];
+        Self {
+            phases: [first, next],
+            colors: [palette[first], palette[next]],
+            rotation: hour / 24.0 * f32::from(env.time.sky_turns_per_day),
+            weight: smoothstep(phase.fract()),
+        }
+    }
+}
+
+fn daylight_factor(altitude: f32) -> f32 {
+    smoothstep(altitude.clamp(0.0, 1.0))
+}
+
+fn ambient_factor(altitude: f32) -> f32 {
+    0.2 + 0.8 * daylight_factor(altitude)
+}
+
+pub(super) fn apply_time_lighting(env: &mut SceneEnvironment, hour: f32) {
+    let angle = (hour - 6.0) / 24.0 * std::f32::consts::TAU;
+    let (altitude, east) = angle.sin_cos();
+    let horizon = glam::Vec3::new(env.sun_direction[0], 0.0, env.sun_direction[2])
+        .try_normalize()
+        .unwrap_or(glam::Vec3::X);
+    env.sun_direction = (horizon * east + glam::Vec3::Y * altitude).to_array();
+    env.ambient_intensity *= ambient_factor(altitude);
+    env.sun_intensity *= daylight_factor(altitude);
+}
+
+#[derive(PartialEq, Eq)]
+struct ImageStamp {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    size: u64,
+}
+
+impl ImageStamp {
+    fn read(project: &Path, name: &str) -> Result<Self, RendererError> {
+        if name.is_empty() {
+            return Ok(Self {
+                path: PathBuf::new(),
+                modified: None,
+                size: 0,
+            });
+        }
+        let path = project
+            .join(name)
+            .canonicalize()
+            .map_err(|e| RendererError::InvalidMesh(format!("sky image {name}: {e}")))?;
+        if !path.starts_with(project) {
+            return Err(RendererError::InvalidMesh(
+                "sky image must stay inside the project".into(),
+            ));
+        }
+        let metadata = std::fs::metadata(&path)
+            .map_err(|e| RendererError::InvalidMesh(format!("sky image {name}: {e}")))?;
+        Ok(Self {
+            path,
+            modified: metadata.modified().ok(),
+            size: metadata.len(),
+        })
+    }
+}
+
+struct SkyImage {
+    stamp: ImageStamp,
+    view: wgpu::TextureView,
+    /// Uniform encoding of the texture: 0 = absent, 1 = sRGB, 2 = linear HDR.
+    kind: f32,
+}
+
+impl SkyImage {
+    fn load(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        stamp: ImageStamp,
+    ) -> Result<Self, RendererError> {
+        let (width, height, kind, format, bytes_per_pixel, pixels) = if stamp
+            .path
+            .as_os_str()
+            .is_empty()
+        {
+            (
+                1,
+                1,
+                0.0,
+                wgpu::TextureFormat::Rgba8Unorm,
+                4,
+                vec![0, 0, 0, 255],
+            )
+        } else {
+            let image_error = |error: std::io::Error| {
+                RendererError::InvalidMesh(format!("sky image {}: {error}", stamp.path.display()))
+            };
+            let mut reader = image::ImageReader::open(&stamp.path)
+                .and_then(image::ImageReader::with_guessed_format)
+                .map_err(image_error)?;
+            let hdr = reader.format() == Some(image::ImageFormat::Hdr);
+            let mut limits = image::Limits::default();
+            let max_dimension =
+                super::MAX_RENDER_DIMENSION.min(device.limits().max_texture_dimension_2d);
+            limits.max_image_width = Some(max_dimension);
+            limits.max_image_height = Some(max_dimension);
+            limits.max_alloc = Some(512 * 1024 * 1024);
+            reader.limits(limits);
+            let image = reader.decode().map_err(|error| {
+                RendererError::InvalidMesh(format!("sky image {}: {error}", stamp.path.display()))
+            })?;
+            let (width, height) = (image.width(), image.height());
+            if width != height * 2 {
+                return Err(RendererError::InvalidMesh(format!(
+                    "sky image {} must be a 2:1 equirectangular panorama",
+                    stamp.path.display()
+                )));
+            }
+            if hdr || image.color().bytes_per_pixel() / image.color().channel_count() > 1 {
+                (
+                    width,
+                    height,
+                    if hdr { 2.0 } else { 1.0 },
+                    wgpu::TextureFormat::Rgba32Float,
+                    16,
+                    f32_bytes(&image.into_rgba32f().into_raw()),
+                )
+            } else {
+                (
+                    width,
+                    height,
+                    1.0,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    4,
+                    image.into_rgba8().into_raw(),
+                )
+            }
+        };
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rustic-sky-panorama"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            size,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -234,42 +441,52 @@ impl SkyRenderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &f32_bytes(pixels),
+            &pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width * 16),
+                bytes_per_row: Some(width * bytes_per_pixel),
                 rows_per_image: Some(height),
             },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            size,
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rustic-sky-bind-group"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-            ],
-        }));
+        Ok(Self { stamp, view, kind })
     }
+}
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if let Some(bind_group) = &self.bind_group {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
+fn cloud_noise_extent() -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: CLOUD_NOISE_SIZE,
+        height: CLOUD_NOISE_SIZE,
+        depth_or_array_layers: CLOUD_NOISE_SIZE,
     }
+}
+
+fn upload_cloud_noise(queue: &wgpu::Queue, texture: &wgpu::Texture) {
+    let mut state = 0x74de_37a9_u32;
+    let bytes: Vec<u8> = (0..CLOUD_NOISE_SIZE.pow(3))
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[3]
+        })
+        .collect();
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(CLOUD_NOISE_SIZE),
+            rows_per_image: Some(CLOUD_NOISE_SIZE),
+        },
+        cloud_noise_extent(),
+    );
 }
 
 fn sky_pipeline(
@@ -319,7 +536,7 @@ fn sky_pipeline(
             entry_point: Some("fs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba8Unorm,
+                format: VIEWPORT_COLOR_FORMAT,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -336,6 +553,7 @@ mod tests {
 
     fn scene(env: engine_world::SceneEnvironment) -> ViewportScene {
         ViewportScene {
+            default_sky: false,
             environment: env,
             camera_position: [0.0; 3],
             view_projection: glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 100.0)
@@ -351,6 +569,191 @@ mod tests {
     #[test]
     fn sky_shader_validates() {
         validate_and_reflect_wgsl(SKY_SHADER).unwrap();
+    }
+
+    #[test]
+    fn sky_cycle_crossfades_in_linear_space_and_rotates_across_midnight() {
+        use engine_world::SceneTimeSettings;
+        let root = std::env::temp_dir().join(format!("rustic-sky-cycle-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, color) in [
+            ("night.png", [0u8, 0, 255, 255]),
+            ("sunrise.png", [255, 0, 0, 255]),
+            ("day.png", [0, 255, 0, 255]),
+            ("sunset.png", [255, 255, 0, 255]),
+        ] {
+            image::RgbaImage::from_pixel(8, 4, image::Rgba(color))
+                .save(root.join(name))
+                .unwrap();
+        }
+        let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
+        renderer.set_environment_root(&root);
+        let mut scene = scene(SceneEnvironment {
+            enabled: true,
+            sky_image: "day.png".into(),
+            time: SceneTimeSettings {
+                enabled: true,
+                start_hour: 0.0,
+                cycle_seconds: 24.0,
+                night_image: "night.png".into(),
+                sunrise_image: "sunrise.png".into(),
+                sunset_image: "sunset.png".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        let mut render = |scene: &ViewportScene, seconds| {
+            renderer
+                .render_at_time(16, 16, scene, seconds)
+                .unwrap()
+                .unwrap()
+                .rgba8
+        };
+        for (seconds, expected) in [
+            (0.0, [0u8, 0, 255, 255]),
+            (3.0, [188, 0, 188, 255]),
+            (6.0, [255, 0, 0, 255]),
+            (12.0, [0, 255, 0, 255]),
+            (18.0, [255, 255, 0, 255]),
+            (24.0, [0, 0, 255, 255]),
+        ] {
+            assert!(
+                render(&scene, seconds)[..4]
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| actual.abs_diff(expected) <= 1)
+            );
+        }
+        let striped = image::RgbaImage::from_fn(16, 8, |x, _| {
+            if x < 8 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 255, 0, 255])
+            }
+        });
+        striped.save(root.join("striped.png")).unwrap();
+        scene.environment.sky_image = "striped.png".into();
+        scene.environment.time.night_image = "striped.png".into();
+        scene.environment.time.sunrise_image = "striped.png".into();
+        scene.environment.time.sunset_image = "striped.png".into();
+        let midnight = render(&scene, 0.0);
+        assert_ne!(midnight, render(&scene, 12.0));
+        assert_eq!(midnight, render(&scene, 24.0));
+        assert!(
+            render(&scene, 23.999)
+                .iter()
+                .zip(&midnight)
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn default_sky_uses_the_game_camera_and_skips_stock_2d_scenes() {
+        use engine_world::{
+            Camera, CameraProjection, EntitySnapshot, Primitive, SceneWorld, WorldCommand,
+        };
+
+        let mut world = SceneWorld::new();
+        assert!(!crate::game_scene(&world, 1.0).default_sky);
+        let camera = EntitySnapshot {
+            camera: Some(Camera {
+                projection: CameraProjection::Orthographic {
+                    vertical_size: 10.0,
+                    near: 0.01,
+                    far: 100.0,
+                },
+                ..Camera::default()
+            }),
+            ..EntitySnapshot::default()
+        };
+        world
+            .apply_commands(&[WorldCommand::Spawn(Box::new(camera))])
+            .unwrap();
+        world.propagate_transforms();
+        assert!(crate::game_scene(&world, 1.0).default_sky);
+
+        world
+            .apply_commands(&[WorldCommand::Spawn(Box::new(EntitySnapshot {
+                primitive: Some(Primitive::Rectangle2d { size: [2.0, 1.0] }),
+                ..EntitySnapshot::default()
+            }))])
+            .unwrap();
+        world.propagate_transforms();
+        assert!(!crate::game_scene(&world, 1.0).default_sky);
+    }
+
+    #[test]
+    fn wind_advects_clouds_over_play_time() {
+        let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
+        let mut scene = scene(engine_world::SceneEnvironment {
+            clouds_enabled: true,
+            wind: Some(engine_world::SceneWind::default()),
+            ..engine_world::SceneEnvironment::default()
+        });
+        scene.default_sky = true;
+        let mut pixels = |scene: &ViewportScene, time| {
+            renderer
+                .render_at_time(64, 64, scene, time)
+                .unwrap()
+                .unwrap()
+                .rgba8
+        };
+        let start = pixels(&scene, 0.0);
+        assert_ne!(start, pixels(&scene, 35.0));
+        scene.environment.wind = None;
+        assert_eq!(pixels(&scene, 35.0), start);
+    }
+
+    #[test]
+    fn volumetric_clouds_respond_to_settings_and_viewpoint() {
+        let mut renderer = SceneViewportRenderer::new(BackendRequest::Auto).unwrap();
+        let mut scene = scene(engine_world::SceneEnvironment::default());
+        scene.default_sky = true;
+        let mut pixels =
+            |scene: &ViewportScene| renderer.render(64, 64, scene).unwrap().unwrap().rgba8;
+        let clear = pixels(&scene);
+        assert_ne!(
+            &clear[..4],
+            &clear[63 * 64 * 4..][..4],
+            "daylight has a vertical gradient"
+        );
+
+        scene.environment.clouds_enabled = true;
+        let clouds = pixels(&scene);
+        assert_ne!(clouds, clear);
+        scene.environment.cloud_density = 0.0;
+        assert_eq!(pixels(&scene), clear);
+        scene.environment.cloud_density = 1.0;
+        scene.environment.cloud_coverage = 1.0;
+        assert_ne!(pixels(&scene), clouds);
+        scene.environment.cloud_coverage = 0.55;
+        for (altitude, thickness, scale) in [
+            (400.0, 90.0, 240.0),
+            (180.0, 25.0, 240.0),
+            (180.0, 90.0, 100.0),
+        ] {
+            scene.environment.cloud_altitude = altitude;
+            scene.environment.cloud_thickness = thickness;
+            scene.environment.cloud_scale = scale;
+            assert_ne!(pixels(&scene), clouds);
+        }
+        scene.environment.cloud_scale = 240.0;
+        scene.camera_position = [600.0, 0.0, 0.0];
+        scene.view_projection = (glam::Mat4::from_cols_array(&scene.view_projection)
+            * glam::Mat4::from_translation(-glam::Vec3::from_array(scene.camera_position)))
+        .to_cols_array();
+        assert_ne!(pixels(&scene), clouds);
+
+        scene.environment.sky_hidden = true;
+        assert!(
+            pixels(&scene)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [0, 0, 0, 255])
+        );
     }
 
     #[test]

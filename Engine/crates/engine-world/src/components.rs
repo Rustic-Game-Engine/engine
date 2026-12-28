@@ -72,19 +72,44 @@ pub struct Parent(pub EntityId);
 pub struct Children(pub Vec<EntityId>);
 
 /// Common editable properties shared by placed scene objects.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "touch, collision, anchoring and face visibility are independent authored boolean properties"
+)]
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PartAttributes {
     pub color: [f32; 4],
     pub can_touch: bool,
     pub can_collide: bool,
     pub anchored: bool,
+    /// Render both front and back faces of primitives and imported meshes.
+    #[serde(default)]
+    pub double_sided: bool,
     /// Coulomb friction coefficient, combined geometrically at contacts.
     #[serde(default = "default_friction")]
     pub friction: f32,
+    /// Scene visibility and receiver layers, independent of collision filtering.
+    #[serde(default = "default_visibility_layers")]
+    pub visibility_layers: u32,
+    /// Aerodynamic drag coefficient. Zero opts the primitive out of wind physics.
+    #[serde(default, skip_serializing_if = "zero_wind_drag")]
+    pub wind_drag: f32,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes predicates a reference"
+)]
+fn zero_wind_drag(value: &f32) -> bool {
+    value.abs().to_bits() == 0
 }
 
 fn default_friction() -> f32 {
     0.5
+}
+
+pub(crate) const fn default_visibility_layers() -> u32 {
+    u32::MAX
 }
 
 impl Default for PartAttributes {
@@ -94,8 +119,54 @@ impl Default for PartAttributes {
             can_touch: true,
             can_collide: true,
             anchored: false,
+            double_sided: false,
             friction: default_friction(),
+            visibility_layers: u32::MAX,
+            wind_drag: 0.0,
         }
+    }
+}
+
+/// Appearance of a Highlight entity applied to its immediate mesh or primitive parent.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Highlight {
+    pub outline_enabled: bool,
+    pub outline_color: [f32; 3],
+    pub outline_transparency: f32,
+    pub outline_thickness: f32,
+    pub fill_enabled: bool,
+    pub fill_color: [f32; 3],
+    pub fill_transparency: f32,
+    /// Draw the outline and fill over scene geometry.
+    #[serde(default)]
+    pub always_on_top: bool,
+}
+
+impl Default for Highlight {
+    fn default() -> Self {
+        Self {
+            outline_enabled: true,
+            outline_color: [1.0, 1.0, 1.0],
+            outline_transparency: 0.0,
+            outline_thickness: 3.0,
+            fill_enabled: true,
+            fill_color: [1.0, 0.75, 0.15],
+            fill_transparency: 0.5,
+            always_on_top: false,
+        }
+    }
+}
+
+impl Highlight {
+    pub const MAX_OUTLINE_THICKNESS: f32 = 32.0;
+
+    pub fn is_valid(self) -> bool {
+        self.outline_color
+            .into_iter()
+            .chain(self.fill_color)
+            .chain([self.outline_transparency, self.fill_transparency])
+            .all(|value| (0.0..=1.0).contains(&value))
+            && (0.0..=Self::MAX_OUTLINE_THICKNESS).contains(&self.outline_thickness)
     }
 }
 
@@ -192,6 +263,8 @@ pub struct Camera {
     pub zoom: f32,
     pub active: bool,
     pub order: i32,
+    #[serde(default = "default_visibility_layers")]
+    pub visibility_layers: u32,
 }
 
 impl Default for Camera {
@@ -201,6 +274,7 @@ impl Default for Camera {
             zoom: 1.0,
             active: true,
             order: 0,
+            visibility_layers: u32::MAX,
         }
     }
 }
@@ -278,6 +352,24 @@ impl Light {
 }
 
 #[cfg(test)]
+mod highlight_tests {
+    use super::Highlight;
+
+    #[test]
+    fn legacy_highlights_use_scene_depth() {
+        let legacy = "(
+            outline_enabled:true,outline_color:(1.0,1.0,1.0),
+            outline_transparency:0.0,outline_thickness:3.0,
+            fill_enabled:true,fill_color:(1.0,0.75,0.15),fill_transparency:0.5,
+        )";
+        assert_eq!(
+            ron::from_str::<Highlight>(legacy).unwrap(),
+            Highlight::default()
+        );
+    }
+}
+
+#[cfg(test)]
 mod physics_attribute_tests {
     use super::*;
     #[test]
@@ -295,6 +387,20 @@ mod physics_attribute_tests {
             attributes
         );
     }
+    #[test]
+    fn legacy_attributes_are_single_sided_and_double_sided_round_trips() {
+        let legacy = "(color:(0.55,0.62,0.72,1.0),can_touch:true,can_collide:true,anchored:false)";
+        let mut attributes: PartAttributes = ron::from_str(legacy).unwrap();
+        assert!(!attributes.double_sided);
+        attributes.double_sided = true;
+        let encoded = ron::ser::to_string(&attributes).unwrap();
+        assert!(
+            ron::from_str::<PartAttributes>(&encoded)
+                .unwrap()
+                .double_sided
+        );
+    }
+
     #[test]
     fn invalid_friction_is_rejected_before_world_mutation() {
         let mut world = crate::SceneWorld::new();

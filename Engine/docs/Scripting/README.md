@@ -20,6 +20,8 @@ Every gameplay language uses engine-owned built-in functions. Scripts define
 callbacks and call the API; no user-written JSON request/response loop is needed.
 CSS is styling only; use inline JavaScript in HTML for gameplay API calls.
 
+Attach PHP and CSS through **Programming** → **Scene Startup Script**. HTML and UI JavaScript also support **Object Component Script** attachments. An object-attached HTML page appears as a billboard. [Scene-space UI](scriptingWeb.md#scene-space-ui)
+
 ## Missing scripts during Play
 
 Press **Play** after creating or attaching scripts through **Programming > New
@@ -80,7 +82,7 @@ reported file access problem and retry. Renames made outside the engine do not
 update these links automatically.
 
 **Play keyboard status:** The embedded Play viewport currently forwards only held
-WASD, arrow, and Shift keys to scripts. Press/release events, named input actions,
+WASD, arrow, Shift and controller keys such as `GamepadSouth` to scripts. Press/release events, named input actions,
 other key names, and separate runtime-window keyboard input are not wired yet.
 See the [Lua input guide](scriptingLua.md#input) for supported names, setup, a
 copyable controller, and troubleshooting. The same held-key limitation applies
