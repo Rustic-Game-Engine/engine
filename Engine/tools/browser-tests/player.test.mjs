@@ -12,7 +12,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, badManifest = false, sequenced = false, responsive = false } = {}) {
+async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, badManifest = false, sequenced = false, direct = false, responsive = false } = {}) {
   const context = await browser.newContext({ hasTouch: true, deviceScaleFactor });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -50,7 +50,12 @@ async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, ba
           const pixels = new Uint8Array(size[0] * size[1] * 4 + 8).subarray(4, -4);
           const color = mockSequence === 1 ? [255,0,0,255] : [0,255,0,255];
           for (let i = 0; i < pixels.length; i += 4) pixels.set(color, i);
-          files.set('/frame.rgba', pixels);
+          if (${direct}) {
+            Module.HEAPU8 = new Uint8Array(pixels.buffer);
+            files.set('/frame.json', JSON.stringify([...size, mockSequence, pixels.byteOffset, pixels.byteLength]));
+          } else {
+            files.set('/frame.rgba', pixels);
+          }
         };
         Module.addRunDependency = () => {};
         Module.removeRunDependency = () => Module.onRuntimeInitialized();
@@ -100,8 +105,8 @@ test("a missing game manifest displays an error instead of starting gameplay", a
 });
 
 
-test("only presents a frame when the runtime advances its sequence", async t => {
-  const page = await openPlayer(t, { sequenced: true });
+for (const direct of [false, true]) test(`presents each sequence once using ${direct ? "a replaced WASM heap" : "legacy files"}`, async t => {
+  const page = await openPlayer(t, { sequenced: true, direct });
   await page.waitForFunction(() => window.mockTicks > 5);
   assert.equal(await page.locator("#game").getAttribute("data-frame"), "1");
   await page.evaluate(() => { window.mockSequence = 2; });
@@ -221,4 +226,14 @@ test("sustained slow frames lower resolution and stable playback restores it", a
     return [present(7, 60), present(1, 60), present(89, 33), present(1, 33)];
   });
   assert.deepEqual(sizes, [[1920, 1080], [1680, 945], [1680, 945], [1920, 1080]]);
+});
+
+test("8K sizing preserves wide, tall and square views without oversized allocations", async t => {
+  const page = await openPlayer(t);
+  const sizes = await page.evaluate(() => {
+    renderScale = 1;
+    return [[7680, 4320], [4320, 7680], [15360, 4320], [8000, 8000]]
+      .map(([clientWidth, clientHeight]) => renderSize({ clientWidth, clientHeight }));
+  });
+  assert.deepEqual(sizes, [[7680, 4320], [4320, 7680], [7680, 2160], [5760, 5760]]);
 });
