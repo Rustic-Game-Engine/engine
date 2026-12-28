@@ -48,7 +48,7 @@ let waiting = false;
 function sendInput() {
   if (!running || waiting || socket.readyState !== WebSocket.OPEN) return;
   const input = takeInput();
-  input.viewport = gameViewport(canvas);
+  input.viewport = renderSize(canvas);
   socket.send(JSON.stringify(input));
   waiting = true;
 }
@@ -64,11 +64,13 @@ socket.addEventListener("message", async event => {
     const header = new DataView(event.data);
     const width = header.getUint32(0, true), height = header.getUint32(4, true);
     const pixels = header.getUint32(8, true), samples = header.getUint32(12, true);
-    if (!width || !height || width > 640 || height > 640 || samples > 48000 || pixels > 2000000 || bytes.length !== 16 + pixels + samples * 4) throw new Error("Invalid game frame");
+    if (!width || !height || width > 7680 || height > 7680 || width * height > 7680 * 4320 || samples > 48000 || pixels > 134217728 || bytes.length !== 16 + pixels + samples * 4) throw new Error("Invalid game frame");
     if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
     const bitmap = await createImageBitmap(new Blob([bytes.subarray(16, 16 + pixels)], { type: "image/png" }));
     if (running) context.drawImage(bitmap, 0, 0, width, height);
     bitmap.close();
+    // Hosted frames include network latency and the host targets 30 fps.
+    recordPresentation(performance.now(), 85, 55);
     playAudio(bytes.subarray(16 + pixels));
     waiting = false;
     // The server already paces frames. Keep one request in flight without waiting for vsync.

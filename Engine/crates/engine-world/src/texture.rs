@@ -143,11 +143,62 @@ impl Default for ImageTexture {
     }
 }
 
+/// Built-in surface used underneath authored maps and image overlays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TexturePreset {
+    #[default]
+    Plastic,
+    Wood,
+    Brick,
+    Concrete,
+    Marble,
+    Granite,
+    Slate,
+    Sand,
+    Grass,
+    Snow,
+    Asphalt,
+    Metal,
+    Gold,
+    Copper,
+    Rust,
+    Rubber,
+    Leather,
+    Fabric,
+    Tile,
+    Checkerboard,
+}
+impl TexturePreset {
+    pub const ALL: [Self; 20] = [
+        Self::Plastic,
+        Self::Wood,
+        Self::Brick,
+        Self::Concrete,
+        Self::Marble,
+        Self::Granite,
+        Self::Slate,
+        Self::Sand,
+        Self::Grass,
+        Self::Snow,
+        Self::Asphalt,
+        Self::Metal,
+        Self::Gold,
+        Self::Copper,
+        Self::Rust,
+        Self::Rubber,
+        Self::Leather,
+        Self::Fabric,
+        Self::Tile,
+        Self::Checkerboard,
+    ];
+}
+
 /// Surface appearance on a mesh or on a Material or Texture child entity.
 /// Map paths are project-relative; absent slots retain neutral material defaults.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SurfaceTextures {
+    pub preset: TexturePreset,
     /// Runtime-only emitter owner used by per-camera draw-distance culling.
     #[serde(skip)]
     pub effect_source: Option<crate::EntityId>,
@@ -182,6 +233,7 @@ pub struct SurfaceTextures {
 impl Default for SurfaceTextures {
     fn default() -> Self {
         Self {
+            preset: TexturePreset::default(),
             effect_source: None,
             effect_noise_map: None,
             effect_mask_map: None,

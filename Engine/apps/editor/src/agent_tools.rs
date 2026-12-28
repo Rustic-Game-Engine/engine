@@ -101,7 +101,7 @@ impl EditorApp {
                 let objects = self.document.entity_snapshots().map_err(|e| e.to_string())?.iter().map(|s| json!({
                     "entity_id":s.id,"name":s.name,"folder":s.folder,"parent":s.parent,"translation":s.local_transform.translation.to_array(),
                     "rotation":s.local_transform.rotation.to_array(),"scale":s.local_transform.scale.to_array(),
-                    "part_attributes":s.part_attributes,"camera":s.camera,"light":s.light,"highlight":s.highlight,"effect":s.effect,"effect_group":s.effect_group,"scripts":s.scripts,
+                    "part_attributes":s.part_attributes,"camera":s.camera,"light":s.light,"mechanical":s.mechanical,"highlight":s.highlight,"effect":s.effect,"effect_group":s.effect_group,"scripts":s.scripts,
                     "mesh_asset":s.mesh.map(|m| m.asset),"material_asset":s.material.map(|m| m.asset),"primitive":s.primitive,
                     "textures":s.textures,"resolved_textures":self.document.world().resolved_textures(s.id)
                 })).collect::<Vec<_>>();
@@ -259,6 +259,24 @@ impl EditorApp {
                             before: before.light,
                             after: decode(value)?,
                         }),
+                        "mechanical" => {
+                            let before = before.mechanical.ok_or("object is not a Mechanical")?;
+                            let mut merged =
+                                serde_json::to_value(before).map_err(|e| e.to_string())?;
+                            for (key, value) in
+                                value.as_object().ok_or("mechanical must be an object")?
+                            {
+                                let target = merged
+                                    .get_mut(key)
+                                    .ok_or_else(|| format!("unknown Mechanical property: {key}"))?;
+                                *target = value.clone();
+                            }
+                            edits.push(engine_world::SceneEdit::Mechanical {
+                                entity: id,
+                                before: Some(before),
+                                after: Some(decode(&merged)?),
+                            });
+                        }
                         "highlight" => {
                             let before = before.highlight.ok_or("object is not a Highlight")?;
                             let mut merged =
@@ -386,12 +404,17 @@ impl EditorApp {
                         }
                         object.highlight = Some(engine_world::Highlight::default());
                     }
+                    "mechanical" => {
+                        object.mechanical = Some(engine_world::Mechanical::new(decode(
+                            &args["mechanical_kind"],
+                        )?));
+                    }
                     "blockout" => {
                         object.primitive = Some(engine_world::Primitive::Cube { size: 1.0 });
                     }
                     _ => {
                         return Err(
-                            "kind must be empty, folder, camera, light, highlight or blockout"
+                            "kind must be empty, folder, camera, light, highlight, mechanical or blockout"
                                 .into(),
                         );
                     }
@@ -1317,6 +1340,26 @@ fn texture_inspect(document: &AuthoringDocument, id: EntityId) -> Result<Value, 
         json!({"entity_id":id,"textures":direct,"resolved_textures":world.resolved_textures(id),"texture_children":children}),
     )
 }
+fn edit_texture_preset(document: &mut AuthoringDocument, args: &Value) -> Result<Value, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PresetRequest {
+        entity_id: EntityId,
+        preset: engine_world::TexturePreset,
+    }
+    let request: PresetRequest = decode(args)?;
+    let id = request.entity_id;
+    document
+        .set_texture_preset(id, request.preset)
+        .map_err(|e| e.to_string())?;
+    let textures = document
+        .world()
+        .surface_textures(id)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    Ok(json!({"entity_id":id,"textures":textures,"saved":false}))
+}
+
 fn edit_textures(
     document: &mut AuthoringDocument,
     args: &Value,
@@ -1324,6 +1367,9 @@ fn edit_textures(
 ) -> Result<Value, String> {
     if document.is_read_only() {
         return Err("document is read-only".into());
+    }
+    if !child && args.get("preset").is_some() {
+        return edit_texture_preset(document, args);
     }
     let request: TextureRequest = decode(args)?;
     if !child && request.name.is_some() {
@@ -1498,6 +1544,22 @@ mod texture_flow_tests {
             )
             .is_err()
         );
+        let preset = app
+            .agent_tool(
+                "texture_update",
+                &json!({"entity_id":id,"preset":"Brick"}),
+                &context,
+            )
+            .unwrap();
+        assert_eq!(preset["textures"]["preset"], "Brick");
+        assert!(
+            app.agent_tool(
+                "texture_update",
+                &json!({"entity_id":id,"preset":"Unknown"}),
+                &context
+            )
+            .is_err()
+        );
         let surface = app.agent_tool(
             "texture_create_child",
             &json!({"entity_id":id,"maps":{"Normal":"assets/normal.png","Emissive":"assets/sky.hdr"}}),
@@ -1556,7 +1618,7 @@ mod texture_flow_tests {
         let inspected = app
             .agent_tool("texture_inspect", &json!({"entity_id":id}), &context)
             .unwrap();
-        assert!(inspected["textures"].is_null());
+        assert_eq!(inspected["resolved_textures"]["preset"], "Brick");
         assert!(
             inspected["texture_children"]
                 .as_array()

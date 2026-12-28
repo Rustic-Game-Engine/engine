@@ -1,5 +1,6 @@
 //! Persistent half-float texture arrays. Color maps decode to linear light;
 //! scalar and normal maps retain their raw channels. HDR keeps values above one.
+mod presets;
 use super::*;
 use engine_world::{SurfaceTextures, TextureMap};
 use std::path::Path;
@@ -176,11 +177,15 @@ fn upload(
     let mut mask = 0u32;
     let overlay = material.image_texture.as_ref();
     for (i, kind) in TextureMap::ALL.iter().enumerate() {
-        let Some(path) = material.maps.get(kind) else {
+        let image = if let Some(path) = material.maps.get(kind) {
+            load_color(root, path, kind.is_color())?
+        } else if *kind == TextureMap::BaseColor
+            && material.preset != engine_world::TexturePreset::Plastic
+        {
+            presets::albedo(material.preset)
+        } else {
             continue;
         };
-        let is_color = kind.is_color();
-        let image = load_color(root, path, is_color)?;
         // Bound GPU residency per material; authoring retains the original files.
         size[0] = size[0].max(image.width().min(1024));
         size[1] = size[1].max(image.height().min(1024));
@@ -267,6 +272,7 @@ fn upload(
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
+    let (roughness, metallic) = presets::factors(material.preset);
     let mut bytes = f32_bytes(&[
         material.uv_scale[0],
         material.uv_scale[1],
@@ -276,10 +282,10 @@ fn upload(
         material.emissive_strength,
         material
             .roughness
-            .unwrap_or(if mask & (1 << 2) != 0 { 1.0 } else { 0.5 }),
+            .unwrap_or(if mask & (1 << 2) != 0 { 1.0 } else { roughness }),
         material
             .metallic
-            .unwrap_or(if mask & (1 << 3) != 0 { 1.0 } else { 0.0 }),
+            .unwrap_or(if mask & (1 << 3) != 0 { 1.0 } else { metallic }),
     ]);
     bytes.extend_from_slice(&mask.to_le_bytes());
     bytes.extend_from_slice(&[0; 12]);

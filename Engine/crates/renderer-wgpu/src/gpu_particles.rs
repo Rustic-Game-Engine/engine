@@ -1234,7 +1234,12 @@ mod tests {
             unreachable!()
         };
         volume.response = CollisionResponse::Stick;
-        let inputs = vec![input.clone(), plane, sticky];
+        // A farther sticky plane is crossed in the same step. At the nearer
+        // plane, equal-time contacts still resolve in scene order.
+        let mut farther = sticky.clone();
+        farther.entity = EntityId::new();
+        farther.transform = Mat4::from_translation(Vec3::Y * -0.005);
+        let inputs = vec![input.clone(), farther, plane, sticky];
         let mut cpu_inputs = inputs.clone();
         let EffectKind::Particle(p) = &mut cpu_inputs[0].effect.kind else {
             unreachable!()

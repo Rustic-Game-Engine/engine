@@ -8,13 +8,15 @@ mod environment;
 pub use effects::EffectComponent;
 mod foundations;
 pub use environment::{SceneEnvironment, SceneTimeSettings, SceneWind};
+mod mechanical;
+pub use mechanical::{Mechanical, MechanicalKind};
 mod ids;
 mod primitive;
 mod render;
 mod scene;
 mod scene_manager;
 mod texture;
-pub use texture::{ImageTexture, SurfaceTextures, TextureMap};
+pub use texture::{ImageTexture, SurfaceTextures, TextureMap, TexturePreset};
 mod undo;
 mod world;
 

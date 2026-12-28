@@ -1868,7 +1868,16 @@ impl GameplayHost for RuntimeHost {
         if let Request::Emit { signal, .. } = &request
             && matches!(
                 signal.name.as_str(),
-                "Click" | "TouchStart" | "TouchMove" | "TouchEnd" | "TouchCancel"
+                "Click"
+                    | "TouchStart"
+                    | "TouchMove"
+                    | "TouchEnd"
+                    | "TouchCancel"
+                    | "DragStart"
+                    | "DragMove"
+                    | "DragEnd"
+                    | "DragCancel"
+                    | "Proximity"
             )
         {
             return Err("input event names are reserved for the engine".into());

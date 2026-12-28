@@ -4,6 +4,10 @@ The Rustic agent plugin can inspect and edit all 17 optional surface map slots, 
 
 Use the editor's **+ Add → Texture** for a single image with tint, transparency and independent UV controls. The editor accepts direct image URLs for both Texture images and Material maps. The agent editing tools take local project paths for Material maps. `texture_inspect` can also read a Texture child's `image_texture` settings. [Surface textures and PBR maps](SURFACE_TEXTURES.md)
 
+## Choose a built-in texture
+
+For a built-in texture, call `texture_update` with just `{"entity_id":"<mesh-or-primitive-id>","preset":"Brick"}`. Use the exact preset name from the tool schema. Check `resolved_textures.preset` with `texture_inspect`, then call `scene_save`. Use `Plastic` to restore the default. Base Color maps and opaque Texture images can hide the pattern.
+
 ## Setup
 
 1. Install the updated engine, open the project in its writable editor, and reload the Rustic MCP connection in Codex or Claude. Opening the editor installs the `rustic-textures` skill alongside `rustic-workspace`; existing customized stored skills are preserved.
@@ -19,7 +23,7 @@ The tools execute on the editor thread. Read-only projects reject edits; texture
 | --- | --- | --- |
 | `texture_guide` | `{}` | Current PBR/HDR workflow, exact slot names, conventions, examples and limitations. |
 | `texture_inspect` | `{"entity_id":"<object-id>"}` | Direct `textures`, effective `resolved_textures`, and immediate `texture_children` in override order. |
-| `texture_update` | `entity_id`, optional `maps`, `clear_maps`, `uv_scale`, `uv_offset`, `height_scale`, `emissive_strength` | One undoable material edit on an existing Material child. Mesh/primitive targets are rejected; use `texture_create_child` first. |
+| `texture_update` | `entity_id`, optional `maps`, `clear_maps`, `uv_scale`, `uv_offset`, `height_scale`, `emissive_strength` | One undoable material edit on an existing Material child. For a mesh or primitive, send only `entity_id` and `preset`. |
 | `texture_create_child` | Parent object's `entity_id`, optional `name`, and the same map/control arguments | Creates the child and initial material in one undoable edit; returns the child's `entity_id`. |
 | `environment_update` | `{"settings":{...}}` | Patches sky/atmosphere fields in one undoable edit. Read existing fields in `editor_status.environment`. |
 

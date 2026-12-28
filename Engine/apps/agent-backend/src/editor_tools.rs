@@ -15,12 +15,12 @@ pub fn tools() -> Vec<Value> {
         (
             "object_update",
             "Atomically update scene object properties through editor undo. Use editor_status for IDs and values. Rotation is quaternion xyzw; vectors are xyz. Components use the returned JSON structure.",
-            json!({"type": "object", "required": ["entity_id", "properties"], "properties": {"entity_id": {"type": "string"}, "properties": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string"}, "parent": {"type": ["string", "null"]}, "part_attributes": {"type": "object"}, "camera": {"type": ["object", "null"]}, "light": {"type": ["object", "null"]}, "highlight": {"type": "object"}, "effect": {"type": ["object", "null"], "description":"Serialized EffectComponent: common plus kind with exactly one named variant, e.g. {kind:{Particle:{rate:30}}}; null removes. Read existing structure from editor_status."}, "effect_group": {"type":["object","null"],"description":"Validated composite group settings, sound cues, parameters and bindings. Inspect editor_status first."}, "material_asset":{"type":["string","null"],"description":"Existing project .material source asset UUID; null clears assignment."}, "scripts": {"type": "array", "items": {"type": "object"}}, "translation": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "rotation": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}, "scale": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}}}}}),
+            json!({"type": "object", "required": ["entity_id", "properties"], "properties": {"entity_id": {"type": "string"}, "properties": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string"}, "parent": {"type": ["string", "null"]}, "part_attributes": {"type": "object"}, "camera": {"type": ["object", "null"]}, "light": {"type": ["object", "null"]}, "mechanical":{"type":"object","description":"Patch mechanical settings including enabled and target UUID."},"highlight": {"type": "object"}, "effect": {"type": ["object", "null"], "description":"Serialized EffectComponent: common plus kind with exactly one named variant, e.g. {kind:{Particle:{rate:30}}}; null removes. Read existing structure from editor_status."}, "effect_group": {"type":["object","null"],"description":"Validated composite group settings, sound cues, parameters and bindings. Inspect editor_status first."}, "material_asset":{"type":["string","null"],"description":"Existing project .material source asset UUID; null clears assignment."}, "scripts": {"type": "array", "items": {"type": "object"}}, "translation": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "rotation": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}, "scale": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}}}}}),
         ),
         (
             "object_create",
             "Create an authored folder, empty object, camera or light, optionally inside parent (null means scene root). A Highlight requires a mesh or primitive parent. Use folders and nested subfolders to organize growing scenes by purpose/area; parent is the immediate live UUID, not a path. Folders do not create separate scenes or transform children. For finished meshes use model_create; primitives are for deliberate blockouts/colliders.",
-            json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"},"kind":{"type":"string","enum":["empty","folder","camera","light","highlight","blockout"]},"parent":{"type":["string","null"],"description":"Existing destination object/folder UUID, or null for scene root; defaults to root."},"effect":{"type":["object","null"],"description":"Optional typed EffectComponent: {kind:{Particle:{rate:30}}}; missing fields use validated defaults."},"effect_group":{"type":["object","null"]},"material_asset":{"type":["string","null"],"description":"Existing project .material source asset UUID."}}}),
+            json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"},"kind":{"type":"string","enum":["empty","folder","camera","light","highlight","blockout","mechanical"]},"mechanical_kind":{"type":"string","description":"Required for mechanical objects. Parent to a primitive or attachment.","enum":engine_world::MechanicalKind::GROUPS.iter().flat_map(|(_,kinds)|kinds.iter()).collect::<Vec<_>>()},"parent":{"type":["string","null"],"description":"Existing destination object/folder UUID, or null for scene root; defaults to root."},"effect":{"type":["object","null"],"description":"Optional typed EffectComponent: {kind:{Particle:{rate:30}}}; missing fields use validated defaults."},"effect_group":{"type":["object","null"]},"material_asset":{"type":["string","null"],"description":"Existing project .material source asset UUID."}}}),
         ),
         (
             "object_duplicate",
@@ -144,7 +144,7 @@ fn texture_tools() -> Vec<Value> {
         .map(|slot| (slot.into(), json!({"type":["string","null"]})))
         .collect();
     let pair = json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2});
-    let edit = json!({"type":"object","required":["entity_id"],"additionalProperties":false,"properties":{
+    let mut edit = json!({"type":"object","required":["entity_id"],"additionalProperties":false,"properties":{
         "entity_id":{"type":"string"},
         "maps":{"type":"object","properties":maps,"additionalProperties":false,"description":"Partial slot update. Project-relative PNG/JPEG/TGA/HDR paths; null clears a slot. Unspecified slots remain."},
         "clear_maps":{"type":"boolean","description":"Clear existing slots before applying maps; retains the texture component and controls."},
@@ -153,6 +153,7 @@ fn texture_tools() -> Vec<Value> {
         "emissive_strength":{"type":"number","minimum":0,"maximum":10000}
     }});
     let mut child = edit.clone();
+    edit["properties"]["preset"] = json!({"type":"string","enum":engine_world::TexturePreset::ALL,"description":"Mesh or primitive only. Send just entity_id and preset. Plastic is the default."});
     child["properties"]["name"] =
         json!({"type":"string","description":"Optional child name; defaults to Material."});
     let color =
@@ -176,7 +177,7 @@ fn texture_tools() -> Vec<Value> {
             "time":time
         }}}}}),
         json!({"name":"texture_inspect","description":"Inspect direct texture maps, effective maps and image texture settings, and immediate Material and Texture children for an object in the live editor.","inputSchema":{"type":"object","required":["entity_id"],"properties":{"entity_id":{"type":"string"}},"additionalProperties":false}}),
-        json!({"name":"texture_update","description":"Atomically edit optional HDR/PBR slots and UV/intensity controls on an existing Material child through editor undo. For meshes and primitives, use texture_create_child. Paths must be existing project-relative images. Validates all images before attaching; use null to clear slots. Save with scene_save.","inputSchema":edit}),
+        json!({"name":"texture_update","description":"Atomically edit optional HDR/PBR slots and UV/intensity controls on an existing Material child through editor undo. On meshes and primitives, set preset alone or use texture_create_child for maps. Paths must be existing project-relative images. Validates all images before attaching; use null to clear slots. Save with scene_save.","inputSchema":edit}),
         json!({"name":"texture_create_child","description":"Create a Material child of the mesh/primitive identified by entity_id, optionally with maps and controls, as one undoable scene edit. Child maps apply only to the immediate parent. Save with scene_save.","inputSchema":child}),
     ]
 }
@@ -192,6 +193,7 @@ mod tests {
             .find(|t| t["name"] == "texture_update")
             .unwrap();
         let properties = &update["inputSchema"]["properties"];
+        assert_eq!(properties["preset"]["enum"].as_array().unwrap().len(), 20);
         let maps = properties["maps"]["properties"].as_object().unwrap();
         assert_eq!(maps.len(), engine_world::TextureMap::ALL.len());
         for map in engine_world::TextureMap::ALL {

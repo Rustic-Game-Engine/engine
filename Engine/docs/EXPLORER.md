@@ -4,6 +4,8 @@ Prerequisites: a writable project and an existing asset file. Stop Play before r
 
 **Explorer** and **Scene Explorer** are independent dock tabs. Drag a tab header to group it elsewhere, or drop on a docking preview at a panel edge to split the view. **Properties** shows each section in a two-column table with the property name on the left and its value on the right; **Terminal** displays runtime logs. Use the **View → Panels** checkboxes to show or hide any panel without changing its dock position. Visibility choices survive reopening the project. Use **View → Reset dock layout** to clear hidden-panel choices and recover the default arrangement. Dock geometry resets on project reopening.
 
+The viewport starts in the center with about 64% of the dock width and 82% of its height. **Properties** sits on the left, **Scene Explorer** and **Explorer** share the right side, and **Terminal** sits below the viewport. Drag a divider to resize a panel.
+
 ## Import a model
 
 1. Copy the model and its companion files into the project with your operating system's file manager. Keep glTF buffers/textures and OBJ dependencies in their required relative locations.

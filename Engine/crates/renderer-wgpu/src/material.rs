@@ -231,6 +231,7 @@ fn safe_source(root: &Path, relative: &str) -> Result<std::path::PathBuf, Render
     reason = "exact authored neutral defaults identify whether an instance override is present"
 )]
 fn overlay(base: &mut SurfaceTextures, instance: &SurfaceTextures) {
+    base.preset = instance.preset;
     base.maps.extend(instance.maps.clone());
     base.image_texture.clone_from(&instance.image_texture);
     if instance.orm_map.is_some() {
