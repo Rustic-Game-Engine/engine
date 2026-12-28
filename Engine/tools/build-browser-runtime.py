@@ -8,13 +8,10 @@ import shlex
 import subprocess
 
 
-def bindgen_sysroot_arguments(sysroot, existing=None):
+def bindgen_sysroot_arguments(sysroot):
     # bindgen parses this variable with POSIX shell rules, including on Windows.
     # Forward slashes preserve drive paths; quoting preserves spaces in SDK paths.
-    args = existing if existing is not None else shlex.join(['--sysroot=' + sysroot.as_posix()])
-    # Emscripten hides symbols by default. QuickJS 0.15 no longer marks
-    # static-library declarations visible, so bindgen otherwise skips them.
-    return (args + ' -fvisibility=default').strip()
+    return shlex.join(['--sysroot=' + sysroot.as_posix()])
 
 
 def emscripten_tool_environment(resolve_tool=None):
@@ -78,9 +75,7 @@ def main():
     environment['CARGO_INCREMENTAL'] = '0'
     environment.update(emscripten_tool_environment())
     environment['CXXFLAGS_wasm32_unknown_emscripten'] = '-fwasm-exceptions'
-    sysroot = Path(shutil.which('emcc')).resolve().parent / 'cache' / 'sysroot'
-    environment['BINDGEN_EXTRA_CLANG_ARGS'] = bindgen_sysroot_arguments(
-        sysroot, environment.get('BINDGEN_EXTRA_CLANG_ARGS'))
+    environment.setdefault('BINDGEN_EXTRA_CLANG_ARGS', bindgen_sysroot_arguments(Path(shutil.which('emcc')).resolve().parent / 'cache' / 'sysroot'))
     environment[f'CARGO_PROFILE_{args.profile.upper().replace("-", "_")}_LTO'] = 'false'
     subprocess.run(cargo + ['rustc', '-p', 'rustic-browser', '--bin', 'rustic-browser', '--target', target,
                             '--profile', args.profile, '--'] + flags[2:], cwd=root, env=environment, check=True)
