@@ -572,6 +572,8 @@ impl EditorApp {
                 }
             }
         }
+        self.poll_plugin_install(context);
+        self.plugin_events();
     }
 
     fn poll_effect_preview(&mut self, context: &egui::Context) {
@@ -1736,8 +1738,6 @@ impl eframe::App for EditorApp {
                 .push(simple_console(Severity::Error, "gizmo", error.to_string()));
         }
         self.poll_background(ui.ctx());
-        self.poll_plugin_install(ui.ctx());
-        self.plugin_events();
         self.poll_agent_tools(ui.ctx());
         self.finish_texture_import();
         let title = format!(
