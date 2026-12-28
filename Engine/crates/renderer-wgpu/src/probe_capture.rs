@@ -658,6 +658,7 @@ mod tests {
             .map(|(index, (direction, emissive_color))| {
                 let key = u64::try_from(index).unwrap() + 1;
                 super::super::ViewportMesh {
+                    reflection: 0.0,
                     double_sided: false,
                     textures: engine_world::SurfaceTextures {
                         emissive_color,

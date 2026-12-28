@@ -10,6 +10,9 @@ const MIN_SEGMENTS: u16 = 3;
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Primitive {
+    Editable {
+        mesh: Box<PrimitiveMesh>,
+    },
     Cube {
         size: f32,
     },
@@ -61,6 +64,10 @@ pub enum Primitive {
 /// Validation failures for editable primitive dimensions.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum PrimitiveError {
+    #[error(
+        "expected 3 to 65536 finite vertices, matching optional normals and UVs, and 1..131072 indexed triangles"
+    )]
+    InvalidMesh,
     #[error("primitive dimensions must be finite and greater than zero")]
     InvalidDimension,
     #[error("primitive requires at least {MIN_SEGMENTS} segments")]
@@ -70,12 +77,61 @@ pub enum PrimitiveError {
 }
 
 /// CPU-side, renderer-neutral triangle mesh generated from a primitive.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrimitiveMesh {
     pub positions: Vec<[f32; 3]>,
+    #[serde(default)]
     pub normals: Vec<[f32; 3]>,
+    #[serde(default)]
     pub tex_coords: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+}
+
+impl PrimitiveMesh {
+    /// Validate a replacement mesh before modifying the scene.
+    ///
+    /// # Errors
+    /// Rejects invalid indices, inconsistent attributes and non-finite data.
+    pub fn validate(&self) -> Result<(), PrimitiveError> {
+        let count = self.positions.len();
+        if !(3..=65_536).contains(&count)
+            || !(3..=393_216).contains(&self.indices.len())
+            || !self.indices.len().is_multiple_of(3)
+            || self.indices.iter().any(|&i| i as usize >= count)
+            || (!self.normals.is_empty() && self.normals.len() != count)
+            || (!self.tex_coords.is_empty() && self.tex_coords.len() != count)
+            || self
+                .positions
+                .iter()
+                .flatten()
+                .chain(self.normals.iter().flatten())
+                .chain(self.tex_coords.iter().flatten())
+                .any(|x| !x.is_finite())
+        {
+            return Err(PrimitiveError::InvalidMesh);
+        }
+        Ok(())
+    }
+
+    fn with_attributes(mut self) -> Self {
+        self.tex_coords.resize(self.positions.len(), [0.0; 2]);
+        if self.normals.is_empty() {
+            let mut normals = vec![Vec3::ZERO; self.positions.len()];
+            for tri in self.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| Vec3::from(self.positions[i as usize]));
+                let normal = (b - a).cross(c - a);
+                for &i in tri {
+                    normals[i as usize] += normal;
+                }
+            }
+            self.normals = normals
+                .into_iter()
+                .map(|n| n.normalize_or(Vec3::Y).to_array())
+                .collect();
+        }
+        self
+    }
 }
 
 impl Primitive {
@@ -92,6 +148,7 @@ impl Primitive {
                 .ok_or(PrimitiveError::TooFewSegments)
         };
         match self {
+            Self::Editable { mesh } => mesh.validate(),
             Self::Cube { size } => positive(*size)
                 .then_some(())
                 .ok_or(PrimitiveError::InvalidDimension),
@@ -182,6 +239,7 @@ impl Primitive {
     pub fn mesh(&self) -> Result<PrimitiveMesh, PrimitiveError> {
         self.validate()?;
         Ok(match self {
+            Self::Editable { mesh } => mesh.as_ref().clone().with_attributes(),
             Self::Cube { size } => box_mesh(Vec3::splat(*size)),
             Self::RectangularPrism { size } => box_mesh(Vec3::from_array(*size)),
             Self::Plane { size } => quad_mesh(Vec2::from_array(*size), false),

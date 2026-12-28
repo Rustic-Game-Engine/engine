@@ -219,6 +219,8 @@ impl RuntimeBehavior {
 }
 
 struct GameplayContext {
+    // Retain source geometry once per imported asset, never per placed entity.
+    mesh_sources: BTreeMap<engine_core::AssetId, Vec<engine_assets::StaticMeshArtifact>>,
     pointer_input: crate::pointer_input::PointerInput,
     window_input: crate::window_input::WindowInput,
     scene: engine_core::SceneId,
@@ -245,6 +247,7 @@ impl Default for GameplayContext {
             effect_audio: crate::effect_audio::EffectAudioRuntime::default(),
             audio_output: crate::audio_output::AudioOutput::new(),
             audio_capture: crate::audio_capture::AudioCapture::default(),
+            mesh_sources: BTreeMap::new(),
             clips: BTreeMap::new(),
             frame_delta: 1.0 / 60.0,
             fixed_delta: 1.0 / 60.0,
@@ -339,6 +342,10 @@ impl SceneRuntime {
                 };
                 bind_model(&mut world, &mut context, entity, model)?;
             }
+            context.mesh_sources = model_library
+                .into_iter()
+                .map(|(id, (_, model))| (id, model.meshes))
+                .collect();
         }
         let entries = if manifest_path.is_file() {
             load_manifest(&std::fs::read(&manifest_path).map_err(|error| error.to_string())?)
@@ -1861,7 +1868,16 @@ impl GameplayHost for RuntimeHost {
         if let Request::Emit { signal, .. } = &request
             && matches!(
                 signal.name.as_str(),
-                "Click" | "TouchStart" | "TouchMove" | "TouchEnd" | "TouchCancel"
+                "Click"
+                    | "TouchStart"
+                    | "TouchMove"
+                    | "TouchEnd"
+                    | "TouchCancel"
+                    | "DragStart"
+                    | "DragMove"
+                    | "DragEnd"
+                    | "DragCancel"
+                    | "Proximity"
             )
         {
             return Err("input event names are reserved for the engine".into());
@@ -2090,6 +2106,12 @@ impl GameplayHost for RuntimeHost {
             let mut context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
             let mut world = self.world.lock().map_err(|_| "world lock poisoned")?;
             bind_model(&mut world, &mut context, id, &model)?;
+            if let Some(mesh) = world.mesh(id).map_err(|e| e.to_string())? {
+                context
+                    .mesh_sources
+                    .entry(mesh.asset)
+                    .or_insert(model.meshes);
+            }
             return Ok(id);
         }
         let name = source.rsplit(['/', '.']).next().unwrap_or(source);
@@ -2203,6 +2225,35 @@ impl GameplayHost for RuntimeHost {
             "cancollide" => EngineValue::Boolean(snapshot.part_attributes.can_collide),
             "anchored" => EngineValue::Boolean(snapshot.part_attributes.anchored),
             "doublesided" => EngineValue::Boolean(snapshot.part_attributes.double_sided),
+            "reflection" => EngineValue::Number(f64::from(snapshot.part_attributes.reflection)),
+            "editablemesh" => {
+                let mesh = match snapshot.primitive {
+                    Some(engine_world::Primitive::Editable { mesh }) => *mesh,
+                    Some(other) => other.mesh().map_err(|e| e.to_string())?,
+                    None if snapshot.mesh.is_some() => {
+                        drop(world);
+                        let asset = snapshot.mesh.ok_or("missing mesh")?.asset;
+                        let context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;
+                        let sources = context
+                            .mesh_sources
+                            .get(&asset)
+                            .ok_or("mesh asset is unavailable")?;
+                        editable_source(sources)?
+                    }
+                    None => return Ok(None),
+                };
+                EngineValue::String(serde_json::to_string(&mesh).map_err(|e| e.to_string())?)
+            }
+            "editablemeshtextures"
+                if snapshot.primitive.is_some()
+                    || snapshot.mesh.is_some()
+                    || snapshot.textures.is_some() =>
+            {
+                EngineValue::String(
+                    serde_json::to_string(&snapshot.textures.unwrap_or_default())
+                        .map_err(|e| e.to_string())?,
+                )
+            }
             "friction" => EngineValue::Number(f64::from(snapshot.part_attributes.friction)),
             "winddrag" => EngineValue::Number(f64::from(snapshot.part_attributes.wind_drag)),
             "parent" => EngineValue::Entity(snapshot.parent),
@@ -2217,6 +2268,43 @@ impl GameplayHost for RuntimeHost {
             .map_err(|_| "runtime world lock poisoned".to_owned())?;
         let key = name.to_ascii_lowercase().replace(['_', '-', ' '], "");
         match (key.as_str(), value) {
+            ("editablemesh", EngineValue::String(data)) => {
+                let entity = self.entity;
+                let snapshot = world.snapshot(entity).map_err(|e| e.to_string())?;
+                if snapshot.mesh.is_none() && snapshot.primitive.is_none() {
+                    return Err("Choose a mesh or primitive".into());
+                }
+                let mesh = serde_json::from_str::<engine_world::PrimitiveMesh>(&data)
+                    .map_err(|e| e.to_string())?;
+                world.apply_commands(&[
+                    WorldCommand::SetMesh {
+                        entity,
+                        value: None,
+                    },
+                    WorldCommand::SetPrimitive {
+                        entity,
+                        value: Some(engine_world::Primitive::Editable {
+                            mesh: Box::new(mesh),
+                        }),
+                    },
+                ])
+            }
+            ("editablemeshtextures", EngineValue::String(data)) => {
+                let entity = self.entity;
+                let snapshot = world.snapshot(entity).map_err(|e| e.to_string())?;
+                if snapshot.mesh.is_none()
+                    && snapshot.primitive.is_none()
+                    && snapshot.textures.is_none()
+                {
+                    return Err("Choose a mesh, primitive or Texture child".into());
+                }
+                let textures = serde_json::from_str::<engine_world::SurfaceTextures>(&data)
+                    .map_err(|e| e.to_string())?;
+                world.apply_commands(&[WorldCommand::SetTextures {
+                    entity,
+                    value: Some(textures),
+                }])
+            }
             ("name", EngineValue::String(value)) => {
                 world.apply_commands(&[WorldCommand::SetName {
                     entity: self.entity,
@@ -2249,53 +2337,13 @@ impl GameplayHost for RuntimeHost {
             }
             (
                 property @ ("color" | "cantouch" | "cancollide" | "anchored" | "doublesided"
-                | "friction" | "winddrag"),
+                | "friction" | "winddrag" | "reflection"),
                 value,
             ) => {
                 let mut attributes = world
                     .part_attributes(self.entity)
                     .map_err(|error| error.to_string())?;
-                match (property, value) {
-                    ("color", EngineValue::Vec3(value)) if value.iter().all(|v| v.is_finite()) => {
-                        attributes.color[..3]
-                            .copy_from_slice(&glam::DVec3::from_array(value).as_vec3().to_array());
-                    }
-                    ("cantouch", EngineValue::Boolean(value)) => attributes.can_touch = value,
-                    ("cancollide", EngineValue::Boolean(value)) => attributes.can_collide = value,
-                    ("anchored", EngineValue::Boolean(value)) => attributes.anchored = value,
-                    ("doublesided", EngineValue::Boolean(value)) => attributes.double_sided = value,
-                    ("friction" | "winddrag", EngineValue::Number(value))
-                        if value.is_finite() && (0.0..=10.0).contains(&value) =>
-                    {
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            reason = "coefficient is bounded to 0..10"
-                        )]
-                        {
-                            if property == "friction" {
-                                attributes.friction = value as f32;
-                            } else {
-                                attributes.wind_drag = value as f32;
-                            }
-                        }
-                    }
-                    ("friction" | "winddrag", EngineValue::Integer(value))
-                        if (0..=10).contains(&value) =>
-                    {
-                        #[allow(
-                            clippy::cast_precision_loss,
-                            reason = "coefficient is bounded to 0..10"
-                        )]
-                        {
-                            if property == "friction" {
-                                attributes.friction = value as f32;
-                            } else {
-                                attributes.wind_drag = value as f32;
-                            }
-                        }
-                    }
-                    _ => return Err(format!("attribute `{name}` type mismatch")),
-                }
+                edit_part_attribute(&mut attributes, property, value)?;
                 world.apply_commands(&[WorldCommand::SetPartAttributes {
                     entity: self.entity,
                     value: attributes,
@@ -2714,6 +2762,91 @@ fn load_effect_assets(
             ),
         );
     }
+}
+
+fn edit_part_attribute(
+    attributes: &mut engine_world::PartAttributes,
+    property: &str,
+    value: EngineValue,
+) -> Result<(), String> {
+    match (property, value) {
+        ("color", EngineValue::Vec3(value)) if value.iter().all(|v| v.is_finite()) => {
+            attributes.color[..3]
+                .copy_from_slice(&glam::DVec3::from_array(value).as_vec3().to_array());
+        }
+        ("cantouch", EngineValue::Boolean(value)) => attributes.can_touch = value,
+        ("cancollide", EngineValue::Boolean(value)) => attributes.can_collide = value,
+        ("anchored", EngineValue::Boolean(value)) => attributes.anchored = value,
+        ("reflection", EngineValue::Number(value)) if (0.0..=1.0).contains(&value) => {
+            #[allow(clippy::cast_possible_truncation, reason = "bounded scalar")]
+            {
+                attributes.reflection = value as f32;
+            }
+        }
+        ("reflection", EngineValue::Integer(value @ 0..=1)) => {
+            attributes.reflection = if value == 1 { 1.0 } else { 0.0 }
+        }
+        ("doublesided", EngineValue::Boolean(value)) => attributes.double_sided = value,
+        ("friction" | "winddrag", EngineValue::Number(value))
+            if value.is_finite() && (0.0..=10.0).contains(&value) =>
+        {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "coefficient is bounded to 0..10"
+            )]
+            {
+                if property == "friction" {
+                    attributes.friction = value as f32;
+                } else {
+                    attributes.wind_drag = value as f32;
+                }
+            }
+        }
+        ("friction" | "winddrag", EngineValue::Integer(value)) if (0..=10).contains(&value) => {
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "coefficient is bounded to 0..10"
+            )]
+            {
+                if property == "friction" {
+                    attributes.friction = value as f32;
+                } else {
+                    attributes.wind_drag = value as f32;
+                }
+            }
+        }
+        _ => return Err(format!("attribute `{property}` type mismatch")),
+    }
+    Ok(())
+}
+
+/// Flatten source parts in asset coordinates. The editable copy has one material
+/// and no skin. Keep UV seams by retaining each part's original vertices.
+fn editable_source(
+    parts: &[engine_assets::StaticMeshArtifact],
+) -> Result<engine_world::PrimitiveMesh, String> {
+    let mut mesh = engine_world::PrimitiveMesh::default();
+    for part in parts {
+        if mesh.positions.len() + part.positions.len() > 65_536
+            || mesh.indices.len() + part.indices.len() > 393_216
+        {
+            return Err("model exceeds editable mesh limits".into());
+        }
+        let offset = u32::try_from(mesh.positions.len()).map_err(|e| e.to_string())?;
+        mesh.positions.extend_from_slice(&part.positions);
+        mesh.normals.extend_from_slice(&part.normals);
+        mesh.tex_coords.extend_from_slice(&part.texcoords);
+        mesh.tex_coords.resize(mesh.positions.len(), [0.; 2]);
+        for &index in &part.indices {
+            mesh.indices
+                .push(index.checked_add(offset).ok_or("invalid mesh index")?);
+        }
+    }
+    if mesh.normals.len() != mesh.positions.len() {
+        mesh.normals.clear();
+    }
+    mesh.validate().map_err(|e| e.to_string())?;
+    Ok(mesh)
 }
 
 fn bind_model(
@@ -4707,6 +4840,122 @@ rustic_run(['on_start'=>'on_start']);"#),
             scenes: Arc::default(),
             global: false,
         }
+    }
+
+    #[test]
+    fn javascript_edits_mesh_and_textures_in_play() {
+        let world = Arc::new(Mutex::new(SceneWorld::new()));
+        let entity = EntitySnapshot {
+            primitive: Some(engine_world::Primitive::Cube { size: 1.0 }),
+            ..Default::default()
+        };
+        let id = entity.id;
+        let mut host = environment_host(&world);
+        host.entity = id;
+        host.entity_bound = true;
+        world
+            .lock()
+            .unwrap()
+            .apply_commands(&[WorldCommand::Spawn(Box::new(entity))])
+            .unwrap();
+        let mut js = JavaScriptBehavior::load(
+            ScriptId::new(),
+            br#"globalThis.behavior={Start(){
+            const mesh=rustic.getEditableMesh();
+            mesh.positions[0][1]=2;
+            rustic.setEditableMesh(mesh);
+            const surface=rustic.getEditableMeshTextures();
+            surface.maps.BaseColor="assets/rock.png";
+            rustic.setEditableMeshTextures(surface);
+            rustic.EditAttribute("Reflection",0.5);
+        }};"#,
+            "mesh.js",
+            Box::new(host),
+            100_000,
+        )
+        .unwrap();
+        js.on_start().unwrap();
+        let world = world.lock().unwrap();
+        assert!(
+            (world
+                .primitive(id)
+                .unwrap()
+                .unwrap()
+                .mesh()
+                .unwrap()
+                .positions[0][1]
+                - 2.)
+                .abs()
+                < f32::EPSILON
+        );
+        assert!((world.part_attributes(id).unwrap().reflection - 0.5).abs() < f32::EPSILON);
+        assert_eq!(
+            world.resolved_textures(id).maps[&engine_world::TextureMap::BaseColor],
+            "assets/rock.png"
+        );
+    }
+
+    #[test]
+    fn editable_mesh_attributes_validate_before_replacing_geometry_and_maps() {
+        let world = Arc::new(Mutex::new(SceneWorld::new()));
+        let entity = EntitySnapshot {
+            primitive: Some(engine_world::Primitive::Cube { size: 1.0 }),
+            ..Default::default()
+        };
+        let mut host = environment_host(&world);
+        host.entity = entity.id;
+        host.entity_bound = true;
+        world
+            .lock()
+            .unwrap()
+            .apply_commands(&[WorldCommand::Spawn(Box::new(entity))])
+            .unwrap();
+        let triangle = r#"{"positions":[[0,0,0],[1,0,0],[0,1,0]],"indices":[0,1,2],"tex_coords":[[0,0],[1,0],[0,1]]}"#;
+        host.edit_attribute("EditableMesh", EngineValue::String(triangle.into()))
+            .unwrap();
+        let before = host.attribute("EditableMesh").unwrap();
+        assert!(
+            host.edit_attribute(
+                "EditableMesh",
+                EngineValue::String(triangle.replace("0,1,2", "0,1,3"))
+            )
+            .is_err()
+        );
+        assert_eq!(before, host.attribute("EditableMesh").unwrap());
+        host.edit_attribute(
+            "EditableMeshTextures",
+            EngineValue::String(r#"{"maps":{"BaseColor":"assets/stone.png"}}"#.into()),
+        )
+        .unwrap();
+        assert!(
+            host.edit_attribute(
+                "EditableMeshTextures",
+                EngineValue::String(r#"{"maps":{"Normal":"../file"}}"#.into())
+            )
+            .is_err()
+        );
+        host.edit_attribute("Reflection", EngineValue::Number(0.75))
+            .unwrap();
+        assert!(
+            host.edit_attribute("Reflection", EngineValue::Number(1.1))
+                .is_err()
+        );
+        assert_eq!(
+            host.attribute("Reflection").unwrap(),
+            Some(EngineValue::Number(0.75))
+        );
+        let world = world.lock().unwrap();
+        let mesh = world
+            .primitive(host.entity)
+            .unwrap()
+            .unwrap()
+            .mesh()
+            .unwrap();
+        assert_eq!(mesh.normals, vec![[0., 0., 1.]; 3]);
+        assert_eq!(
+            world.resolved_textures(host.entity).maps[&engine_world::TextureMap::BaseColor],
+            "assets/stone.png"
+        );
     }
 
     #[test]

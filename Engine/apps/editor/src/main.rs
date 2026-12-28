@@ -2,6 +2,7 @@ mod agent_tools;
 mod effects;
 mod explorer_selection;
 mod materials;
+mod mechanical;
 mod play_session;
 mod pointer_input;
 mod project_build;
@@ -2570,6 +2571,30 @@ impl EditorViewer<'_> {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("+ Add", |ui| {
+                    ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
+                        ui.menu_button("Mechanical", |ui| {
+                            for &(group, kinds) in engine_world::MechanicalKind::GROUPS {
+                                ui.menu_button(group, |ui| {
+                                    for &kind in kinds {
+                                        if ui.button(kind.label()).clicked() {
+                                            match self
+                                                .document
+                                                .add_mechanical(kind, self.document.selected())
+                                            {
+                                                Ok(_) => self.request_preview = true,
+                                                Err(error) => self.console.push(simple_console(
+                                                    Severity::Error,
+                                                    "editor",
+                                                    error.to_string(),
+                                                )),
+                                            }
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    });
                     self.add_effect_menu(ui, selected_folder);
                     expand_environment = self.add_environment_menu(ui);
                     if ui
@@ -3329,6 +3354,20 @@ impl EditorViewer<'_> {
             ui.label("Intensity 0 turns this light off. Up to 32 lights per scene.");
             ui.label("Shadow casting is not supported yet.");
         }
+        if let Some(mut m) = snapshot.mechanical {
+            ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
+                mechanical::properties(ui, self.document.world(), entity, &mut m);
+            });
+            if Some(m) != snapshot.mechanical
+                && let Err(error) = self.document.set_mechanical(entity, m)
+            {
+                self.console.push(simple_console(
+                    Severity::Error,
+                    "inspector",
+                    error.to_string(),
+                ));
+            }
+        }
         if let Some(mut highlight) = snapshot.highlight {
             ui.separator();
             ui.strong("Highlight");
@@ -3353,6 +3392,12 @@ impl EditorViewer<'_> {
                     ui.color_edit_button_rgba_unmultiplied(&mut attributes.color)
                         .changed()
                 });
+                changed |= property_widget(
+                    ui,
+                    "Reflection",
+                    egui::Slider::new(&mut attributes.reflection, 0.0..=1.0),
+                )
+                .changed();
                 changed |= property_widget(
                     ui,
                     "Visibility layer mask",
@@ -4213,6 +4258,7 @@ fn viewport_scene(
         let instance_key = hash_value(&entity);
         let attributes = document.world().part_attributes(entity).unwrap_or_default();
         meshes.push(ViewportMesh {
+            reflection: attributes.reflection,
             double_sided: attributes.double_sided,
             textures: {
                 let mut textures = document.world().resolved_textures(entity);
@@ -4272,6 +4318,7 @@ fn viewport_scene(
                     .map_or([0.55, 0.62, 0.72, 1.0], |material| material.base_color)
             };
             meshes.push(ViewportMesh {
+                reflection: attributes.reflection,
                 double_sided: attributes.double_sided,
                 textures: textures.clone(),
                 instance_key: hash_value(&(extracted.entity, mesh_index)),
@@ -4692,7 +4739,7 @@ fn primitive_icon(primitive: &Primitive) -> Icon {
         Primitive::Torus { .. } => Icon::Donut,
         Primitive::Rectangle2d { .. } => Icon::RectangleHorizontal,
         Primitive::Circle2d { .. } => Icon::Circle,
-        Primitive::Polygon2d { .. } => Icon::Triangle,
+        Primitive::Editable { .. } | Primitive::Polygon2d { .. } => Icon::Triangle,
     }
 }
 
@@ -4840,6 +4887,13 @@ fn edit_primitive(ui: &mut egui::Ui, primitive: &mut Primitive) -> bool {
         Primitive::Circle2d { radius, segments } => {
             drag!("Radius", radius, 0.01);
             drag!("Segments", segments, 1.0);
+        }
+        Primitive::Editable { mesh } => {
+            ui.label(format!(
+                "{} vertices, {} triangles",
+                mesh.positions.len(),
+                mesh.indices.len() / 3
+            ));
         }
         Primitive::Polygon2d { points } => {
             for (index, point) in points.iter_mut().enumerate() {
@@ -6625,6 +6679,9 @@ fn edit_light(ui: &mut egui::Ui, light: &mut engine_world::Light) -> bool {
     let mut color = light.color.to_array();
     property_row(ui, "Light color", |ui| ui.color_edit_button_rgb(&mut color));
     light.color = color.into();
+    property_row(ui, "Cast shadows", |ui| {
+        ui.checkbox(&mut light.casts_shadows, "")
+    });
     property_row(ui, "Intensity", |ui| {
         ui.add(
             egui::DragValue::new(&mut light.intensity)
