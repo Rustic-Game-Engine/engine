@@ -1,7 +1,7 @@
 //! Child runtime launch, control, crash observation, and deterministic cleanup.
 
 use crate::changes::RuntimeChangeSet;
-use crate::frame_ring::{BgraFrame, FrameRing, FrameRingError, FrameRingLimits};
+use crate::frame_ring::{BgraFrame, FrameRingError};
 use crate::local_ipc::{AuthenticatedConnection, LocalEndpoint, connect_authenticated_with_retry};
 use crate::protocol::{
     AuthenticationToken, ConsoleEvent, LiveEntityProperties, ProtocolError, ProtocolMessage,
@@ -14,7 +14,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -85,7 +85,7 @@ pub struct SupervisedRuntime {
     stop_grace_period: Duration,
     next_request_id: u64,
     console_events: VecDeque<ConsoleEvent>,
-    frames: FrameRing,
+    frames: LatestFrame,
     runtime_changes: Option<RuntimeChangeSet>,
     terminal: bool,
 }
@@ -157,7 +157,7 @@ impl SupervisedRuntime {
             stop_grace_period: launch.stop_grace_period,
             next_request_id: 2,
             console_events: VecDeque::new(),
-            frames: FrameRing::new(3, FrameRingLimits::bgra(640, 360)?)?,
+            frames: LatestFrame::default(),
             runtime_changes: None,
             terminal: false,
         };
@@ -275,7 +275,7 @@ impl SupervisedRuntime {
                     return Ok(ack);
                 }
                 ProtocolMessage::Console(event) => self.console_events.push_back(*event),
-                ProtocolMessage::Frame(frame) => publish_frame(&mut self.frames, &frame)?,
+                ProtocolMessage::Frame(frame) => self.frames.publish(frame)?,
                 ProtocolMessage::RuntimeChanges(changes) => self.runtime_changes = Some(changes),
                 ProtocolMessage::Error { code, message } => {
                     return Err(SupervisorError::Runtime { code, message });
@@ -311,7 +311,7 @@ impl SupervisedRuntime {
                     return Ok(entity.map(|entity| *entity));
                 }
                 ProtocolMessage::Console(event) => self.console_events.push_back(*event),
-                ProtocolMessage::Frame(frame) => publish_frame(&mut self.frames, &frame)?,
+                ProtocolMessage::Frame(frame) => self.frames.publish(frame)?,
                 ProtocolMessage::RuntimeChanges(changes) => self.runtime_changes = Some(changes),
                 ProtocolMessage::Error { code, message } => {
                     return Err(SupervisorError::Runtime { code, message });
@@ -412,7 +412,7 @@ impl SupervisedRuntime {
                     });
                 }
                 ProtocolMessage::Console(event) => self.console_events.push_back(*event),
-                ProtocolMessage::Frame(frame) => publish_frame(&mut self.frames, &frame)?,
+                ProtocolMessage::Frame(frame) => self.frames.publish(frame)?,
                 ProtocolMessage::Error { code, message } => {
                     return Err(SupervisorError::Runtime { code, message });
                 }
@@ -435,9 +435,9 @@ impl SupervisedRuntime {
     ///
     /// # Errors
     ///
-    /// Returns an error if the bounded frame ring synchronization was poisoned.
+    /// Returns an error if the frame lock was poisoned.
     pub fn take_latest_frame(&self) -> Result<Option<BgraFrame>, SupervisorError> {
-        self.frames.consume_latest().map_err(Into::into)
+        self.frames.take().map_err(Into::into)
     }
 
     /// Returns an independently observed exit without blocking.
@@ -496,7 +496,7 @@ impl SupervisedRuntime {
             match connection.receive()?.message {
                 ProtocolMessage::Ready { .. } => return Ok(()),
                 ProtocolMessage::Console(event) => self.console_events.push_back(*event),
-                ProtocolMessage::Frame(frame) => publish_frame(&mut self.frames, &frame)?,
+                ProtocolMessage::Frame(frame) => self.frames.publish(frame)?,
                 ProtocolMessage::Error { code, message } => {
                     return Err(SupervisorError::Runtime { code, message });
                 }
@@ -507,13 +507,36 @@ impl SupervisedRuntime {
     }
 }
 
-fn publish_frame(frames: &mut FrameRing, frame: &BgraFrame) -> Result<(), SupervisorError> {
-    // Allocate for the actual extent instead of preallocating three maximum-size frames.
-    if frames.limits() != FrameRingLimits::bgra(frame.width, frame.height)? {
-        *frames = FrameRing::new(3, FrameRingLimits::bgra(frame.width, frame.height)?)?;
+// IPC has already validated and allocated each frame. Only the newest one
+// is observable, so transfer its buffer instead of copying through a ring.
+#[derive(Debug, Default)]
+struct LatestFrame {
+    extent: [u32; 2],
+    sequence: u64,
+    frame: Mutex<Option<BgraFrame>>,
+}
+
+impl LatestFrame {
+    fn publish(&mut self, mut frame: BgraFrame) -> Result<(), FrameRingError> {
+        let extent = [frame.width, frame.height];
+        if self.extent != extent {
+            self.extent = extent;
+            self.sequence = 0;
+        }
+        // Preserve the supervisor's per-extent numbering, even when paused.
+        self.sequence = self.sequence.saturating_add(1);
+        frame.sequence = self.sequence;
+        *self.frame.get_mut().map_err(|_| FrameRingError::Poisoned)? = Some(frame);
+        Ok(())
     }
-    frames.publish(frame.width, frame.height, frame.stride_bytes, &frame.pixels)?;
-    Ok(())
+
+    fn take(&self) -> Result<Option<BgraFrame>, FrameRingError> {
+        Ok(self
+            .frame
+            .lock()
+            .map_err(|_| FrameRingError::Poisoned)?
+            .take())
+    }
 }
 
 impl Drop for SupervisedRuntime {
@@ -669,6 +692,27 @@ pub enum SupervisorError {
 #[cfg(all(test, any(windows, unix)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latest_frame_moves_the_decoded_buffer_and_restarts_numbering_on_resize() {
+        let mut frames = LatestFrame::default();
+        for width in [4, 8] {
+            let frame = BgraFrame {
+                sequence: 99,
+                width,
+                height: 1,
+                stride_bytes: width * 4,
+                pixels: vec![42; width as usize * 4],
+            };
+            frames.publish(frame.clone()).unwrap();
+            let original = frame.pixels.as_ptr();
+            frames.publish(frame).unwrap();
+            let latest = frames.take().unwrap().unwrap();
+            assert_eq!(latest.pixels.as_ptr(), original);
+            assert_eq!(latest.sequence, 2);
+            assert!(frames.take().unwrap().is_none());
+        }
+    }
 
     fn sleeping_child() -> Child {
         #[cfg(windows)]

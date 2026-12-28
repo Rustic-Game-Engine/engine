@@ -221,7 +221,7 @@ external language toolchains. Players need only a browser. Run start-website.cmd
 (Windows) or sh start-website.sh (Unix), then open http://127.0.0.1:8080. Remote
 hosting requires an HTTPS reverse proxy with /play WebSocket forwarding and
 matching Host/Origin. Each player gets temporary isolated game files; saves do
-not persist. PNG frames follow the browser aspect ratio with a 640-pixel maximum edge at up to 30 fps. Bandwidth varies by scene.
+not persist. PNG frames follow the browser aspect ratio at up to 30 fps. Bandwidth varies by scene.
 Static WebAssembly mode needs no game server but only supports Lua 5.4,
 JavaScript and HTML/CSS; external script adapters must not be
 silently omitted. Existing saved build settings retain static mode. Do not create
@@ -232,10 +232,11 @@ Both website modes deliver `Input.mouseButton` and `Input.mouseWheel` in
 `Update`. Test them over the displayed game image. Use `Input.onClick` for
 primary mouse or touch picking on CanTouch-enabled primitives. Re-export
 existing website builds for updated input and automatic display resolution.
-Both players account for display pixel density. Static games support up to
-4,096 pixels on the longest edge. Static games temporarily reduce resolution during sustained slow playback. Test wide
+Both players account for display pixel density. All builds support up to
+7,680 pixels per edge and 33,177,600 pixels total (8K UHD). Both players
+temporarily reduce resolution during sustained slow playback. Test wide
 and portrait framing in the browser. Android uses the same adaptive view as the
-static site. Packaged desktop games follow their resizable game window.
+static site. Embedded Play, New Window and desktop games follow the available area by default. Clear an explicit desktop lock with `game.window.configure({aspectRatio=false})` in Lua.
 
 ## Scene-space UI
 
