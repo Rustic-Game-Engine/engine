@@ -1006,6 +1006,7 @@ mod tests {
             "flare visibility must fade in over time"
         );
         scene.meshes.push(ViewportMesh {
+            reflection: 0.0,
             double_sided: false,
             instance_key: 709,
             mesh_key: 709,

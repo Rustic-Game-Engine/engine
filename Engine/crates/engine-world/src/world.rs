@@ -532,6 +532,11 @@ impl SceneWorld {
                     }
                 }
                 WorldCommand::SetPartAttributes { entity, value } => {
+                    if !(0.0..=1.0).contains(&value.reflection) {
+                        return Err(WorldError::InvalidArgument(
+                            "Reflection must be between 0 and 1".into(),
+                        ));
+                    }
                     if !value.friction.is_finite() || !(0.0..=10.0).contains(&value.friction) {
                         return Err(WorldError::InvalidFriction(*entity));
                     }
@@ -1803,18 +1808,24 @@ impl SceneWorld {
                     continue;
                 }
                 if let Ok(Some(value)) = self.surface_textures(*child) {
-                    if let Some(texture) = value.image_texture
-                        && texture.image.is_some()
-                    {
-                        result.image_texture = Some(texture);
+                    if let Some(texture) = value.image_texture {
+                        if texture.image.is_some() {
+                            result.image_texture = Some(texture);
+                        }
+                        continue;
                     }
-                    if !value.maps.is_empty() {
-                        result.maps.extend(value.maps);
-                        result.uv_scale = value.uv_scale;
-                        result.uv_offset = value.uv_offset;
-                        result.height_scale = value.height_scale;
-                        result.emissive_strength = value.emissive_strength;
+                    let source = self.material(*child).ok().flatten().map(|m| m.asset);
+                    if source.is_none() && value == crate::SurfaceTextures::default() {
+                        continue;
                     }
+                    // Material controls belong to the last populated Material child.
+                    // Preserve independent overlays and merge map slots in ID order.
+                    let mut next = value;
+                    next.material = source.or(next.material).or(result.material);
+                    next.image_texture = result.image_texture;
+                    result.maps.extend(next.maps);
+                    next.maps = result.maps;
+                    result = next;
                 }
             }
         }
@@ -2347,6 +2358,7 @@ mod tests {
             anchored: true,
             double_sided: false,
             friction: 0.5,
+            reflection: 0.0,
             visibility_layers: u32::MAX,
             wind_drag: 0.0,
         };

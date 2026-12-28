@@ -122,12 +122,19 @@ impl EditorViewer<'_> {
         reason = "source assignment and instance overrides commit as one validated material edit"
     )]
     pub(super) fn material_inspector(&mut self, ui: &mut egui::Ui, snapshot: &EntitySnapshot) {
-        if snapshot.primitive.is_none() && snapshot.mesh.is_none() {
+        if snapshot.primitive.is_some() || snapshot.mesh.is_some() {
             return;
         }
-        let mut surface = snapshot.textures.clone().unwrap_or_default();
+        let Some(mut surface) = snapshot
+            .textures
+            .clone()
+            .filter(|s| s.image_texture.is_none())
+        else {
+            return;
+        };
         let before_material = snapshot.material.map(|material| material.asset);
         let mut material = before_material.or(surface.material);
+        let original_source = material;
         let before = surface.clone();
         ui.collapsing("PBR material", |ui| {
             ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
@@ -245,9 +252,9 @@ impl EditorViewer<'_> {
                 });
             });
         });
-        if surface != before || material != before_material {
+        if surface != before || material != original_source {
             let mut edits = Vec::new();
-            if material != before_material {
+            if material != original_source {
                 edits.push(engine_world::SceneEdit::Material {
                     entity: snapshot.id,
                     before: before_material,

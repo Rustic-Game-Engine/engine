@@ -426,6 +426,30 @@ mod tests {
         assert_eq!(world.snapshot(a.id).unwrap().name, a.name);
     }
     #[test]
+    fn scalar_only_material_child_controls_parent_lighting() {
+        let owner = EntitySnapshot {
+            primitive: Some(Primitive::Cube { size: 1. }),
+            ..Default::default()
+        };
+        let asset = crate::AssetId::new();
+        let child = EntitySnapshot {
+            parent: Some(owner.id),
+            material: Some(crate::Material { asset }),
+            textures: Some(SurfaceTextures {
+                roughness: Some(0.25),
+                receive_shadows: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut scene = SceneDocument::new("Scalar overrides");
+        scene.entities = vec![owner.clone(), child];
+        let resolved = scene.create_world().unwrap().resolved_textures(owner.id);
+        assert_eq!(resolved.material, Some(asset));
+        assert_eq!(resolved.roughness, Some(0.25));
+        assert!(!resolved.receive_shadows);
+    }
+    #[test]
     fn optional_slots_preserve_direct_maps_and_reject_unsafe_paths() {
         let mut scene = SceneDocument::new("Overrides");
         let mut direct = SurfaceTextures::default();

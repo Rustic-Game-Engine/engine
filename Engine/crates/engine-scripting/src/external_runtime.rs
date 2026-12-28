@@ -293,6 +293,7 @@ impl ExternalBehavior {
             "CanCollide",
             "Anchored",
             "Friction",
+            "Reflection",
             "Parent",
         ]
         .into_iter()

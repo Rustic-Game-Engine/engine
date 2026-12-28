@@ -595,6 +595,15 @@ fn shape(matrix: glam::Mat4, min: Vec3, max: Vec3) -> (Vec3, Vec3, [Vec3; 3]) {
 
 pub(crate) fn bounds(primitive: &Primitive) -> (Vec3, Vec3) {
     let half = match primitive {
+        Primitive::Editable { mesh } => {
+            let mut min = Vec3::splat(f32::INFINITY);
+            let mut max = -min;
+            for &point in &mesh.positions {
+                min = min.min(point.into());
+                max = max.max(point.into());
+            }
+            return (min, max.max(min + Vec3::splat(SKIN)));
+        }
         Primitive::Cube { size } => Vec3::splat(*size * 0.5),
         Primitive::RectangularPrism { size } => Vec3::from_array(*size) * 0.5,
         Primitive::Plane { size } => Vec3::new(size[0] * 0.5, SKIN, size[1] * 0.5),

@@ -122,6 +122,7 @@ pub(super) fn project(scene: &ViewportScene, decal: &RenderDecal) -> Option<View
         return None;
     }
     Some(ViewportMesh {
+        reflection: 0.0,
         double_sided: false,
         textures: engine_world::SurfaceTextures::default(),
         instance_key: key(decal.entity),
@@ -213,6 +214,7 @@ mod tests {
     #[test]
     fn projector_clips_receiver_triangles_and_offsets_along_surface() {
         let mesh = ViewportMesh {
+            reflection: 0.0,
             double_sided: false,
             textures: engine_world::SurfaceTextures::default(),
             instance_key: 1,

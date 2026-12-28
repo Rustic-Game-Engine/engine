@@ -692,19 +692,21 @@ mod tests {
                 (&image, false, true),
             ] {
                 let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                    viewer.material_inspector(ui, snapshot);
                     viewer.texture_inspector(ui, snapshot);
                 });
                 output.textures_delta.clear();
                 let visible = |label: &str| {
                     output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.job.text == label))
                 };
+                assert_eq!(visible("PBR material"), material);
                 assert_eq!(visible("Texture preset"), !material && !texture);
                 assert_eq!(visible("Surface material"), material);
                 assert_eq!(visible("Tint"), texture);
                 assert_eq!(visible("Transparency"), texture);
                 assert_eq!(visible("UV scale"), material || texture);
-                assert_eq!(visible("Add Material child"), !material && !texture);
-                assert_eq!(visible("Add Texture child"), !material && !texture);
+                assert!(!visible("Add Material child"));
+                assert!(!visible("Add Texture child"));
             }
         }
     }

@@ -99,6 +99,7 @@ struct FrameLighting {
     sun_direction: vec4<f32>,
     haze: vec4<f32>,
     camera: vec4<f32>,
+    sky: vec4<f32>,
 };
 struct Light {
     position_kind: vec4<f32>,
@@ -185,7 +186,8 @@ fn brdf(n: vec3<f32>, coat_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, uv: vec2<f3
     let metallic = select(metalness(uv),uniforms.edge.w,uniforms.effect.z>0.5);
     let specular = max(sample_map(14u, uv, vec4<f32>(1.0)).r, 0.0);
     let spec_color = sample_map(15u, uv, vec4<f32>(1.0)).rgb;
-    let f = fresnel(mix(0.04 * specular * spec_color, base, metallic), max(dot(h, v), 0.0));
+    let f0 = mix(0.04 * specular * spec_color, base, metallic);
+    let f = fresnel(mix(f0,vec3<f32>(1.),uniforms.lighting.w), max(dot(h, v), 0.0));
     let anisotropy_map = sample_map(16u, uv, vec4<f32>(1.0, 0.5, 0.0, 1.0));
     let anisotropy = clamp(anisotropy_map.b, 0.0, 0.95);
     // Red/green encode a tangent-space direction; blue encodes strength.
@@ -242,10 +244,13 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     if uniforms.effect.z > 0.5 {let edge=min(min(input.uv.x,1.-input.uv.x),min(input.uv.y,1.-input.uv.y));color.a*=smoothstep(0.,max(uniforms.effect.y,0.001),edge);color.a*=smoothstep(uniforms.effect_misc.y,min(1.,uniforms.effect_misc.y+0.1),dot(geometric * face_direction,normalize(uniforms.effect_direction.xyz+vec3<f32>(0.000001))));}
     let v = normalize(frame_lighting.camera.xyz-input.world_position+vec3<f32>(0.000001));
     let ao = mix(1.,clamp(sample_map(4u,input.uv,vec4<f32>(1.0)).r,0.0,1.0),surface.factors.x);
-    var radiance = color.rgb * frame_lighting.ambient.rgb * frame_lighting.ambient.w * ao;
-    let pbr = surface.mask.x != 0u || surface.factors.z>0.5 || uniforms.effect.z>0.5;
+    let strength = uniforms.lighting.w;
+    let ambient = frame_lighting.ambient.rgb * frame_lighting.ambient.w;
+    var radiance = color.rgb * ambient * ao * (1. - strength);
+    // Keep the legacy diffuse response continuous at the slider's zero endpoint.
+    let pbr_weight = select(strength, 1., surface.mask.x != 0u || surface.factors.z>0.5 || uniforms.effect.z>0.5);
     var sun_response = color.rgb * max(dot(n,frame_lighting.sun_direction.xyz),0.0);
-    if pbr { sun_response = brdf(n,coat_n,v,frame_lighting.sun_direction.xyz,input.uv,color.rgb); }
+    if pbr_weight > 0. { sun_response = mix(sun_response,brdf(n,coat_n,v,frame_lighting.sun_direction.xyz,input.uv,color.rgb),pbr_weight); }
     radiance += frame_lighting.sun.rgb * frame_lighting.sun.w * sun_response * select(1.,sample_shadow(32u,input.world_position,dot(n,frame_lighting.sun_direction.xyz)),uniforms.lighting.z>0.5);
     for (var i = 0u; i < u32(uniforms.lighting.x); i += 1u) {
         let light = frame_lighting.lights[i];
@@ -262,13 +267,15 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
                 attenuation *= smoothstep(light.cone.x,light.cone.y,dot(-direction,light.direction_range.xyz));
             }
         }
+        if attenuation <= 0. {continue;}
         var response = color.rgb * max(dot(n,direction),0.0);
-        if pbr { response = brdf(n,coat_n,v,direction,input.uv,color.rgb); }
+        if pbr_weight > 0. { response = mix(response,brdf(n,coat_n,v,direction,input.uv,color.rgb),pbr_weight); }
         radiance += light.color_intensity.rgb*light.color_intensity.w*attenuation*response*select(1.,sample_shadow(i,input.world_position,dot(n,direction)),uniforms.lighting.z>0.5);
     }
     radiance += sample_map(6u,input.uv,vec4<f32>(select(0.,1.,surface.factors.z>0.5))).rgb*surface.emissive_color.rgb*surface.strength.y;
     radiance += color.rgb * uniforms.effect.w * influence;
     if uniforms.effect.x > 0.0 && dissolve_noise < uniforms.effect.x + uniforms.effect.y { radiance += uniforms.edge.rgb * uniforms.edge.w; }
+    var probe_weight = 0.;
     for(var index=0u;index<4u;index+=1u){
         let probe=uniforms.probe_position[index];if probe.w<=0. {continue;}
         let reflected=reflect(-v,n);var direction=reflected;
@@ -285,7 +292,16 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
         }
         let uv=vec2<f32>(atan2(direction.z,direction.x)/6.2831853+0.5,acos(clamp(direction.y,-1.,1.))/3.14159265);
         let reflection=environment_probe(index,uv,roughness(input.uv)*max(uniforms.probe_dimensions[index].w-1.,0.));
-        radiance+=reflection*fresnel(mix(vec3<f32>(0.04),color.rgb,metalness(input.uv)),max(dot(n,v),0.))*probe.w;
+        let f0 = mix(vec3<f32>(0.04),color.rgb,metalness(input.uv));
+        radiance += reflection*fresnel(mix(f0,vec3<f32>(1.),strength),max(dot(n,v),0.))*probe.w;
+        probe_weight += probe.w;
+    }
+    if strength > 0. && probe_weight < 1. {
+        let ray = reflect(-v,n);
+        let rough = roughness(input.uv);
+        let gloss = 1. - rough*rough;
+        let sky = mix(ambient,frame_lighting.sky.rgb,smoothstep(-0.25,0.7,ray.y));
+        radiance += mix(ambient,sky,gloss)*strength*(1.-probe_weight)*ao;
     }
     let distance = max(length(input.world_position-frame_lighting.camera.xyz)-frame_lighting.camera.w,0.0);
     let haze = 1.0-exp(-frame_lighting.haze.w*distance);
@@ -316,16 +332,21 @@ fn sample_shadow(light_index:u32,position:vec3<f32>,normal_light:f32)->f32 {
         let projected=clip.xyz/clip.w;
         let uv=vec2<f32>(projected.x*0.5+0.5,0.5-projected.y*0.5);
         if projected.z<0.||projected.z>1.||any(uv<vec2<f32>(0.))||any(uv>vec2<f32>(1.)){continue;}
-        let pixel=vec2<i32>(uv*f32(size));
+        // Subpixel tent filter keeps visibility continuous across texel boundaries.
+        let texel=uv*f32(size)-vec2<f32>(0.5);
+        let pixel=vec2<i32>(floor(texel+vec2<f32>(0.5)));
+        let offset=texel-vec2<f32>(pixel);
         let bias=settings.z*(1.+2.*(1.-clamp(normal_light,0.,1.)));
         var lit=0.;
         for(var y=-1;y<=1;y+=1){for(var x=-1;x<=1;x+=1){
             let point=clamp(pixel+vec2<i32>(x,y),vec2<i32>(0),vec2<i32>(size-1));
             let encoded=textureLoad(shadow_depth,point,i32(face),0).rgb;
             let depth=dot(encoded,vec3<f32>(255.,65280.,16711680.))/16777215.;
-            lit+=select(0.,1.,projected.z-bias<=depth);
+            let delta=abs(vec2<f32>(f32(x),f32(y))-offset);
+            let weight=1.5-delta;
+            lit+=select(0.,weight.x*weight.y,projected.z-bias<=depth);
         }}
-        visibility=min(visibility,lit/9.);
+        visibility=min(visibility,lit/((2.5-abs(offset.x))*(2.5-abs(offset.y))));
     }
     return visibility;
 }
@@ -500,6 +521,7 @@ impl ViewportGeometry {
 pub struct ViewportMesh {
     /// Disable back-face culling for this instance.
     pub double_sided: bool,
+    pub reflection: f32,
     pub textures: engine_world::SurfaceTextures,
     pub instance_key: u64,
     pub mesh_key: u64,
@@ -2287,6 +2309,7 @@ impl SceneViewportRenderer {
             .map_err(|_| RendererError::InvalidMesh("grid vertex count exceeds u32".to_owned()))?)
             .collect();
         let mesh = ViewportMesh {
+            reflection: 0.0,
             double_sided: false,
             textures: engine_world::SurfaceTextures::default(),
             instance_key: u64::MAX,
@@ -2360,6 +2383,7 @@ impl SceneViewportRenderer {
         })?)
             .collect::<Vec<_>>();
         let mesh = ViewportMesh {
+            reflection: 0.0,
             double_sided: false,
             textures: engine_world::SurfaceTextures::default(),
             instance_key: guide.key,
@@ -2513,7 +2537,7 @@ impl SceneViewportRenderer {
             } else {
                 0.0
             },
-            0.0,
+            mesh.map_or(0.0, |m| m.reflection),
         ]);
         if let Some(modifier) = modifier {
             values.extend([
@@ -2668,7 +2692,7 @@ impl SceneViewportRenderer {
 }
 
 fn viewport_lighting(scene: &ViewportScene) -> Vec<f32> {
-    let mut values = Vec::with_capacity(532);
+    let mut values = Vec::with_capacity(536);
     for light in scene.lights.iter().take(32) {
         let transform = glam::Mat4::from_cols_array(&light.transform);
         let (_, rotation, position) = transform.to_scale_rotation_translation();
@@ -2714,6 +2738,8 @@ fn viewport_lighting(scene: &ViewportScene) -> Vec<f32> {
     values.push(env.haze_density);
     values.extend(scene.camera_position);
     values.push(env.haze_start);
+    values.extend(env.sky_color);
+    values.push(0.0);
     values
 }
 
@@ -2736,7 +2762,7 @@ fn display_channel_radiance(value: f32) -> f32 {
 fn viewport_lighting_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rustic-viewport-lighting"),
-        size: 2128,
+        size: 2144,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -3780,6 +3806,7 @@ mod tests {
             camera_position: [0.0, 0.0, -1.0],
             view_projection: identity_matrix(),
             meshes: vec![ViewportMesh {
+                reflection: 0.0,
                 double_sided: false,
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: 1,
@@ -3840,6 +3867,7 @@ mod tests {
             camera_position: [0.0; 3],
             view_projection: identity_matrix(),
             meshes: vec![ViewportMesh {
+                reflection: 0.0,
                 double_sided: false,
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: 1,
@@ -3905,6 +3933,10 @@ mod tests {
         scene.environment.sun_intensity = 2.0;
         let sun = renderer.render(65, 65, &scene).unwrap().unwrap();
         assert_eq!(sample(&sun, 32, 32), sample(&bright, 32, 32));
+        scene.meshes[0].reflection = 1.;
+        let reflective = renderer.render(65, 65, &scene).unwrap().unwrap();
+        assert!(sample(&reflective, 32, 32) > sample(&sun, 32, 32));
+        scene.meshes[0].reflection = 0.;
         // A fully hazed surface displays the linear inspector haze color as sRGB.
         scene.environment.haze_color = [0.25, 0.5, 0.75];
         scene.environment.haze_density = 100.0;
@@ -3926,6 +3958,7 @@ mod tests {
             camera_position: [0.0; 3],
             view_projection: identity_matrix(),
             meshes: vec![ViewportMesh {
+                reflection: 0.0,
                 double_sided: false,
                 textures: engine_world::SurfaceTextures::default(),
                 instance_key: 1,
@@ -4020,6 +4053,7 @@ mod tests {
         let asset = engine_world::AssetId::new();
         let root = engine_world::EntitySnapshot {
             part_attributes: engine_world::PartAttributes {
+                reflection: 0.0,
                 double_sided: true,
                 ..Default::default()
             },
@@ -4145,6 +4179,7 @@ mod tests {
     fn world_space_shadows_obey_caster_and_receiver_flags_in_pixels() {
         let quad =
             |key: u64, x: f32, z: f32, size: f32, color: [f32; 4], casts: bool| ViewportMesh {
+                reflection: 0.0,
                 double_sided: false,
                 instance_key: key,
                 mesh_key: key,
@@ -4289,6 +4324,7 @@ mod tests {
             },
         ];
         let mesh = |instance_key, mesh_key, z, color| ViewportMesh {
+            reflection: 0.0,
             double_sided: false,
             textures: engine_world::SurfaceTextures::default(),
             instance_key,
@@ -4449,6 +4485,7 @@ mod tests {
     fn selected_cube(model: glam::Mat4) -> ViewportMesh {
         let primitive = engine_world::Primitive::Cube { size: 1.0 }.mesh().unwrap();
         ViewportMesh {
+            reflection: 0.0,
             double_sided: false,
             textures: engine_world::SurfaceTextures::default(),
             instance_key: 10,
@@ -4940,6 +4977,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mesh = |scale: f32| ViewportMesh {
+            reflection: 0.0,
             double_sided: false,
             textures: engine_world::SurfaceTextures::default(),
             instance_key: 10,
@@ -5124,6 +5162,7 @@ pub fn append_effect_frame(scene: &mut ViewportScene, frame: &engine_world::effe
     {
         let key = effect_geometry_key(geometry.entity, index);
         scene.meshes.push(ViewportMesh {
+            reflection: 0.0,
             double_sided: false,
             textures: engine_world::SurfaceTextures {
                 effect_source: Some(geometry.entity),
@@ -5273,6 +5312,18 @@ impl ViewportGeometryCache {
             Primitive::Circle2d { radius, segments } => {
                 (radius.to_bits(), segments).hash(&mut hash);
             }
+            Primitive::Editable { mesh } => {
+                for data in [&mesh.positions, &mesh.normals] {
+                    data.len().hash(&mut hash);
+                    for v in data {
+                        v.map(f32::to_bits).hash(&mut hash);
+                    }
+                }
+                for uv in &mesh.tex_coords {
+                    uv.map(f32::to_bits).hash(&mut hash);
+                }
+                mesh.indices.hash(&mut hash);
+            }
             Primitive::Polygon2d { points } => {
                 for point in points {
                     point.map(f32::to_bits).hash(&mut hash);
@@ -5394,6 +5445,10 @@ fn base_game_scene(
         let key = geometry_key(&primitive.entity);
         scene.meshes.push(ViewportMesh {
             textures: render_surface(world, primitive.entity),
+            reflection: world
+                .part_attributes(primitive.entity)
+                .unwrap_or_default()
+                .reflection,
             double_sided: world
                 .part_attributes(primitive.entity)
                 .unwrap_or_default()
@@ -5502,6 +5557,7 @@ pub fn append_mesh_particle_models(
                         .hash(&mut h);
                     let key = h.finish();
                     ViewportMesh {
+                        reflection: 0.0,
                         double_sided: false,
                         textures: engine_world::SurfaceTextures {
                             effect_source: Some(particle.entity),
@@ -5775,6 +5831,7 @@ fn append_game_models(
                 color[3] *= attributes.color[3];
             }
             scene.meshes.push(ViewportMesh {
+                reflection: attributes.reflection,
                 double_sided: attributes.double_sided,
                 textures: textures.clone(),
                 instance_key: key,
