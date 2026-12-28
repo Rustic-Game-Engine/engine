@@ -8,6 +8,8 @@ mod environment;
 pub use effects::EffectComponent;
 mod foundations;
 pub use environment::{SceneEnvironment, SceneTimeSettings, SceneWind};
+mod mechanical;
+pub use mechanical::{Mechanical, MechanicalKind};
 mod ids;
 mod primitive;
 mod render;

@@ -25,6 +25,7 @@ const PARENT_SCHEMA: &str = "rustic.parent";
 const MESH_SCHEMA: &str = "rustic.mesh";
 const MATERIAL_SCHEMA: &str = "rustic.material";
 const CAMERA_SCHEMA: &str = "rustic.camera";
+const MECHANICAL_SCHEMA: &str = "rustic.mechanical";
 const HIGHLIGHT_SCHEMA: &str = "rustic.highlight";
 const LIGHT_SCHEMA: &str = "rustic.light";
 const PRIMITIVE_SCHEMA: &str = "rustic.primitive";
@@ -54,6 +55,7 @@ pub struct EntitySnapshot {
     pub textures: Option<crate::SurfaceTextures>,
     pub camera: Option<Camera>,
     pub light: Option<Light>,
+    pub mechanical: Option<crate::Mechanical>,
     pub highlight: Option<crate::Highlight>,
     pub primitive: Option<Primitive>,
     pub effect: Option<crate::EffectComponent>,
@@ -76,6 +78,7 @@ impl Default for EntitySnapshot {
             textures: None,
             camera: None,
             light: None,
+            mechanical: None,
             highlight: None,
             primitive: None,
             effect: None,
@@ -116,6 +119,12 @@ impl EntitySnapshot {
         }
         if let Some(group) = &self.effect_group {
             group.validate().map_err(WorldError::InvalidArgument)?;
+        }
+        if self
+            .mechanical
+            .is_some_and(|mechanical| !mechanical.is_valid())
+        {
+            return Err(WorldError::InvalidMechanical(self.id));
         }
         if self
             .highlight
@@ -446,6 +455,9 @@ impl EntityWire {
                 },
             )?);
         }
+        if let Some(mechanical) = snapshot.mechanical {
+            components.push(encode_component(MECHANICAL_SCHEMA, &mechanical)?);
+        }
         if let Some(highlight) = snapshot.highlight {
             components.push(encode_component(HIGHLIGHT_SCHEMA, &highlight)?);
         }
@@ -762,6 +774,13 @@ fn decode_entity(entity: EntityWire, diagnostics: &mut Vec<SceneDiagnostic>) -> 
                         visibility_layers: value.visibility_layers,
                     });
                 },
+            ),
+            MECHANICAL_SCHEMA => assign_or_preserve(
+                &raw,
+                entity.id,
+                diagnostics,
+                &mut snapshot.unknown_components,
+                |value| snapshot.mechanical = Some(value),
             ),
             HIGHLIGHT_SCHEMA => assign_or_preserve(
                 &raw,

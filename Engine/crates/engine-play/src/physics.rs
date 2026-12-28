@@ -1,6 +1,7 @@
-//! Runtime-only translational physics for authored primitives.
+//! Runtime physics for authored primitives.
 use engine_world::{EntityId, Primitive, SceneWorld, WorldCommand, WorldError};
-use glam::Vec3;
+mod mechanics;
+use glam::{Quat, Vec3};
 use std::collections::BTreeMap;
 
 const GRAVITY: f32 = -9.81;
@@ -8,6 +9,9 @@ const SKIN: f32 = 0.025;
 
 #[derive(Default)]
 pub(crate) struct PhysicsWorld {
+    origins: BTreeMap<EntityId, Vec3>,
+    spins: BTreeMap<EntityId, Vec3>,
+    rest: BTreeMap<(EntityId, EntityId, EntityId), (Vec3, Quat)>,
     elapsed_seconds: f64,
     velocities: BTreeMap<EntityId, Vec3>,
     contacts: BTreeMap<(EntityId, EntityId), Vec3>,
@@ -23,6 +27,8 @@ pub(crate) struct ContactEvent {
 }
 
 struct Body {
+    spin: Vec3,
+    turn: Quat,
     id: EntityId,
     start: Vec3,
     original: Vec3,
@@ -205,6 +211,7 @@ impl PhysicsWorld {
         if !delta.is_finite() || delta <= 0.0 {
             return Ok(());
         }
+        self.animate(world)?;
         world.propagate_transforms();
         let mut bodies = Vec::new();
         for id in world.entity_ids() {
@@ -216,6 +223,12 @@ impl PhysicsWorld {
             let (center, half, axes) = shape(matrix, min, max);
             let attributes = world.part_attributes(id)?;
             bodies.push(Body {
+                spin: if attributes.anchored {
+                    Vec3::ZERO
+                } else {
+                    self.spins.get(&id).copied().unwrap_or_default()
+                },
+                turn: Quat::IDENTITY,
                 id,
                 start: center,
                 original: center,
@@ -233,6 +246,7 @@ impl PhysicsWorld {
                 solid: attributes.can_collide,
             });
         }
+        let mechanisms = self.mechanisms(world, &bodies)?;
         // Bound large caller intervals; normal runtime steps are 1/60 second.
         #[allow(
             clippy::cast_possible_truncation,
@@ -245,6 +259,7 @@ impl PhysicsWorld {
             let wind_velocity = wind.map(|wind| {
                 wind.velocity_at(self.elapsed_seconds + (f64::from(substep) + 0.5) * f64::from(dt))
             });
+            mechanisms.drive(&mut bodies, dt);
             for body in &mut bodies {
                 body.start = body.center;
                 if body.dynamic {
@@ -262,7 +277,11 @@ impl PhysicsWorld {
                 let (left, right) = bodies.split_at_mut(i + 1);
                 for b in right {
                     let a = &mut left[i];
-                    if !a.solid || !b.solid || (!a.dynamic && !b.dynamic) {
+                    if !a.solid
+                        || !b.solid
+                        || (!a.dynamic && !b.dynamic)
+                        || mechanisms.excludes(a.id, b.id)
+                    {
                         continue;
                     }
                     if let Some((time, normal)) = sweep(a, b) {
@@ -275,11 +294,16 @@ impl PhysicsWorld {
             }
             // Sequential impulses settle equal-mass stacks and initial intersections.
             for _ in 0..12 {
+                mechanisms.solve(&mut bodies);
                 for i in 0..bodies.len() {
                     let (left, right) = bodies.split_at_mut(i + 1);
                     for b in right {
                         let a = &mut left[i];
-                        if !a.solid || !b.solid || (!a.dynamic && !b.dynamic) {
+                        if !a.solid
+                            || !b.solid
+                            || (!a.dynamic && !b.dynamic)
+                            || mechanisms.excludes(a.id, b.id)
+                        {
                             continue;
                         }
                         if let Some((depth, normal)) = penetration(a, b) {
@@ -335,9 +359,27 @@ impl PhysicsWorld {
                 });
             }
         }
+        for index in 0..self.events.len() {
+            let entity = self.events[index].entity;
+            if !world.contains(entity) {
+                continue;
+            }
+            for &child in world.children(entity)? {
+                if world.mechanical(child).is_some_and(|m| {
+                    m.enabled && m.kind == engine_world::MechanicalKind::TouchTransmitter
+                }) {
+                    self.events.push(ContactEvent {
+                        entity: child,
+                        ..self.events[index]
+                    });
+                }
+            }
+        }
+        mechanisms.proximity(&bodies, &mut self.events);
         self.contacts = contacts;
         self.notified = notified;
         self.velocities.clear();
+        self.spins.clear();
         // Parents must be written first, then convert each absolute target through
         // the updated parent matrix. Otherwise moving parents double-move children.
         let mut targets = Vec::new();
@@ -346,20 +388,41 @@ impl PhysicsWorld {
                 continue;
             }
             self.velocities.insert(body.id, body.velocity);
+            if body.spin != Vec3::ZERO {
+                self.spins.insert(body.id, body.spin);
+            }
             let mut depth = 0;
             let mut parent = world.parent(body.id)?;
             while let Some(id) = parent {
                 depth += 1;
                 parent = world.parent(id)?;
             }
-            let translation =
-                world.world_transform(body.id)?.0.w_axis.truncate() + body.center - body.original;
-            targets.push((depth, body.id, translation));
+            let matrix = world.world_transform(body.id)?.0;
+            let translation = body.center + body.turn * (matrix.w_axis.truncate() - body.original);
+            let rotation = (body.turn != Quat::IDENTITY)
+                .then(|| body.turn * matrix.to_scale_rotation_translation().1.normalize());
+            targets.push((depth, body.id, translation, rotation));
         }
-        targets.sort_by_key(|&(depth, id, _)| (depth, id));
-        for (_, id, translation) in targets {
+        targets.sort_by_key(|&(depth, id, ..)| (depth, id));
+        for (_, id, translation, rotation) in targets {
             world.propagate_transforms();
             let mut local = world.local_transform(id)?;
+            if let Some(rotation) = rotation {
+                local.rotation = match world.parent(id)? {
+                    Some(parent) => {
+                        world
+                            .world_transform(parent)?
+                            .0
+                            .to_scale_rotation_translation()
+                            .1
+                            .normalize()
+                            .inverse()
+                            * rotation
+                    }
+                    None => rotation,
+                }
+                .normalize();
+            }
             local.translation = match world.parent(id)? {
                 Some(parent) => world
                     .world_transform(parent)?
@@ -578,6 +641,105 @@ mod tests {
     use super::*;
     use engine_world::{EntitySnapshot, LocalTransform};
     use glam::Quat;
+
+    use engine_world::{Mechanical, MechanicalKind as Kind};
+
+    fn link(
+        world: &mut SceneWorld,
+        parent: EntityId,
+        kind: Kind,
+        target: Option<EntityId>,
+    ) -> EntityId {
+        let mut entity = EntitySnapshot::default();
+        entity.parent = Some(parent);
+        entity.mechanical = Some(Mechanical {
+            target,
+            ..Mechanical::new(kind)
+        });
+        let id = entity.id;
+        world
+            .apply_commands(&[WorldCommand::Spawn(Box::new(entity))])
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn mechanical_rod_uses_attachment_offset_and_stops_on_target_removal() {
+        let mut world = SceneWorld::new();
+        let anchor = cube(&mut world, Vec3::Y * 8., true);
+        let weight = cube(&mut world, Vec3::ZERO, false);
+        let point = link(&mut world, anchor, Kind::Attachment, None);
+        world
+            .apply_commands(&[WorldCommand::SetLocalTransform {
+                entity: point,
+                value: LocalTransform {
+                    translation: -Vec3::Y,
+                    ..LocalTransform::IDENTITY
+                },
+            }])
+            .unwrap();
+        link(&mut world, weight, Kind::RodConstraint, Some(point));
+        let mut physics = PhysicsWorld::default();
+        tick(&mut physics, &mut world, 30);
+        assert!((world.local_transform(weight).unwrap().translation.y - 5.).abs() < 0.001);
+        world
+            .apply_commands(&[WorldCommand::Despawn(point)])
+            .unwrap();
+        tick(&mut physics, &mut world, 30);
+        assert!(world.local_transform(weight).unwrap().translation.y < 4.);
+    }
+
+    #[test]
+    fn mechanical_spring_settles_under_gravity() {
+        let mut world = SceneWorld::new();
+        let anchor = cube(&mut world, Vec3::Y * 8., true);
+        let weight = cube(&mut world, Vec3::ZERO, false);
+        link(&mut world, weight, Kind::SpringConstraint, Some(anchor));
+        tick(&mut PhysicsWorld::default(), &mut world, 240);
+        assert!(
+            (world.local_transform(weight).unwrap().translation.y - (6. - 9.81 / 40.)).abs() < 0.01
+        );
+    }
+
+    #[test]
+    fn mechanical_motor_and_collision_exclusion_are_pair_specific() {
+        let mut world = SceneWorld::new();
+        let anchor = cube(&mut world, Vec3::ZERO, true);
+        let rotor = cube(&mut world, Vec3::ZERO, false);
+        let falling = cube(&mut world, Vec3::Y * 2., false);
+        link(&mut world, rotor, Kind::NoCollisionConstraint, Some(anchor));
+        link(&mut world, rotor, Kind::Motor, Some(anchor));
+        let mut physics = PhysicsWorld::default();
+        tick(&mut physics, &mut world, 60);
+        let pose = world.local_transform(rotor).unwrap();
+        assert!(pose.translation.length() < 0.001);
+        assert!(pose.rotation.angle_between(Quat::from_rotation_y(1.)) < 0.002);
+        assert!(world.local_transform(falling).unwrap().translation.y > 0.99);
+        assert!(
+            !physics
+                .contacts
+                .contains_key(&(anchor.min(rotor), anchor.max(rotor)))
+        );
+    }
+
+    #[test]
+    fn mechanical_animation_controller_scales_local_motion() {
+        let mut world = SceneWorld::new();
+        let owner = cube(&mut world, Vec3::Y, true);
+        let control = link(&mut world, owner, Kind::AnimationController, None);
+        let animator = link(&mut world, control, Kind::Animator, None);
+        let clip = link(&mut world, animator, Kind::Animation, None);
+        let mut settings = world.mechanical(clip).unwrap();
+        settings.vector = [1., 0., 0.];
+        world
+            .apply_commands(&[WorldCommand::SetMechanical {
+                entity: clip,
+                value: Some(settings),
+            }])
+            .unwrap();
+        tick(&mut PhysicsWorld::default(), &mut world, 61);
+        assert!((world.local_transform(owner).unwrap().translation.x - 1f32.sin()).abs() < 0.001);
+    }
 
     fn cube(world: &mut SceneWorld, position: Vec3, anchored: bool) -> EntityId {
         let mut entity = EntitySnapshot::default();

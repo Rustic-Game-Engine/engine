@@ -101,7 +101,7 @@ impl EditorApp {
                 let objects = self.document.entity_snapshots().map_err(|e| e.to_string())?.iter().map(|s| json!({
                     "entity_id":s.id,"name":s.name,"folder":s.folder,"parent":s.parent,"translation":s.local_transform.translation.to_array(),
                     "rotation":s.local_transform.rotation.to_array(),"scale":s.local_transform.scale.to_array(),
-                    "part_attributes":s.part_attributes,"camera":s.camera,"light":s.light,"highlight":s.highlight,"effect":s.effect,"effect_group":s.effect_group,"scripts":s.scripts,
+                    "part_attributes":s.part_attributes,"camera":s.camera,"light":s.light,"mechanical":s.mechanical,"highlight":s.highlight,"effect":s.effect,"effect_group":s.effect_group,"scripts":s.scripts,
                     "mesh_asset":s.mesh.map(|m| m.asset),"material_asset":s.material.map(|m| m.asset),"primitive":s.primitive,
                     "textures":s.textures,"resolved_textures":self.document.world().resolved_textures(s.id)
                 })).collect::<Vec<_>>();
@@ -258,6 +258,24 @@ impl EditorApp {
                             before: before.light,
                             after: decode(value)?,
                         }),
+                        "mechanical" => {
+                            let before = before.mechanical.ok_or("object is not a Mechanical")?;
+                            let mut merged =
+                                serde_json::to_value(before).map_err(|e| e.to_string())?;
+                            for (key, value) in
+                                value.as_object().ok_or("mechanical must be an object")?
+                            {
+                                let target = merged
+                                    .get_mut(key)
+                                    .ok_or_else(|| format!("unknown Mechanical property: {key}"))?;
+                                *target = value.clone();
+                            }
+                            edits.push(engine_world::SceneEdit::Mechanical {
+                                entity: id,
+                                before: Some(before),
+                                after: Some(decode(&merged)?),
+                            });
+                        }
                         "highlight" => {
                             let before = before.highlight.ok_or("object is not a Highlight")?;
                             let mut merged =
@@ -385,12 +403,17 @@ impl EditorApp {
                         }
                         object.highlight = Some(engine_world::Highlight::default());
                     }
+                    "mechanical" => {
+                        object.mechanical = Some(engine_world::Mechanical::new(decode(
+                            &args["mechanical_kind"],
+                        )?));
+                    }
                     "blockout" => {
                         object.primitive = Some(engine_world::Primitive::Cube { size: 1.0 });
                     }
                     _ => {
                         return Err(
-                            "kind must be empty, folder, camera, light, highlight or blockout"
+                            "kind must be empty, folder, camera, light, highlight, mechanical or blockout"
                                 .into(),
                         );
                     }

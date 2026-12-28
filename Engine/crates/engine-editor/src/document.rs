@@ -837,6 +837,54 @@ impl AuthoringDocument {
         Ok(id)
     }
 
+    /// Adds a mechanical object using the selected parent as the first endpoint.
+    /// # Errors
+    /// Rejects missing parents and read-only documents.
+    pub fn add_mechanical(
+        &mut self,
+        kind: engine_world::MechanicalKind,
+        parent: Option<EntityId>,
+    ) -> Result<EntityId, AuthoringError> {
+        self.ensure_writable()?;
+        let snapshot = EntitySnapshot {
+            name: Some(kind.label()),
+            parent,
+            mechanical: Some(engine_world::Mechanical::new(kind)),
+            ..Default::default()
+        };
+        let id = snapshot.id;
+        self.undo
+            .execute(&mut self.world, SceneEdit::Create { snapshot })?;
+        self.selected = Some(id);
+        Ok(id)
+    }
+
+    /// Edits a Mechanical using the authoring undo history.
+    ///
+    /// # Errors
+    /// Rejects invalid properties, missing Mechanicals and read-only documents.
+    pub fn set_mechanical(
+        &mut self,
+        entity: EntityId,
+        after: engine_world::Mechanical,
+    ) -> Result<(), AuthoringError> {
+        self.ensure_writable()?;
+        let before = self.world.snapshot(entity)?.mechanical.ok_or_else(|| {
+            WorldError::InvalidArgument("Select a mechanical object to edit its settings".into())
+        })?;
+        if before != after {
+            self.undo.execute(
+                &mut self.world,
+                SceneEdit::Mechanical {
+                    entity,
+                    before: Some(before),
+                    after: Some(after),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// Edits a Highlight using the authoring undo history.
     ///
     /// # Errors
@@ -1024,6 +1072,9 @@ impl AuthoringDocument {
             .map(|snapshot| {
                 let mut copy = snapshot.clone();
                 copy.id = ids[&snapshot.id];
+                if let Some(m) = &mut copy.mechanical {
+                    m.remap_entities(&ids);
+                }
                 if let Some(effect) = &mut copy.effect {
                     effect.remap_entities(&ids);
                 }
@@ -2127,6 +2178,50 @@ mod agent_authoring_tests {
         assert_eq!(document.scene_startup_scripts().len(), 1);
         assert!(document.world().contains(id));
     }
+    #[test]
+    fn mechanical_catalog_round_trips_and_paste_relinks_internal_targets() {
+        use engine_world::{Mechanical, MechanicalKind};
+        let temporary = tempfile::tempdir().unwrap();
+        let project = Project::create(
+            temporary.path().join("machines"),
+            "Machines",
+            ProjectTemplate::Blank,
+        )
+        .unwrap();
+        let mut doc = AuthoringDocument::open(project.clone(), false).unwrap();
+        let root = doc.add_folder(None).unwrap();
+        let mut objects = Vec::new();
+        for &(_, kinds) in MechanicalKind::GROUPS {
+            for &kind in kinds {
+                let id = doc.add_mechanical(kind, Some(root)).unwrap();
+                objects.push((id, kind));
+            }
+        }
+        let target = objects[0].0;
+        let rod = doc
+            .add_mechanical(MechanicalKind::RodConstraint, Some(root))
+            .unwrap();
+        let mut settings = Mechanical::new(MechanicalKind::RodConstraint);
+        settings.target = Some(target);
+        settings.length = 6.;
+        doc.set_mechanical(rod, settings).unwrap();
+        assert!(doc.undo().unwrap());
+        assert_eq!(doc.world().mechanical(rod).unwrap().target, None);
+        assert!(doc.redo().unwrap());
+        let source = doc.snapshot_tree(root).unwrap();
+        let copy = doc.paste_tree(&source, None).unwrap().unwrap();
+        let copied = doc.snapshot_tree(copy).unwrap();
+        let new_target = copied.iter().find_map(|s| s.mechanical?.target).unwrap();
+        assert_ne!(new_target, target);
+        assert_eq!(doc.world().parent(new_target).unwrap(), Some(copy));
+        doc.save().unwrap();
+        let reopened = AuthoringDocument::open(project, true).unwrap();
+        for (id, kind) in objects {
+            assert_eq!(reopened.world().mechanical(id), Some(Mechanical::new(kind)));
+        }
+        assert_eq!(reopened.world().mechanical(rod), Some(settings));
+    }
+
     #[test]
     fn highlight_child_round_trips_through_undo_and_scene_reload() {
         let temporary = tempfile::tempdir().unwrap();
