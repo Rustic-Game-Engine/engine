@@ -21,8 +21,8 @@ pass `--website-address 0.0.0.0:8080`. Static hosts such as GitHub Pages cannot 
 this package. Use the engine's Static WebAssembly mode for those hosts, with its
 smaller set of supported languages.
 
-The host renders frames at the browser game area's aspect ratio with a 640-pixel
-maximum edge. It streams up to 30 PNG-compressed frames per second and stereo
+The host renders frames at the browser game area's aspect ratio with up to 7,680 pixels
+per edge and 33,177,600 pixels total. Resolution adapts to playback speed. It streams up to 30 PNG-compressed frames per second and stereo
 48 kHz audio. Bandwidth depends on scene complexity, and network latency affects
 playability. Click/tap the canvas to enable browser audio.
 Keyboard, mouse buttons, wheel, and touch input work over the game image.

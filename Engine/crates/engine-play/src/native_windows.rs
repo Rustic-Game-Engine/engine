@@ -207,13 +207,61 @@ pub struct WindowFeedback {
     pub closed: bool,
 }
 
+/// Native render targets and presentation textures both use RGBA8. Only the
+/// editor protocol needs BGRA8, so convert at that boundary.
+#[cfg(feature = "native")]
+#[derive(Clone)]
+pub struct RgbaFrame {
+    pub sequence: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride_bytes: u32,
+    pub pixels: Vec<u8>,
+}
+
+#[cfg(feature = "native")]
+fn swap_red_blue(mut pixels: Vec<u8>) -> Vec<u8> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    pixels
+}
+
+#[cfg(feature = "native")]
+impl From<RgbaFrame> for crate::BgraFrame {
+    fn from(frame: RgbaFrame) -> Self {
+        Self {
+            sequence: frame.sequence,
+            width: frame.width,
+            height: frame.height,
+            stride_bytes: frame.stride_bytes,
+            pixels: swap_red_blue(frame.pixels),
+        }
+    }
+}
+
+#[cfg(feature = "native")]
+impl From<crate::BgraFrame> for RgbaFrame {
+    fn from(frame: crate::BgraFrame) -> Self {
+        Self {
+            sequence: frame.sequence,
+            width: frame.width,
+            height: frame.height,
+            stride_bytes: frame.stride_bytes,
+            pixels: swap_red_blue(frame.pixels),
+        }
+    }
+}
+
 /// Shared by the native host and authenticated simulation. Each window retains
 /// at most one unread frame and only the latest resize and keyboard state.
 #[cfg(feature = "native")]
 #[derive(Default)]
 pub struct WindowExchange {
+    /// Packaged launchers only consume control replies. Editor previews need pixels too.
+    pub native_presentation_only: bool,
     pub views: BTreeMap<GameWindowId, WindowView>,
-    pub frames: BTreeMap<GameWindowId, crate::BgraFrame>,
+    pub frames: BTreeMap<GameWindowId, RgbaFrame>,
     pub feedback: BTreeMap<GameWindowId, WindowFeedback>,
     pub errors: Vec<String>,
 }

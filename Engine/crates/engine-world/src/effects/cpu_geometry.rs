@@ -39,7 +39,7 @@ pub(super) fn trail_geometry(
         .map(|(point, _)| parent.transform_point3(*point))
         .collect();
     let subdivisions = 1 + trail.smoothing.min(16) + trail.corner_vertices.min(8);
-    let path = smooth_path(&path, subdivisions as u16);
+    let mut path = smooth_path(&path, subdivisions as u16);
     let ages: Vec<_> = (0..path.len())
         .map(|index| {
             let sample = index as f32 / (path.len() - 1) as f32 * (samples.len() - 1) as f32;
@@ -49,6 +49,22 @@ pub(super) fn trail_geometry(
         })
         .collect();
     let width_scale = owner.to_scale_rotation_translation().0.abs().max_element();
+    // Keep age, color and cap indices aligned when smoothing produces
+    // coincident vertices (including collapsed parent transforms).
+    let mut ages = ages;
+    let mut kept = 0;
+    for i in 0..path.len() {
+        if path[i].is_finite() && (kept == 0 || path[i].distance_squared(path[kept - 1]) > 1e-10) {
+            path[kept] = path[i];
+            ages[kept] = ages[i];
+            kept += 1;
+        }
+    }
+    if kept < 2 {
+        return None;
+    }
+    path.truncate(kept);
+    ages.truncate(kept);
     let widths: Vec<_> = ages
         .iter()
         .map(|age| {
@@ -86,11 +102,12 @@ pub(super) fn trail_geometry(
             let side =
                 (Vec3::from(mesh.positions[index * 2 + 1]) - path[index]).normalize_or_zero();
             let normal = Vec3::from(mesh.normals[index * 2]);
+            let u = mesh.tex_coords[index * 2][0];
             let base = mesh.positions.len() as u32;
             let segments = trail.cap_vertices.clamp(1, 16) + 1;
             mesh.positions.push(path[index].to_array());
             mesh.normals.push(normal.to_array());
-            mesh.tex_coords.push([index as f32, 0.5]);
+            mesh.tex_coords.push([u, 0.5]);
             colors.push(color(ages[index]));
             for step in 0..=segments {
                 let angle = PI * step as f32 / segments as f32;
@@ -100,8 +117,7 @@ pub(super) fn trail_geometry(
                         .to_array(),
                 );
                 mesh.normals.push(normal.to_array());
-                mesh.tex_coords
-                    .push([index as f32, angle.cos().midpoint(1.0)]);
+                mesh.tex_coords.push([u, angle.cos().midpoint(1.0)]);
                 colors.push(color(ages[index]));
                 if step > 0 {
                     mesh.indices.extend([base, base + step, base + step + 1]);
@@ -567,6 +583,20 @@ mod tests {
         )
         .unwrap();
         assert!(smooth.mesh.positions.len() > plain.mesh.positions.len());
+        assert_eq!(smooth.mesh.tex_coords.last().unwrap()[0], 1.0);
+        let collapsed = VecDeque::from([(Vec3::X, 0.8), (Vec3::X, 0.0)]);
+        assert!(
+            trail_geometry(
+                entity,
+                &collapsed,
+                &trail,
+                parent,
+                Mat4::IDENTITY,
+                Vec3::Z,
+                0.0
+            )
+            .is_none()
+        );
         assert_eq!(smooth.colors.len(), smooth.mesh.positions.len());
         assert!(smooth.mesh.positions.iter().all(|p| p[1] > 4.5));
         assert!(
