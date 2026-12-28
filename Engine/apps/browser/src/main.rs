@@ -12,6 +12,8 @@ struct BrowserGame {
     models: std::collections::BTreeMap<engine_core::AssetId, engine_assets::ModelArtifact>,
     ui: game_ui::GameUi,
     pending_ui: Option<game_ui::UiFrame>,
+    // Own the bytes referenced by /frame.json until a new frame is published.
+    presented_rgba: Vec<u8>,
 }
 thread_local! { static GAME: RefCell<Option<BrowserGame>> = const { RefCell::new(None) }; }
 
@@ -38,6 +40,7 @@ fn initialize() -> Result<(), String> {
             models,
             ui,
             pending_ui: None,
+            presented_rgba: Vec::new(),
         })
     });
     Ok(())
@@ -120,11 +123,20 @@ pub extern "C" fn rustic_tick(width: u32, height: u32, seconds: f64) {
             .take()
             .unwrap_or(ui_frame)
             .composite_rgba(&mut frame.rgba8)?;
-        std::fs::write("/frame.rgba", frame.rgba8).map_err(|e| e.to_string())?;
+        // The single-threaded loader presents synchronously after rustic_tick.
+        // Pass a linear memory offset instead of copying through MEMFS twice.
+        game.presented_rgba = frame.rgba8;
+        let offset = game.presented_rgba.as_ptr() as usize;
         std::fs::write(
             "/frame.json",
-            serde_json::to_vec(&(width, height, game.renderer.stats().frame_count))
-                .map_err(|e| e.to_string())?,
+            serde_json::to_vec(&(
+                width,
+                height,
+                game.renderer.stats().frame_count,
+                offset,
+                game.presented_rgba.len(),
+            ))
+            .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         Ok::<(), String>(())

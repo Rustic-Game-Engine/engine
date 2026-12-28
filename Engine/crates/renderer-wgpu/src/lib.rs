@@ -3398,7 +3398,38 @@ fn render_with_context(
 }
 
 #[cfg(not(target_os = "emscripten"))]
+struct SurfaceGeometry {
+    vertices: Vec<MeshVertex>,
+    indices: Vec<u32>,
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+}
+
+#[cfg(not(target_os = "emscripten"))]
+impl SurfaceGeometry {
+    fn new(device: &wgpu::Device, mesh: &TexturedMesh) -> Self {
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rustic-m2-surface-vertices"),
+            contents: &vertex_bytes(&mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rustic-m2-surface-indices"),
+            contents: &u32_bytes(&mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        Self {
+            vertices: mesh.vertices.clone(),
+            indices: mesh.indices.clone(),
+            vertex_buffer,
+            index_buffer,
+        }
+    }
+}
+
+#[cfg(not(target_os = "emscripten"))]
 struct SurfaceMeshRenderer {
+    geometry: Option<SurfaceGeometry>,
     pipeline: wgpu::RenderPipeline,
     bind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -3520,6 +3551,7 @@ impl SurfaceMeshRenderer {
             bind_layout,
             sampler,
             uniform,
+            geometry: None,
             source: None,
             depth: None,
         }
@@ -3620,18 +3652,15 @@ impl SurfaceMeshRenderer {
             },
             texture.size(),
         );
-        let vertex_bytes = vertex_bytes(&mesh.vertices);
-        let index_bytes = u32_bytes(&mesh.indices);
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("rustic-m2-surface-vertices"),
-            contents: &vertex_bytes,
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("rustic-m2-surface-indices"),
-            contents: &index_bytes,
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        // Desktop game frames change the texture and camera, not the display quad.
+        if self.geometry.as_ref().is_some_and(|geometry| {
+            geometry.vertices != mesh.vertices || geometry.indices != mesh.indices
+        }) {
+            self.geometry = None;
+        }
+        let geometry = self
+            .geometry
+            .get_or_insert_with(|| SurfaceGeometry::new(device, mesh));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("rustic-m2-surface-command-encoder"),
         });
@@ -3656,7 +3685,7 @@ impl SurfaceMeshRenderer {
                     view: depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                        store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,
                 }),
@@ -3666,8 +3695,8 @@ impl SurfaceMeshRenderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, bind_group, &[]);
-            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-            pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_vertex_buffer(0, geometry.vertex_buffer.slice(..));
+            pass.set_index_buffer(geometry.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..index_count, 0, 0..1);
         }
         Ok(encoder.finish())
