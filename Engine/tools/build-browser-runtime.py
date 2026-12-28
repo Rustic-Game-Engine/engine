@@ -11,7 +11,9 @@ import subprocess
 def bindgen_sysroot_arguments(sysroot):
     # bindgen parses this variable with POSIX shell rules, including on Windows.
     # Forward slashes preserve drive paths; quoting preserves spaces in SDK paths.
-    return shlex.join(['--sysroot=' + sysroot.as_posix()])
+    # Bindgen skips hidden functions. Expose the QuickJS C API when parsing
+    # the WebAssembly headers without changing the final linker's exports.
+    return shlex.join(['--sysroot=' + sysroot.as_posix(), '-fvisibility=default'])
 
 
 def emscripten_tool_environment(resolve_tool=None):
