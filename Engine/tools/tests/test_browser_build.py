@@ -14,6 +14,8 @@ class BindgenArgumentsTests(unittest.TestCase):
     def test_windows_sdk_path_preserves_drive_and_separators(self):
         root = PureWindowsPath(r'D:\a\engine\Engine\.tools\emsdk\upstream\emscripten\cache\sysroot')
         actual = shlex.split(browser_build.bindgen_sysroot_arguments(root))
+        self.assertEqual(actual, ['--sysroot=D:/a/engine/Engine/.tools/emsdk/upstream/emscripten/cache/sysroot',
+                                  '-fvisibility=default'])
         self.assertEqual(actual, ['--sysroot=D:/a/engine/Engine/.tools/emsdk/upstream/emscripten/cache/sysroot', '-fvisibility=default'])
 
     def test_sdk_paths_with_spaces_remain_a_single_argument(self):

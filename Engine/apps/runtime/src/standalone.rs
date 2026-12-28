@@ -26,9 +26,11 @@ pub(super) fn run(executable: &Path) -> Result<(), String> {
         PlayMode::Standalone,
         session.path(),
     );
-    launch
-        .extra_arguments
-        .extend(["--game-title".into(), title.to_owned()]);
+    launch.extra_arguments.extend([
+        "--native-presentation-only".into(),
+        "--game-title".into(),
+        title.to_owned(),
+    ]);
     let mut runtime = SupervisedRuntime::spawn(&launch).map_err(|e| e.to_string())?;
     let mut shutdown_deadline = None;
     loop {
