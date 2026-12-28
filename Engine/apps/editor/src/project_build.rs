@@ -1,6 +1,7 @@
 //! Project distribution UI and shell-free packaging jobs.
 mod installer_ui;
 mod portable;
+mod web_app;
 use eframe::egui;
 use engine_editor::AuthoringDocument;
 use engine_platform::AtomicFileService;
@@ -36,6 +37,8 @@ impl Target {
 #[serde(default)]
 struct Settings {
     target: Target,
+    web_app: web_app::Framework,
+    web_typescript: bool,
     name: String,
     version: String,
     publisher: String,
@@ -54,6 +57,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             target: Target::Windows,
+            web_app: web_app::Framework::default(),
+            web_typescript: false,
             name: "Game".into(),
             version: "1.0.0".into(),
             publisher: String::new(),
@@ -179,6 +184,21 @@ impl ProjectBuild {
                             }
                         }
                         Target::Website => {
+                            egui::ComboBox::from_label("Web app")
+                                .selected_text(self.settings.web_app.label())
+                                .show_ui(ui, |ui| {
+                                    for app in web_app::Framework::ALL {
+                                        ui.selectable_value(&mut self.settings.web_app, app, app.label());
+                                    }
+                                });
+                            if self.settings.web_app != web_app::Framework::Static {
+                                ui.horizontal(|ui| {
+                                    ui.label("App language");
+                                    ui.radio_value(&mut self.settings.web_typescript, false, "JavaScript");
+                                    ui.radio_value(&mut self.settings.web_typescript, true, "TypeScript");
+                                });
+                                ui.label("Open web-app/ with Node.js 24. Run npm install and npm run dev. This app includes its own copy of the game.");
+                            }
                             ui.label("Deploy website/ to a static host such as Vercel, or upload website.zip to an HTML5 game portal. Both contain the same game.");
                             ui.small("Runs in the browser with WebAssembly. Supports Lua 5.4, JavaScript and HTML/CSS.");
                         }
@@ -634,6 +654,7 @@ fn build(root: &Path, output: &Path, settings: &Settings, runtime: &Path) -> Res
                 &portable::runtime_directory(runtime),
                 &settings.name,
             )?;
+            web_app::export(output, settings.web_app, settings.web_typescript)?;
             fs::remove_dir_all(output.join("data")).map_err(|e| e.to_string())?;
         }
         Target::Apk | Target::Aab => {
@@ -914,6 +935,22 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 mod tests {
     use super::*;
     #[test]
+    fn web_app_choices_round_trip() {
+        for web_app in web_app::Framework::ALL {
+            let settings = Settings {
+                target: Target::Website,
+                web_app,
+                web_typescript: true,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_vec(&settings).unwrap();
+            let loaded: Settings = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(loaded.web_app, web_app);
+            assert!(loaded.web_typescript);
+        }
+    }
+
+    #[test]
     fn all_website_settings_use_the_browser_runtime() {
         for json in [
             r#"{"target":"Website"}"#,
@@ -922,6 +959,7 @@ mod tests {
         ] {
             let settings: Settings = serde_json::from_str(json).unwrap();
             assert!(uses_browser_runtime(&settings));
+            assert_eq!(settings.web_app, web_app::Framework::Static);
             assert!(
                 serde_json::to_value(settings)
                     .unwrap()

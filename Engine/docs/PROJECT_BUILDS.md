@@ -465,6 +465,30 @@ For other static hosts, serve the folder over HTTP or HTTPS with the MIME type
 `application/wasm` for `.wasm` files. Subdirectories work too. If the host returns
 a 404, check that `index.html` is directly inside the published directory.
 
+### Add a JavaScript or TypeScript app
+
+In **File → Build Project… → Web (HTML5)**, leave **Web app** on **Static HTML5** for the smallest output. To customize the page or host the game with Node.js, choose a framework, pick **JavaScript** or **TypeScript** under **App language**, and click **Build Project**. The editor remembers these settings.
+
+The optional `web-app/` folder is a self-contained npm project with a copy of the game. Install Node.js 24, open a terminal in the build output folder and run the following commands.
+
+```sh
+cd web-app
+npm install
+npm run dev
+```
+
+Open the URL printed in the terminal. The game should fill the page. Click inside the game for focus and sound. Install other libraries with npm in this folder and import them in the app entry point.
+
+| Web app | Entry point | Publish |
+| --- | --- | --- |
+| Next.js | `pages/index.jsx` or `pages/index.tsx` | Use `web-app/` as the Vercel project root with the Next.js preset, or run `npm run build` and `npm start` on a Node.js host. |
+| Node.js (Express) | `server.js` or `server.ts` | Run `npm start` on a Node.js 24 host. Set `PORT` to change the default of 3000. |
+| Vite, Vite + React, Vite + Vue | `main.js` or `main.ts` (React also has a Game component) | Run `npm run build` and publish `dist/`. Test with `npm run preview`. |
+
+Next.js and Vite embed the player in an iframe. Express serves the game directly. The app language applies to the surrounding page or server. Gameplay scripts still use the browser runtime described below. Vite and Express TypeScript projects include `npm run typecheck`. Next.js checks types during its build.
+
+Keep your customized app in a separate project. To refresh its game, replace the contents of `public/game/` (Express uses `public/`) with the new `website/` contents. If the game frame is blank, check that the copied folder contains `index.html` directly. The original `website.zip` contains only the static game and excludes app customizations.
+
 ### Preview locally
 
 From the build output folder, run the following with Python 3 installed.

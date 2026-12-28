@@ -217,7 +217,12 @@ standard .NET install locations, PATH, and custom locations set through
 Use File → Build Project… → Web (HTML5). The editor exports one static game.
 Publish website/ to a static host or submit website.zip to a portal accepting
 HTML5 archives. Both have index.html at the root. No native server is needed.
-Only Lua 5.4, JavaScript and HTML/CSS behaviors run in the browser. Flag
+For a separate npm app, choose Next.js, Node.js (Express), Vite, Vite + React
+or Vite + Vue under Web app. Select JavaScript or TypeScript for the app.
+Run npm install and npm run dev in web-app/ with Node.js 24. Next.js and Vite
+embed public/game/ in an iframe. Express serves public/ directly. App edits
+stay outside website.zip. Static HTML5 remains the default.
+Only Lua 5.4, JavaScript and HTML/CSS behaviors run in the game. Flag
 unsupported scripts and discuss porting them before changing the project.
 Do not create a separate web/ project or attach export helpers as gameplay
 scripts. There is no agent export tool. Use the editor's build dialog.
