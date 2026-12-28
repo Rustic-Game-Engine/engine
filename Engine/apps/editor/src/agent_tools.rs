@@ -1315,6 +1315,26 @@ fn texture_inspect(document: &AuthoringDocument, id: EntityId) -> Result<Value, 
         json!({"entity_id":id,"textures":direct,"resolved_textures":world.resolved_textures(id),"texture_children":children}),
     )
 }
+fn edit_texture_preset(document: &mut AuthoringDocument, args: &Value) -> Result<Value, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PresetRequest {
+        entity_id: EntityId,
+        preset: engine_world::TexturePreset,
+    }
+    let request: PresetRequest = decode(args)?;
+    let id = request.entity_id;
+    document
+        .set_texture_preset(id, request.preset)
+        .map_err(|e| e.to_string())?;
+    let textures = document
+        .world()
+        .surface_textures(id)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    Ok(json!({"entity_id":id,"textures":textures,"saved":false}))
+}
+
 fn edit_textures(
     document: &mut AuthoringDocument,
     args: &Value,
@@ -1322,6 +1342,9 @@ fn edit_textures(
 ) -> Result<Value, String> {
     if document.is_read_only() {
         return Err("document is read-only".into());
+    }
+    if !child && args.get("preset").is_some() {
+        return edit_texture_preset(document, args);
     }
     let request: TextureRequest = decode(args)?;
     if !child && request.name.is_some() {
@@ -1496,6 +1519,22 @@ mod texture_flow_tests {
             )
             .is_err()
         );
+        let preset = app
+            .agent_tool(
+                "texture_update",
+                &json!({"entity_id":id,"preset":"Brick"}),
+                &context,
+            )
+            .unwrap();
+        assert_eq!(preset["textures"]["preset"], "Brick");
+        assert!(
+            app.agent_tool(
+                "texture_update",
+                &json!({"entity_id":id,"preset":"Unknown"}),
+                &context
+            )
+            .is_err()
+        );
         let surface = app.agent_tool(
             "texture_create_child",
             &json!({"entity_id":id,"maps":{"Normal":"assets/normal.png","Emissive":"assets/sky.hdr"}}),
@@ -1554,7 +1593,7 @@ mod texture_flow_tests {
         let inspected = app
             .agent_tool("texture_inspect", &json!({"entity_id":id}), &context)
             .unwrap();
-        assert!(inspected["textures"].is_null());
+        assert_eq!(inspected["resolved_textures"]["preset"], "Brick");
         assert!(
             inspected["texture_children"]
                 .as_array()
