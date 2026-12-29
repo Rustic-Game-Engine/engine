@@ -2339,6 +2339,11 @@ mod agent_authoring_tests {
             TexturePreset::Plastic
         );
         document.redo().unwrap();
+        let legacy = engine_world::SurfaceTextures {
+            preset: TexturePreset::Brick,
+            ..legacy
+        };
+        assert_eq!(document.world().resolved_textures(owner), legacy);
         let child = document.add_surface_child(owner, false).unwrap();
         assert_eq!(document.world().resolved_textures(owner), legacy);
         assert!(document.world().surface_textures(owner).unwrap().is_none());
@@ -2350,7 +2355,10 @@ mod agent_authoring_tests {
         document.redo().unwrap();
         document.select(Some(child));
         assert_eq!(document.selected(), Some(child));
-        let mut textures = engine_world::SurfaceTextures::default();
+        let mut textures = engine_world::SurfaceTextures {
+            preset: TexturePreset::Brick,
+            ..Default::default()
+        };
         textures
             .maps
             .insert(engine_world::TextureMap::Normal, "assets/normal.png".into());
@@ -2374,7 +2382,6 @@ mod agent_authoring_tests {
         surface.image_texture = Some(overlay.clone());
         document.set_textures(image, Some(surface)).unwrap();
         document.undo().unwrap();
-        textures.preset = TexturePreset::Brick;
         assert_eq!(document.world().resolved_textures(owner), textures);
         document.redo().unwrap();
         textures.image_texture = Some(overlay);
