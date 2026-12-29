@@ -936,6 +936,9 @@ impl AuthoringDocument {
     }
 
     /// Adds an isolated height map without migrating the parent's material.
+    ///
+    /// # Errors
+    /// Returns an error for a read-only document, an invalid parent or a failed spawn.
     pub fn add_displacement_child(&mut self, parent: EntityId) -> Result<EntityId, AuthoringError> {
         self.ensure_writable()?;
         let owner = self.world.snapshot(parent)?;
@@ -2396,7 +2399,7 @@ mod agent_authoring_tests {
         map.height_scale = 0.35;
         d.set_textures(child, Some(map)).unwrap();
         let mut env = d.world().environment().clone();
-        env.terrain = Some(Default::default());
+        env.terrain = Some(engine_world::terrain::Terrain::default());
         env.hdri_intensity = 1.;
         env.scattering = 0.03;
         d.set_environment(env.clone()).unwrap();
@@ -2410,8 +2413,15 @@ mod agent_authoring_tests {
         let resolved = d.world().resolved_textures(owner);
         assert_eq!(resolved.preset, TexturePreset::Metal);
         assert_eq!(resolved.maps[&TextureMap::Height], "assets/height.png");
-        assert_eq!(resolved.height_scale, 0.35);
-        assert_eq!(d.world().part_attributes(owner).unwrap().color, color);
+        assert_eq!(resolved.height_scale.to_bits(), 0.35_f32.to_bits());
+        assert_eq!(
+            d.world()
+                .part_attributes(owner)
+                .unwrap()
+                .color
+                .map(f32::to_bits),
+            color.map(f32::to_bits)
+        );
     }
     #[test]
     fn texture_child_authoring_saves_and_respects_undo_and_read_only() {

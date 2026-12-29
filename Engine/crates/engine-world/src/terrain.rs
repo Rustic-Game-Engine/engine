@@ -43,38 +43,40 @@ pub struct Droplet {
 }
 impl Default for Terrain {
     fn default() -> Self {
-        use crate::TexturePreset::*;
+        use crate::TexturePreset::{
+            Asphalt, Concrete, Granite, Grass, Marble, Plastic, Sand, Slate, Snow, Wood,
+        };
         let presets = [
             Grass, Grass, Grass, Concrete, Concrete, Sand, Granite, Granite, Slate, Slate, Sand,
             Concrete, Snow, Marble, Asphalt, Marble, Wood, Wood, Snow, Plastic,
         ];
         let palette = [
-            ("Grass", 0x58743a, 0.85),
-            ("Meadow", 0x90a451, 0.8),
-            ("Moss", 0x44512c, 0.9),
-            ("Soil", 0x684933, 0.94),
-            ("Mud", 0x44352b, 0.28),
-            ("Sand", 0xd5b980, 0.72),
-            ("Gravel", 0x928578, 0.8),
-            ("Granite", 0x76777a, 0.55),
-            ("Basalt", 0x363639, 0.68),
-            ("Slate", 0x596270, 0.42),
-            ("Sandstone", 0xba7c52, 0.8),
-            ("Clay", 0x93482e, 0.7),
-            ("Snow", 0xe7f1fc, 0.78),
-            ("Ice", 0xb1dce7, 0.12),
-            ("Ash", 0x565353, 0.9),
-            ("Limestone", 0xbdb69c, 0.65),
-            ("Peat", 0x332720, 0.92),
-            ("Forest floor", 0x544329, 0.85),
-            ("Salt", 0xdad6ca, 0.6),
-            ("Water", 0x207b91, 0.08),
+            ("Grass", [0x58_u8, 0x74, 0x3a], 0.85),
+            ("Meadow", [0x90_u8, 0xa4, 0x51], 0.8),
+            ("Moss", [0x44_u8, 0x51, 0x2c], 0.9),
+            ("Soil", [0x68_u8, 0x49, 0x33], 0.94),
+            ("Mud", [0x44_u8, 0x35, 0x2b], 0.28),
+            ("Sand", [0xd5_u8, 0xb9, 0x80], 0.72),
+            ("Gravel", [0x92_u8, 0x85, 0x78], 0.8),
+            ("Granite", [0x76_u8, 0x77, 0x7a], 0.55),
+            ("Basalt", [0x36_u8, 0x36, 0x39], 0.68),
+            ("Slate", [0x59_u8, 0x62, 0x70], 0.42),
+            ("Sandstone", [0xba_u8, 0x7c, 0x52], 0.8),
+            ("Clay", [0x93_u8, 0x48, 0x2e], 0.7),
+            ("Snow", [0xe7_u8, 0xf1, 0xfc], 0.78),
+            ("Ice", [0xb1_u8, 0xdc, 0xe7], 0.12),
+            ("Ash", [0x56_u8, 0x53, 0x53], 0.9),
+            ("Limestone", [0xbd_u8, 0xb6, 0x9c], 0.65),
+            ("Peat", [0x33_u8, 0x27, 0x20], 0.92),
+            ("Forest floor", [0x54_u8, 0x43, 0x29], 0.85),
+            ("Salt", [0xda_u8, 0xd6, 0xca], 0.6),
+            ("Water", [0x20_u8, 0x7b, 0x91], 0.08),
         ]
         .into_iter()
         .enumerate()
         .map(|(i, (name, rgb, roughness))| Ground {
             name: name.into(),
-            color: [16, 8, 0].map(|shift| (((rgb >> shift) & 255) as f32 / 255.).powf(2.2)),
+            color: rgb.map(|channel| (f32::from(channel) / 255.).powf(2.2)),
             surface: crate::SurfaceTextures {
                 preset: presets[i],
                 pbr: true,
@@ -101,6 +103,15 @@ impl Default for Terrain {
         }
     }
 }
+// Grid indices and spray seeds are at most 128² × 7 + 3, exactly representable.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "bounded grid indices fit in the f32 mantissa"
+)]
+fn grid_number(index: usize) -> f32 {
+    index as f32
+}
+
 impl Terrain {
     pub fn valid(&self) -> bool {
         matches!(self.subdivisions, 1 | 2 | 4)
@@ -136,13 +147,26 @@ impl Terrain {
         self.occupied.clear();
     }
     pub fn spacing(&self) -> f32 {
-        32. / self.size as f32
+        32. / grid_number(self.size)
+    }
+    /// World coordinate of a grid line on either horizontal axis.
+    pub fn cell_edge(&self, index: usize) -> f32 {
+        grid_number(index) * self.spacing() - 16.
+    }
+    /// Map a world coordinate onto a grid axis, clamping outside the field.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "floor to a nonnegative cell number after clamping to the terrain bounds"
+    )]
+    pub fn cell_axis(&self, value: f32) -> usize {
+        (((value + 16.).clamp(0., 32.) / self.spacing()).floor() as usize).min(self.size - 1)
     }
     pub fn index(&self, x: f32, z: f32) -> Option<usize> {
         if !(-16.0..16.).contains(&x) || !(-16.0..16.).contains(&z) {
             return None;
         }
-        let axis = |v: f32| (((v + 16.) / self.spacing()) as usize).min(self.size - 1);
+        let axis = |v: f32| self.cell_axis(v);
         Some(axis(z) * self.size + axis(x))
     }
     pub fn level(&self, i: usize) -> f32 {
@@ -162,15 +186,15 @@ impl Terrain {
             let (dz, dx) = angle.sin_cos();
             let k = std::f32::consts::TAU / (self.wavelength * ratio);
             let phase = k * (dx * x + dz * z - self.time * self.speed * ratio.sqrt());
-            let (s, c) = phase.sin_cos();
-            let lateral = self.steepness * amplitude.min(0.85 / k) * c;
-            sum += glam::Vec3::new(lateral * dx, amplitude * s, lateral * dz) * weight;
+            let (sine, cosine) = phase.sin_cos();
+            let lateral = self.steepness * amplitude.min(0.85 / k) * cosine;
+            sum += glam::Vec3::new(lateral * dx, amplitude * sine, lateral * dz) * weight;
         }
         sum
     }
     pub fn surface(&self, i: usize) -> f32 {
-        let x = ((i % self.size) as f32 + 0.5) * self.spacing() - 16.;
-        let z = ((i / self.size) as f32 + 0.5) * self.spacing() - 16.;
+        let x = (grid_number(i % self.size) + 0.5) * self.spacing() - 16.;
+        let z = (grid_number(i / self.size) + 0.5) * self.spacing() - 16.;
         // Invert horizontal displacement to sample the crest at a fixed world point.
         let mut d = glam::Vec3::ZERO;
         for _ in 0..3 {
@@ -202,11 +226,12 @@ impl Terrain {
             if impact < 0.45 || self.cells[i].depth < 0.02 {
                 continue;
             }
-            let x = ((i % self.size) as f32 + 0.5) * self.spacing() - 16.;
-            let z = ((i / self.size) as f32 + 0.5) * self.spacing() - 16.;
+            let x = (grid_number(i % self.size) + 0.5) * self.spacing() - 16.;
+            let z = (grid_number(i / self.size) + 0.5) * self.spacing() - 16.;
             let speed = impact.min(6.);
-            for j in 0..(1 + (speed * 0.6) as usize).min(512 - particles.len()) {
-                let angle = (i * 7 + j) as f32 * 2.4 + self.time * 39.;
+            let count = 1 + [1., 2., 3.].partition_point(|threshold| *threshold <= speed * 0.6);
+            for j in 0..count.min(512 - particles.len()) {
+                let angle = grid_number(i * 7 + j) * 2.4 + self.time * 39.;
                 let (s, c) = angle.sin_cos();
                 let position = glam::Vec3::new(x, self.surface(i) + 0.06 + height.min(0.15), z);
                 particles.push(Droplet {
@@ -223,7 +248,7 @@ impl Terrain {
         let Some([east, south]) = self.flow.get(i).copied() else {
             return glam::Vec3::ZERO;
         };
-        let west = if i % self.size == 0 {
+        let west = if i.is_multiple_of(self.size) {
             0.
         } else {
             self.flow[i - 1][0]
@@ -251,7 +276,7 @@ impl Terrain {
         for (i, c) in self.cells.iter().enumerate() {
             change[i] += c.source * dt;
             for (axis, j) in [i + 1, i + self.size].into_iter().enumerate() {
-                if j >= self.cells.len() || (axis == 0 && j % self.size == 0) {
+                if j >= self.cells.len() || (axis == 0 && j.is_multiple_of(self.size)) {
                     continue;
                 }
                 let b = self.cells[j];
@@ -259,7 +284,7 @@ impl Terrain {
                 let left = (c.height + c.depth + self.occupied[i] - floor).max(0.);
                 let right = (b.height + b.depth + self.occupied[j] - floor).max(0.);
                 let q = &mut self.flow[i][axis];
-                let accel = 9.81 * (left - right) * (0.5 * (left + right)).min(10.) / dx;
+                let accel = 9.81 * (left - right) * left.midpoint(right).min(10.) / dx;
                 *q = (*q + accel * dt) * (-1.6 * dt).exp();
                 let transfer =
                     (*q * dt / dx).clamp(-0.249 * b.depth.min(right), 0.249 * c.depth.min(left));

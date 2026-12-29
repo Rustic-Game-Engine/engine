@@ -1366,6 +1366,27 @@ fn edit_texture_preset(document: &mut AuthoringDocument, args: &Value) -> Result
     Ok(json!({"entity_id":id,"textures":textures,"saved":false}))
 }
 
+fn apply_surface_settings(textures: &mut engine_world::SurfaceTextures, request: &TextureRequest) {
+    if request.clear_maps {
+        textures.maps.clear();
+    }
+    if let Some(v) = request.uv_scale {
+        textures.uv_scale = v;
+    }
+    if let Some(v) = request.uv_offset {
+        textures.uv_offset = v;
+    }
+    if let Some(v) = request.displacement_only {
+        textures.displacement_only = v;
+    }
+    if let Some(v) = request.height_scale {
+        textures.height_scale = v;
+    }
+    if let Some(v) = request.emissive_strength {
+        textures.emissive_strength = v;
+    }
+}
+
 fn edit_textures(
     document: &mut AuthoringDocument,
     args: &Value,
@@ -1406,24 +1427,7 @@ fn edit_textures(
     } else {
         before.textures.clone().unwrap_or_default()
     };
-    if request.clear_maps {
-        textures.maps.clear();
-    }
-    if let Some(v) = request.uv_scale {
-        textures.uv_scale = v;
-    }
-    if let Some(v) = request.uv_offset {
-        textures.uv_offset = v;
-    }
-    if let Some(v) = request.displacement_only {
-        textures.displacement_only = v;
-    }
-    if let Some(v) = request.height_scale {
-        textures.height_scale = v;
-    }
-    if let Some(v) = request.emissive_strength {
-        textures.emissive_strength = v;
-    }
+    apply_surface_settings(&mut textures, &request);
     // Reject unsafe paths and controls before importing any assets or committing edits.
     for (kind, path) in &request.maps {
         if let Some(path) = path {

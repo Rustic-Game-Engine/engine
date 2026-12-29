@@ -3553,7 +3553,7 @@ impl EditorViewer<'_> {
         ui.add_enabled_ui(!self.document.is_read_only(), |ui| match entry {
             EnvironmentEntry::Environment => {
                 ui.collapsing("Terrain editor", |ui| {
-                    self.terrain_editor(ui, &mut env.terrain)
+                    self.terrain_editor(ui, &mut env.terrain);
                 });
                 Self::environment_settings(ui, &mut env);
             }

@@ -2785,13 +2785,30 @@ fn edit_part_attribute(
         ("anchored", EngineValue::Boolean(value)) => attributes.anchored = value,
         ("meshproxy", EngineValue::Boolean(value)) => attributes.mesh_proxy = value,
         ("weight" | "buoyancy", EngineValue::Integer(value)) => {
-            return edit_part_attribute(attributes, property, EngineValue::Number(value as f64));
+            let number = i32::try_from(value).map_err(|_| "body value out of range")?;
+            return edit_part_attribute(
+                attributes,
+                property,
+                EngineValue::Number(f64::from(number)),
+            );
         }
         ("weight", EngineValue::Number(value)) if (0.001..=1e7).contains(&value) => {
-            attributes.weight = value as f32
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "range checked above, body properties use single precision"
+            )]
+            {
+                attributes.weight = value as f32;
+            }
         }
         ("buoyancy", EngineValue::Number(value)) if (0.0..=100.).contains(&value) => {
-            attributes.buoyancy = value as f32
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "range checked above, body properties use single precision"
+            )]
+            {
+                attributes.buoyancy = value as f32;
+            }
         }
         ("cog" | "com", EngineValue::Vec3(value)) if value.iter().all(|v| v.abs() <= 1000.) => {
             let offset = glam::DVec3::from_array(value).as_vec3().to_array();

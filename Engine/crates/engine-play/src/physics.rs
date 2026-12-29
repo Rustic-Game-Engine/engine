@@ -492,7 +492,7 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
         let half = Vec3::new(radius(b, Vec3::X), radius(b, Vec3::Y), radius(b, Vec3::Z));
         let lo = b.center - half;
         let hi = b.center + half;
-        let axis = |v: f32| (((v + 16.) / dx).floor() as usize).min(t.size - 1);
+        let axis = |v: f32| t.cell_axis(v);
         let mut volume = 0.;
         let mut moment = Vec3::ZERO;
         let mut current = Vec3::ZERO;
@@ -500,8 +500,8 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
         for z in axis(lo.z)..=axis(hi.z) {
             for x in axis(lo.x)..=axis(hi.x) {
                 let i = z * t.size + x;
-                let px = x as f32 * dx - 16.;
-                let pz = z as f32 * dx - 16.;
+                let px = t.cell_edge(x);
+                let pz = t.cell_edge(z);
                 let x0 = px.max(lo.x);
                 let x1 = (px + dx).min(hi.x);
                 let z0 = pz.max(lo.z);
@@ -519,7 +519,7 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
                 occupied[i] += displaced / (dx * dx);
                 volume += displaced;
                 current += t.current(i) * displaced;
-                moment += (Vec3::new((x0 + x1) * 0.5, b.center.y, (z0 + z1) * 0.5)
+                moment += (Vec3::new(x0.midpoint(x1), b.center.y, z0.midpoint(z1))
                     - b.center
                     - b.turn * b.com)
                     * displaced;

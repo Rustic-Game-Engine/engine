@@ -197,6 +197,10 @@ impl TexturePreset {
 /// Map paths are project-relative; absent slots retain neutral material defaults.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent serialized shadow, shading and displacement options"
+)]
 pub struct SurfaceTextures {
     #[serde(skip)]
     pub terrain_layer: u8,

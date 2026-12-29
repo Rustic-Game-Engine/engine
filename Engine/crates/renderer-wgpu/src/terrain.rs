@@ -2,90 +2,76 @@ use super::{ViewportGeometry, ViewportMesh, ViewportVertex};
 use engine_world::terrain::Terrain;
 use glam::Vec3;
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "grid, subdivision and spray limits keep each mesh below 2^32 vertices"
+)]
+fn vertex_index(count: usize) -> u32 {
+    count as u32
+}
+
 /// Batch cells by palette entry, sharing corner heights across material seams.
-pub fn append_terrain(t: &Terrain, out: &mut Vec<ViewportMesh>) {
-    if !t.valid() {
+pub fn append_terrain(terrain: &Terrain, out: &mut Vec<ViewportMesh>) {
+    if !terrain.valid() {
         return;
     }
-    let n = t.size;
-    let dx = t.spacing();
-    let mut batches: Vec<_> = t
-        .palette
-        .iter()
-        .enumerate()
-        .map(|(i, g)| {
-            let key = u64::MAX - 100 - i as u64;
-            let mut textures = g.surface.clone();
-            textures.terrain_layer = (i + 1) as u8;
-            ViewportMesh {
-                mesh_key: key,
-                instance_key: key,
-                model: glam::Mat4::IDENTITY.to_cols_array(),
-                selected: false,
-                color: [
-                    g.color[0],
-                    g.color[1],
-                    g.color[2],
-                    if i == 19 { 0.82 } else { 1. },
-                ],
-                textures,
-                geometry: ViewportGeometry::new(vec![], vec![]),
-                reflection: if i == 19 { 0.55 } else { 0. },
-                double_sided: false,
-                highlight: None,
-            }
-        })
-        .collect();
+    let size = terrain.size;
+    let dx = terrain.spacing();
+    let mut batches = terrain_batches(terrain);
     let mut bed = vec![];
     for water in [false, true] {
-        let mut heights = vec![0.; (n + 1) * (n + 1)];
-        for z in 0..=n {
-            for x in 0..=n {
+        let mut heights = vec![0.; (size + 1) * (size + 1)];
+        for z in 0..=size {
+            for x in 0..=size {
                 let mut sum = 0.;
-                let mut count = 0;
-                for row in z.saturating_sub(1)..=(n - 1).min(z) {
-                    for col in x.saturating_sub(1)..=(n - 1).min(x) {
-                        let i = row * n + col;
-                        if water && t.cells[i].depth < 0.001 {
+                let mut count = 0_u8;
+                for row in z.saturating_sub(1)..=(size - 1).min(z) {
+                    for col in x.saturating_sub(1)..=(size - 1).min(x) {
+                        let i = row * size + col;
+                        if water && terrain.cells[i].depth < 0.001 {
                             continue;
                         }
-                        sum += if water { t.level(i) } else { t.cells[i].height };
+                        sum += if water {
+                            terrain.level(i)
+                        } else {
+                            terrain.cells[i].height
+                        };
                         count += 1;
                     }
                 }
-                heights[z * (n + 1) + x] = sum / count.max(1) as f32;
+                heights[z * (size + 1) + x] = sum / f32::from(count.max(1));
             }
         }
         if !water {
             bed.clone_from(&heights);
         }
-        let h = |x: usize, z: usize| heights[z * (n + 1) + x];
+        let height = |x: usize, z: usize| heights[z * (size + 1) + x];
         if water {
             build_water(
-                t,
+                terrain,
                 &heights,
                 &bed,
                 std::sync::Arc::make_mut(&mut batches[19].geometry),
             );
             continue;
         }
-        for (i, c) in t.cells.iter().enumerate() {
+        for (i, c) in terrain.cells.iter().enumerate() {
             let batch = &mut batches[usize::from(c.ground)];
             let batch = std::sync::Arc::make_mut(&mut batch.geometry);
-            let base = batch.vertices.len() as u32;
+            let base = vertex_index(batch.vertices.len());
             for (a, b) in [(0, 0), (0, 1), (1, 1), (1, 0)] {
-                let x = i % n + a;
-                let z = i / n + b;
+                let x = i % size + a;
+                let z = i / size + b;
                 let normal = Vec3::new(
-                    h(x.saturating_sub(1), z) - h((x + 1).min(n), z),
+                    height(x.saturating_sub(1), z) - height((x + 1).min(size), z),
                     2. * dx,
-                    h(x, z.saturating_sub(1)) - h(x, (z + 1).min(n)),
+                    height(x, z.saturating_sub(1)) - height(x, (z + 1).min(size)),
                 )
                 .normalize();
-                let px = x as f32 * dx - 16.;
-                let pz = z as f32 * dx - 16.;
+                let px = terrain.cell_edge(x);
+                let pz = terrain.cell_edge(z);
                 batch.vertices.push(ViewportVertex {
-                    position: [px, h(x, z), pz],
+                    position: [px, height(x, z), pz],
                     normal: normal.to_array(),
                     uv: [px, pz],
                 });
@@ -95,17 +81,26 @@ pub fn append_terrain(t: &Terrain, out: &mut Vec<ViewportMesh>) {
                 .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         }
     }
-    if !t.particles.is_empty() {
+    append_spray(terrain, &mut batches);
+    out.extend(
+        batches
+            .into_iter()
+            .filter(|m| !m.geometry.indices.is_empty()),
+    );
+}
+
+fn append_spray(terrain: &Terrain, batches: &mut Vec<ViewportMesh>) {
+    if !terrain.particles.is_empty() {
         let mut spray = batches[19].clone();
         spray.mesh_key -= 1;
         spray.instance_key -= 1;
         spray.color = [0.85, 0.95, 1., 0.78];
-        spray.textures = Default::default();
+        spray.textures = engine_world::SurfaceTextures::default();
         spray.double_sided = true;
         let mut vertices = vec![];
         let mut indices = vec![];
-        for p in &t.particles {
-            let base = vertices.len() as u32;
+        for p in &terrain.particles {
+            let base = vertex_index(vertices.len());
             let radius = 0.025 * (1. - 0.5 * p.age).max(0.);
             for normal in [Vec3::Y, -Vec3::Y, Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
                 vertices.push(ViewportVertex {
@@ -123,29 +118,31 @@ pub fn append_terrain(t: &Terrain, out: &mut Vec<ViewportMesh>) {
         spray.geometry = ViewportGeometry::new(vertices, indices);
         batches.push(spray);
     }
-    out.extend(
-        batches
-            .into_iter()
-            .filter(|m| !m.geometry.indices.is_empty()),
-    );
 }
-
 // Subdivide the water independently of the hydraulic grid. Edge vertices
 // are shared, so waves and area-weighted normals stay continuous.
-fn build_water(t: &Terrain, levels: &[f32], bed: &[f32], mesh: &mut ViewportGeometry) {
-    if !t.cells.iter().any(|c| c.depth >= 0.001) {
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "subdivided grid coordinates are bounded by 256"
+)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "local grid and UV coordinates and triangle indices"
+)]
+fn build_water(terrain: &Terrain, levels: &[f32], bed: &[f32], mesh: &mut ViewportGeometry) {
+    if !terrain.cells.iter().any(|c| c.depth >= 0.001) {
         return;
     }
-    let n = t.size;
-    let div = t.subdivisions.min(256 / n);
-    let stride = n * div + 1;
+    let size = terrain.size;
+    let div = terrain.subdivisions.min(256 / size);
+    let stride = size * div + 1;
     let mut ids = vec![u32::MAX; stride * stride];
-    for (i, c) in t.cells.iter().enumerate() {
+    for (i, c) in terrain.cells.iter().enumerate() {
         if c.depth < 0.001 {
             continue;
         }
-        let x = i % n;
-        let z = i / n;
+        let x = i % size;
+        let z = i / size;
         for b in 0..=div {
             for a in 0..=div {
                 let ix = x * div + a;
@@ -156,22 +153,22 @@ fn build_water(t: &Terrain, levels: &[f32], bed: &[f32], mesh: &mut ViewportGeom
                     let v = b as f32 / div as f32;
                     let interpolate = |field: &[f32]| {
                         let at = |row| {
-                            let j: usize = row * (n + 1) + x;
+                            let j: usize = row * (size + 1) + x;
                             field[j] * (1. - u) + field[j + 1] * u
                         };
                         at(z) * (1. - v) + at(z + 1) * v
                     };
                     let y = interpolate(levels);
                     let depth = (y - interpolate(bed)).max(0.);
-                    let px = (x as f32 + u) * t.spacing() - 16.;
-                    let pz = (z as f32 + v) * t.spacing() - 16.;
-                    let position = Vec3::new(px, y, pz) + t.wave(px, pz, depth);
-                    ids[index] = mesh.vertices.len() as u32;
+                    let px = (x as f32 + u) * terrain.spacing() - 16.;
+                    let pz = (z as f32 + v) * terrain.spacing() - 16.;
+                    let position = Vec3::new(px, y, pz) + terrain.wave(px, pz, depth);
+                    ids[index] = vertex_index(mesh.vertices.len());
                     // Planar UVs are generated in the shader. Carry phase and optical depth.
                     mesh.vertices.push(ViewportVertex {
                         position: position.to_array(),
                         normal: [0.; 3],
-                        uv: [t.time * t.speed * 0.1, depth],
+                        uv: [terrain.time * terrain.speed * 0.1, depth],
                     });
                 }
                 if a > 0 && b > 0 {
@@ -182,7 +179,7 @@ fn build_water(t: &Terrain, levels: &[f32], bed: &[f32], mesh: &mut ViewportGeom
             }
         }
     }
-    for face in mesh.indices.chunks_exact(3) {
+    for face in mesh.indices.as_chunks::<3>().0 {
         let [a, b, c] =
             [0, 1, 2].map(|k| Vec3::from_array(mesh.vertices[face[k] as usize].position));
         let normal = (c - a).cross(b - a);
@@ -209,7 +206,7 @@ pub(super) fn reflection_geometry(scene: &super::ViewportScene, data: &mut Vec<f
         .environment
         .terrain
         .as_ref()
-        .is_some_and(|t| t.ray_tracing)
+        .is_some_and(|terrain| terrain.ray_tracing)
         || !scene.meshes.iter().any(|m| m.textures.terrain_layer == 20)
     {
         return;
@@ -229,7 +226,7 @@ pub(super) fn reflection_geometry(scene: &super::ViewportScene, data: &mut Vec<f
         let project = |v: &ViewportVertex| transform.transform_point3(Vec3::from_array(v.position));
         let triangles = mesh.geometry.indices.len() / 3;
         if triangles <= remaining.min(24) {
-            for face in mesh.geometry.indices.chunks_exact(3) {
+            for face in mesh.geometry.indices.as_chunks::<3>().0 {
                 for &index in face {
                     let Some(vertex) = mesh.geometry.vertices.get(index as usize) else {
                         return;
@@ -255,19 +252,48 @@ pub(super) fn reflection_geometry(scene: &super::ViewportScene, data: &mut Vec<f
             remaining -= 1;
         }
     }
-    data[header] = (RAY_RECORDS - remaining) as f32;
+    data[header] = f32::from(u16::try_from(RAY_RECORDS - remaining).unwrap_or_default());
 }
 
+fn terrain_batches(terrain: &Terrain) -> Vec<ViewportMesh> {
+    terrain
+        .palette
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let key = u64::MAX - 100 - i as u64;
+            let mut textures = g.surface.clone();
+            textures.terrain_layer = u8::try_from(i + 1).unwrap_or_default();
+            ViewportMesh {
+                mesh_key: key,
+                instance_key: key,
+                model: glam::Mat4::IDENTITY.to_cols_array(),
+                selected: false,
+                color: [
+                    g.color[0],
+                    g.color[1],
+                    g.color[2],
+                    if i == 19 { 0.82 } else { 1. },
+                ],
+                textures,
+                geometry: ViewportGeometry::new(vec![], vec![]),
+                reflection: if i == 19 { 0.55 } else { 0. },
+                double_sided: false,
+                highlight: None,
+            }
+        })
+        .collect()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn water_subdivision_shares_vertices_and_preserves_normals() {
-        let mut t = Terrain::default();
-        t.cells[0].depth = 1.;
-        t.cells[1].depth = 1.;
+        let mut terrain = Terrain::default();
+        terrain.cells[0].depth = 1.;
+        terrain.cells[1].depth = 1.;
         let mut meshes = vec![];
-        append_terrain(&t, &mut meshes);
+        append_terrain(&terrain, &mut meshes);
         let water = &meshes[1].geometry;
         assert_eq!(water.vertices.len(), 15);
         assert_eq!(water.indices.len(), 48);
@@ -289,8 +315,10 @@ mod pixels {
         for cell in &mut terrain.cells {
             cell.depth = 1.;
         }
-        let mut cube = EntitySnapshot::default();
-        cube.primitive = Some(Primitive::Cube { size: 2. });
+        let mut cube = EntitySnapshot {
+            primitive: Some(Primitive::Cube { size: 2. }),
+            ..Default::default()
+        };
         cube.local_transform.translation = Vec3::new(0., 2.5, 3.);
         cube.part_attributes.color = [1., 0., 0., 1.];
         let camera = EntitySnapshot {
@@ -323,11 +351,13 @@ mod pixels {
         assert!(
             reflected
                 .rgba8
-                .chunks_exact(4)
-                .zip(flat.rgba8.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(flat.rgba8.as_chunks::<4>().0.iter())
                 .filter(|(a, b)| {
                     // A red reflection can darken green and blue without increasing red.
-                    let redness = |p: &[u8]| i16::from(p[0]) - i16::from(p[1]);
+                    let redness = |p: &[u8; 4]| i16::from(p[0]) - i16::from(p[1]);
                     redness(a) > redness(b) + 5 && a[2] < b[2]
                 })
                 .count()

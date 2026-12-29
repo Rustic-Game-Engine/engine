@@ -343,7 +343,7 @@ impl SceneEnvironment {
         }
         let mut environment: Self = serde_json::from_value(value)
             .map_err(|e| format!("invalid environment settings: {e}"))?;
-        environment.terrain = self.terrain.clone();
+        environment.terrain.clone_from(&self.terrain);
         environment.clouds_added =
             self.clouds_added || (self.has_clouds() && !environment.has_clouds());
         if !environment.is_valid() {

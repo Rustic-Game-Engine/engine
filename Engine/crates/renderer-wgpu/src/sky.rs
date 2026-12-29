@@ -460,54 +460,69 @@ impl SkyImage {
             size,
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // Solid-angle weighted linear radiance. Downsample once per panorama,
-        // including small, bright light sources in the average.
-        let mut lighting = [[0_f32; 4]; 512];
-        if kind > 0. {
-            for y in 0..height {
-                let weight = ((y as f32 + 0.5) * std::f32::consts::PI / height as f32).sin();
-                for x in 0..width {
-                    let bin = &mut lighting[((y * 16 / height) * 32 + x * 32 / width) as usize];
-                    let start = ((y * width + x) * bytes_per_pixel) as usize;
-                    for k in 0..3 {
-                        let value = if bytes_per_pixel == 16 {
-                            let offset = start + k * 4;
-                            f32::from_le_bytes(std::array::from_fn(|b| pixels[offset + b]))
-                        } else {
-                            f32::from(pixels[start + k]) / 255.
-                        };
-                        bin[k] += weight
-                            * if kind > 1.5 {
-                                value
-                            } else {
-                                super::srgb_channel_linear(value)
-                            };
-                    }
-                    bin[3] += weight;
-                }
-            }
-            for bin in &mut lighting {
-                for k in 0..3 {
-                    bin[k] /= bin[3].max(1e-8);
-                }
-            }
-            // Tiny test or preview panoramas can span multiple bins per pixel.
-            let original = lighting;
-            for (i, bin) in lighting.iter_mut().enumerate() {
-                if bin[3] == 0. {
-                    let x = (i % 32) as u32 * width / 32;
-                    let y = (i / 32) as u32 * height / 16;
-                    *bin = original[((y * 16 / height) * 32 + x * 32 / width) as usize];
-                }
-            }
-        }
+        let lighting = panorama_lighting(width, height, kind, bytes_per_pixel, &pixels);
         Ok(Self {
+            lighting,
             stamp,
             view,
             kind,
-            lighting,
         })
     }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "texture dimensions fit in the exact integer range of f32"
+)]
+fn panorama_lighting(
+    width: u32,
+    height: u32,
+    kind: f32,
+    bytes_per_pixel: u32,
+    pixels: &[u8],
+) -> [[f32; 4]; 512] {
+    // Solid-angle weighted linear radiance. Downsample once per panorama,
+    // including small, bright light sources in the average.
+    let mut lighting = [[0_f32; 4]; 512];
+    if kind > 0. {
+        for y in 0..height {
+            let weight = ((y as f32 + 0.5) * std::f32::consts::PI / height as f32).sin();
+            for x in 0..width {
+                let bin = &mut lighting[((y * 16 / height) * 32 + x * 32 / width) as usize];
+                let start = ((y * width + x) * bytes_per_pixel) as usize;
+                for k in 0..3 {
+                    let value = if bytes_per_pixel == 16 {
+                        let offset = start + k * 4;
+                        f32::from_le_bytes(std::array::from_fn(|b| pixels[offset + b]))
+                    } else {
+                        f32::from(pixels[start + k]) / 255.
+                    };
+                    bin[k] += weight
+                        * if kind > 1.5 {
+                            value
+                        } else {
+                            super::srgb_channel_linear(value)
+                        };
+                }
+                bin[3] += weight;
+            }
+        }
+        for bin in &mut lighting {
+            for k in 0..3 {
+                bin[k] /= bin[3].max(1e-8);
+            }
+        }
+        // Tiny test or preview panoramas can span multiple bins per pixel.
+        let original = lighting;
+        for (i, bin) in (0_u32..).zip(lighting.iter_mut()) {
+            if bin[3] == 0. {
+                let x = (i % 32) * width / 32;
+                let y = (i / 32) * height / 16;
+                *bin = original[((y * 16 / height) * 32 + x * 32 / width) as usize];
+            }
+        }
+    }
+    lighting
 }
 
 fn cloud_noise_extent() -> wgpu::Extent3d {
