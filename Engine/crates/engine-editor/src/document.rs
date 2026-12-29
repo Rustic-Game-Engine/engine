@@ -963,6 +963,7 @@ impl AuthoringDocument {
         } else {
             std::mem::swap(&mut remaining, &mut surface);
             remaining.image_texture = surface.image_texture.take();
+            remaining.preset = std::mem::take(&mut surface.preset);
             if let Some(material) = owner.material {
                 surface.material = surface.material.or(Some(material.asset));
                 edits.push(SceneEdit::Material {
@@ -2307,20 +2308,11 @@ mod agent_authoring_tests {
         assert_eq!(reopened.world().parent(child).unwrap(), Some(owner));
     }
 
-    #[test]
-    fn texture_child_authoring_saves_and_respects_undo_and_read_only() {
+    fn migrate_brick_material(
+        document: &mut AuthoringDocument,
+        owner: EntityId,
+    ) -> (EntityId, engine_world::SurfaceTextures) {
         use engine_world::TexturePreset;
-        let temporary = tempfile::tempdir().unwrap();
-        let project = Project::create(
-            temporary.path().join("textures"),
-            "Textures",
-            ProjectTemplate::Blank,
-        )
-        .unwrap();
-        let mut document = AuthoringDocument::open(project.clone(), false).unwrap();
-        let owner = document
-            .add_primitive("Cube", Primitive::Cube { size: 1.0 }, None)
-            .unwrap();
         let legacy = engine_world::SurfaceTextures {
             roughness: Some(0.25),
             ..Default::default()
@@ -2339,26 +2331,49 @@ mod agent_authoring_tests {
             TexturePreset::Plastic
         );
         document.redo().unwrap();
-        let legacy = engine_world::SurfaceTextures {
+        let brick = engine_world::SurfaceTextures {
             preset: TexturePreset::Brick,
             ..legacy
         };
-        assert_eq!(document.world().resolved_textures(owner), legacy);
+        assert_eq!(document.world().resolved_textures(owner), brick);
         let child = document.add_surface_child(owner, false).unwrap();
-        assert_eq!(document.world().resolved_textures(owner), legacy);
-        assert!(document.world().surface_textures(owner).unwrap().is_none());
+        assert_eq!(document.world().resolved_textures(owner), brick);
+        assert_eq!(
+            document.world().surface_textures(owner).unwrap(),
+            Some(engine_world::SurfaceTextures {
+                preset: TexturePreset::Brick,
+                ..Default::default()
+            })
+        );
         document.undo().unwrap();
         assert_eq!(
             document.world().surface_textures(owner).unwrap(),
-            Some(legacy)
+            Some(brick.clone())
         );
         document.redo().unwrap();
+        (child, brick)
+    }
+
+    #[test]
+    fn texture_child_authoring_saves_and_respects_undo_and_read_only() {
+        use engine_world::TexturePreset;
+        let temporary = tempfile::tempdir().unwrap();
+        let project = Project::create(
+            temporary.path().join("textures"),
+            "Textures",
+            ProjectTemplate::Blank,
+        )
+        .unwrap();
+        let mut document = AuthoringDocument::open(project.clone(), false).unwrap();
+        let owner = document
+            .add_primitive("Cube", Primitive::Cube { size: 1.0 }, None)
+            .unwrap();
+        let (child, brick) = migrate_brick_material(&mut document, owner);
         document.select(Some(child));
         assert_eq!(document.selected(), Some(child));
-        let mut textures = engine_world::SurfaceTextures {
-            preset: TexturePreset::Brick,
-            ..Default::default()
-        };
+        let mut textures = document.world().surface_textures(child).unwrap().unwrap();
+        assert_eq!(textures.preset, TexturePreset::Plastic);
+        assert_eq!(textures.roughness, brick.roughness);
         textures
             .maps
             .insert(engine_world::TextureMap::Normal, "assets/normal.png".into());
@@ -2366,8 +2381,20 @@ mod agent_authoring_tests {
             .set_textures(child, Some(textures.clone()))
             .unwrap();
         document.undo().unwrap();
-        assert!(document.world().resolved_textures(owner).maps.is_empty());
+        assert_eq!(document.world().resolved_textures(owner), brick);
         document.redo().unwrap();
+        document
+            .set_texture_preset(owner, TexturePreset::Gold)
+            .unwrap();
+        assert_eq!(
+            document.world().resolved_textures(owner).preset,
+            TexturePreset::Gold
+        );
+        assert_eq!(
+            document.world().resolved_textures(owner).maps,
+            textures.maps
+        );
+        document.undo().unwrap();
         // Legacy scenes used Texture as the default name for map children.
         document.set_name(child, "Texture".into()).unwrap();
         let image = document.add_surface_child(owner, true).unwrap();
@@ -2382,6 +2409,7 @@ mod agent_authoring_tests {
         surface.image_texture = Some(overlay.clone());
         document.set_textures(image, Some(surface)).unwrap();
         document.undo().unwrap();
+        textures.preset = TexturePreset::Brick;
         assert_eq!(document.world().resolved_textures(owner), textures);
         document.redo().unwrap();
         textures.image_texture = Some(overlay);
