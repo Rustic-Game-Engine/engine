@@ -2339,18 +2339,23 @@ mod agent_authoring_tests {
             TexturePreset::Plastic
         );
         document.redo().unwrap();
+        let brick = engine_world::SurfaceTextures {
+            preset: TexturePreset::Brick,
+            ..legacy
+        };
+        assert_eq!(document.world().resolved_textures(owner), brick);
         let child = document.add_surface_child(owner, false).unwrap();
-        assert_eq!(document.world().resolved_textures(owner), legacy);
+        assert_eq!(document.world().resolved_textures(owner), brick);
         assert!(document.world().surface_textures(owner).unwrap().is_none());
         document.undo().unwrap();
         assert_eq!(
             document.world().surface_textures(owner).unwrap(),
-            Some(legacy)
+            Some(brick.clone())
         );
         document.redo().unwrap();
         document.select(Some(child));
         assert_eq!(document.selected(), Some(child));
-        let mut textures = engine_world::SurfaceTextures::default();
+        let mut textures = brick.clone();
         textures
             .maps
             .insert(engine_world::TextureMap::Normal, "assets/normal.png".into());
@@ -2358,7 +2363,7 @@ mod agent_authoring_tests {
             .set_textures(child, Some(textures.clone()))
             .unwrap();
         document.undo().unwrap();
-        assert!(document.world().resolved_textures(owner).maps.is_empty());
+        assert_eq!(document.world().resolved_textures(owner), brick);
         document.redo().unwrap();
         // Legacy scenes used Texture as the default name for map children.
         document.set_name(child, "Texture".into()).unwrap();
@@ -2374,7 +2379,6 @@ mod agent_authoring_tests {
         surface.image_texture = Some(overlay.clone());
         document.set_textures(image, Some(surface)).unwrap();
         document.undo().unwrap();
-        textures.preset = TexturePreset::Brick;
         assert_eq!(document.world().resolved_textures(owner), textures);
         document.redo().unwrap();
         textures.image_texture = Some(overlay);
