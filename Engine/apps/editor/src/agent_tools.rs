@@ -227,6 +227,11 @@ impl EditorApp {
                                         | "can_collide"
                                         | "double_sided"
                                         | "friction"
+                                        | "weight"
+                                        | "buoyancy"
+                                        | "cog"
+                                        | "com"
+                                        | "mesh_proxy"
                                         | "reflection"
                                         | "wind_drag"
                                         | "visibility_layers"
@@ -1318,6 +1323,7 @@ struct TextureRequest {
     uv_scale: Option<[f32; 2]>,
     uv_offset: Option<[f32; 2]>,
     height_scale: Option<f32>,
+    displacement_only: Option<bool>,
     emissive_strength: Option<f32>,
     name: Option<String>,
 }
@@ -1409,6 +1415,9 @@ fn edit_textures(
     if let Some(v) = request.uv_offset {
         textures.uv_offset = v;
     }
+    if let Some(v) = request.displacement_only {
+        textures.displacement_only = v;
+    }
     if let Some(v) = request.height_scale {
         textures.height_scale = v;
     }
@@ -1439,7 +1448,13 @@ fn edit_textures(
     let id = if child {
         let snapshot = engine_world::EntitySnapshot {
             parent: Some(request.entity_id),
-            name: Some(request.name.unwrap_or_else(|| "Material".into())),
+            name: Some(request.name.unwrap_or_else(|| {
+                if textures.displacement_only {
+                    "Displacement Map".into()
+                } else {
+                    "Material".into()
+                }
+            })),
             textures: Some(textures.clone()),
             ..Default::default()
         };

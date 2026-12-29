@@ -16,6 +16,8 @@ pub use shadows::ShadowStats;
 mod webgl_compat;
 pub use probe_capture::ReflectionProbeReadback;
 mod sky;
+mod terrain;
+pub use terrain::append_terrain;
 mod sprites;
 mod surface;
 
@@ -92,6 +94,7 @@ struct Uniforms {
     surface_uv: vec4<f32>,
     effect_direction:vec4<f32>,effect_options:vec4<f32>,effect_color:vec4<f32>,effect_misc:vec4<f32>,wind:vec4<f32>,highlight:vec4<f32>,
 };
+struct Reflector { a:vec4<f32>, b:vec4<f32>, c:vec4<f32>, color:vec4<f32> };
 struct FrameLighting {
     lights: array<Light, 32>,
     ambient: vec4<f32>,
@@ -99,7 +102,7 @@ struct FrameLighting {
     sun_direction: vec4<f32>,
     haze: vec4<f32>,
     camera: vec4<f32>,
-    sky: vec4<f32>,
+    sky: vec4<f32>,medium:vec4<f32>,panorama:array<vec4<f32>,512>,ray_count:vec4<f32>,reflectors:array<Reflector,88>,
 };
 struct Light {
     position_kind: vec4<f32>,
@@ -143,11 +146,11 @@ struct VertexOutput {
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     let sine=sin(uniforms.surface_effect.x);let cosine=cos(uniforms.surface_effect.x);
-    let uv=input.uv-vec2<f32>(0.5);
+    let uv=select(input.uv,input.position.xz+vec2<f32>(input.uv.x,0.),surface.mask.y==20u)-vec2<f32>(0.5);
     output.uv = vec2<f32>(uv.x*cosine-uv.y*sine,uv.x*sine+uv.y*cosine)+vec2<f32>(0.5);
     output.uv = (output.uv * surface.uv.xy + surface.uv.zw) * uniforms.surface_uv.xy + uniforms.surface_uv.zw;
     let base_uv=input.uv*surface.uv.xy+surface.uv.zw;output.local_position=vec3<f32>(base_uv,0.);let geometry_uv=effect_texcoord(output.uv,base_uv);
-    output.overlay_uv = input.uv * surface.overlay_uv.xy + surface.overlay_uv.zw;
+    output.overlay_uv = select(input.uv * surface.overlay_uv.xy + surface.overlay_uv.zw,input.uv,surface.mask.y==20u);
     var position = input.position+uniforms.wind.xyz*input.position.y*input.position.y;
     if uniforms.lighting.y < 0.5 && has_map(5u) {
         position += input.normal * (sample_map(5u, geometry_uv, vec4<f32>(0.5)).r - 0.5) * surface.strength.x;
@@ -159,6 +162,85 @@ struct VertexOutput {
 }
 fn srgb_to_linear(color:vec3<f32>)->vec3<f32>{return select(pow((color+vec3<f32>(0.055))/1.055,vec3<f32>(2.4)),color/12.92,color<=vec3<f32>(0.04045));}
 fn display_radiance(color:vec3<f32>)->vec3<f32>{let linear=srgb_to_linear(clamp(color,vec3<f32>(0.),vec3<f32>(0.999)));return linear/max(vec3<f32>(1.)-linear,vec3<f32>(0.00001));}
+fn probe(axis:vec3<f32>,spread:f32)->vec3<f32>{
+    let tangent=normalize(cross(axis,select(vec3<f32>(0,1,0),vec3<f32>(1,0,0),abs(axis.y)>0.95)));
+    let bitangent=cross(axis,tangent);
+    var sum=vec3<f32>(0.0);
+    for(var i=0;i<12;i++){
+        let a=f32(i)*2.399963;
+        let r=sqrt((f32(i)+0.5)/12.0)*spread;
+        let d=axis*sqrt(1.0-r*r)+r*(cos(a)*tangent+sin(a)*bitangent);
+        let uv=vec2<f32>(fract(atan2(d.z,d.x)/6.2831853+0.5+frame_lighting.medium.x),acos(clamp(d.y,-1.0,1.0))/3.1415927);
+        let cell=min(vec2<u32>(uv*vec2<f32>(32.,16.)),vec2<u32>(31,15));
+        sum+=frame_lighting.panorama[cell.y*32u+cell.x].rgb;
+    }
+    return sum*(frame_lighting.medium.z/12.);
+}
+// Single reflection bounce. Moller-Trumbore triangles and slab tests for large meshes.
+fn water_ray(origin:vec3<f32>,ray:vec3<f32>)->vec4<f32>{
+    var closest=200.;
+    var hit=vec4<f32>(0.);
+    for(var i=0u;i<u32(frame_lighting.ray_count.x);i++){
+        let obj=frame_lighting.reflectors[i];
+        let a=obj.a.xyz;
+        let b=obj.b.xyz;
+        var distance=0.;
+        var normal=vec3<f32>(0.);
+        if obj.a.w>0.5 {
+            let inv=1./select(ray,vec3<f32>(0.000001),abs(ray)<vec3<f32>(0.000001));
+            let first=(a-origin)*inv;
+            let last=(b-origin)*inv;
+            let near=min(first,last);
+            let far=max(first,last);
+            distance=max(near.x,max(near.y,near.z));
+            if distance>min(far.x,min(far.y,far.z)){continue;}
+            normal=-sign(ray)*select(vec3<f32>(0),vec3<f32>(1),near==vec3<f32>(distance));
+        }else{
+            let ab=b-a;
+            let ac=obj.c.xyz-a;
+            let p=cross(ray,ac);
+            let det=dot(ab,p);
+            if abs(det)<0.000001{continue;}
+            let d=origin-a;
+            let u=dot(d,p)/det;
+            let q=cross(d,ab);
+            let v=dot(ray,q)/det;
+            if u<0. || v<0. || u+v>1.{continue;}
+            distance=dot(ac,q)/det;
+            normal=normalize(cross(ab,ac))*sign(det);
+        }
+        if distance>0.005 && distance<closest {
+            closest=distance;
+            let sun=frame_lighting.sun.rgb*frame_lighting.sun.w*max(dot(normal,frame_lighting.sun_direction.xyz),0.);
+            let ambient=frame_lighting.ambient.rgb*frame_lighting.ambient.w;
+            hit=vec4<f32>(obj.color.rgb*(ambient+sun),obj.color.a);
+        }
+    }
+    return hit;
+}
+fn volume(ray:vec3<f32>,distance:f32)->vec3<f32>{
+    let density=frame_lighting.medium.y;
+    let step=min(distance,200.0)/16.0;
+    var sum=vec3<f32>(0);
+    for(var s=0;s<16;s++){
+        let t=(f32(s)+0.5)*step;
+        let p=frame_lighting.camera.xyz+ray*t;
+        var energy=sample_shadow(32u,p,1.)*frame_lighting.sun.rgb*frame_lighting.sun.w*(0.25+pow(max(dot(ray,frame_lighting.sun_direction.xyz),0.0),8.0));
+        for(var i=0u;i<u32(uniforms.lighting.x);i++){
+            let l=frame_lighting.lights[i];
+            var gain=1.0;
+            if l.position_kind.w>0.5 {
+                let delta=p-l.position_kind.xyz;
+                let d=max(length(delta),0.1);
+                gain=pow(max(1.0-d/l.direction_range.w,0.0),2.0)/(d*d);
+                if l.position_kind.w>1.5 {gain*=smoothstep(l.cone.x,l.cone.y,dot(delta/d,l.direction_range.xyz));}
+            }
+            energy+=sample_shadow(i,p,1.)*gain*l.color_intensity.rgb*l.color_intensity.w;
+        }
+        sum+=energy*exp(-density*t)*density*step;
+    }
+    return sum;
+}
 fn roughness(uv:vec2<f32>)->f32 {return clamp(sample_map(2u,uv,vec4<f32>(1.)).r*surface.strength.z,0.04,1.);}
 fn metalness(uv:vec2<f32>)->f32 {return clamp(sample_map(3u,uv,vec4<f32>(1.)).r*surface.strength.w,0.,1.);}
 fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
@@ -226,12 +308,29 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     var input=raw;input.uv=effect_texcoord(raw.uv,raw.local_position.xy);surface_discard(input);let dissolve_noise=dissolve_order(input);
     let geometric = normalize(input.normal);
     let face_direction = select(-1.0, 1.0, front_facing);
-    let n = mapped_normal(input.uv, geometric, input.world_position, 1u) * face_direction;
+    var n = mapped_normal(input.uv, geometric, input.world_position, 1u) * face_direction;
+    if surface.mask.y==0u && has_map(0u) && uniforms.effect.z<0.5 {
+        // Legacy color patterns now provide relief without tinting the object.
+        let step=1./vec2<f32>(textureDimensions(maps));
+        let h=sample_map(0u,input.uv,vec4<f32>(0)).rgb;
+        let dhx=sample_map(0u,input.uv+vec2<f32>(step.x,0),vec4<f32>(0)).rgb-h;
+        let dhy=sample_map(0u,input.uv+vec2<f32>(0,step.y),vec4<f32>(0)).rgb-h;
+        let tangent=normalize(cross(n,select(vec3<f32>(0,1,0),vec3<f32>(1,0,0),abs(n.y)>0.95)));
+        let weights=vec3<f32>(0.2126,0.7152,0.0722);
+        n=normalize(n-(tangent*dot(weights,dhx)+cross(n,tangent)*dot(weights,dhy))*surface.factors.y);
+    }
+    if surface.mask.y==20u {
+        let p=input.uv;
+        let ripple=vec2<f32>(sin(13.0*p.x+4.0*p.y)+sin(21.0*p.y-7.0*p.x),cos(17.0*p.y+8.0*p.x));
+        n=normalize(n+vec3<f32>(ripple.x,0,ripple.y)*0.045);
+    }
     let coat_n = mapped_normal(input.uv, geometric, input.world_position, 9u) * face_direction;
     if uniforms.lighting.y > 0.5 { return vec4<f32>(display_radiance(uniforms.color.rgb),uniforms.color.a); }
-    // Authored material factors are linear (including glTF baseColorFactor).
-    // Color textures are decoded on upload; do not decode either factor twice.
-    var color = uniforms.color * surface.base_color * sample_map(0u, input.uv, vec4<f32>(1.0));
+    // Preserve object albedo. Terrain and visual effects author their own pigment.
+    var color = uniforms.color;
+    if surface.mask.y>0u || uniforms.effect.z>0.5 {
+        color*=surface.base_color * sample_map(0u, input.uv, vec4<f32>(1.0));
+    }
     if surface.overlay_color.a > 0.0 {
         let overlay = textureSampleLevel(image_texture, map_sampler, input.overlay_uv, 0.0);
         let opacity = surface.overlay_color.a;
@@ -243,12 +342,26 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     let influence=select(1.,textureSampleLevel(effect_maps,map_sampler,input.local_position.xy,1,0.).r,uniforms.effect_options.y>0.5);color*=mix(vec4<f32>(1.),uniforms.effect_color,influence);
     if uniforms.effect.z > 0.5 {let edge=min(min(input.uv.x,1.-input.uv.x),min(input.uv.y,1.-input.uv.y));color.a*=smoothstep(0.,max(uniforms.effect.y,0.001),edge);color.a*=smoothstep(uniforms.effect_misc.y,min(1.,uniforms.effect_misc.y+0.1),dot(geometric * face_direction,normalize(uniforms.effect_direction.xyz+vec3<f32>(0.000001))));}
     let v = normalize(frame_lighting.camera.xyz-input.world_position+vec3<f32>(0.000001));
+    if surface.mask.y==20u {
+        let cosine=clamp(dot(n,v),0.,1.);
+        let reflection=0.02+0.98*pow(1.-cosine,5.);
+        let optical_depth=input.overlay_uv.y/max(cosine,0.25);
+        color.a=1.-(1.-reflection)*exp(-0.9*optical_depth);
+        color=vec4<f32>(color.rgb*exp(-vec3<f32>(0.34,0.12,0.06)*optical_depth),color.a);
+    }
     let ao = mix(1.,clamp(sample_map(4u,input.uv,vec4<f32>(1.0)).r,0.0,1.0),surface.factors.x);
     let strength = uniforms.lighting.w;
     let ambient = frame_lighting.ambient.rgb * frame_lighting.ambient.w;
     var radiance = color.rgb * ambient * ao * (1. - strength);
     // Keep the legacy diffuse response continuous at the slider's zero endpoint.
     let pbr_weight = select(strength, 1., surface.mask.x != 0u || surface.factors.z>0.5 || uniforms.effect.z>0.5);
+    if frame_lighting.medium.z>0. {
+        let rough=roughness(input.uv);
+        let metal=metalness(input.uv);
+        let f=fresnel(mix(vec3<f32>(0.04),color.rgb,metal),max(dot(n,v),0.0));
+        let diffuse=probe(n,1.0)*color.rgb*(1.0-metal)*(vec3<f32>(1.0)-f);
+        radiance+=ao*(diffuse+probe(reflect(-v,n),rough*rough)*f);
+    }
     var sun_response = color.rgb * max(dot(n,frame_lighting.sun_direction.xyz),0.0);
     if pbr_weight > 0. { sun_response = mix(sun_response,brdf(n,coat_n,v,frame_lighting.sun_direction.xyz,input.uv,color.rgb),pbr_weight); }
     radiance += frame_lighting.sun.rgb * frame_lighting.sun.w * sun_response * select(1.,sample_shadow(32u,input.world_position,dot(n,frame_lighting.sun_direction.xyz)),uniforms.lighting.z>0.5);
@@ -300,12 +413,31 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
         let ray = reflect(-v,n);
         let rough = roughness(input.uv);
         let gloss = 1. - rough*rough;
+        // At grazing angles water reflects the sky. Near the normal most light
+        // passes through, with a dielectric reflectance of about two percent.
+        let water_f=0.02+0.98*pow(1.-clamp(dot(n,v),0.,1.),5.);
         let sky = mix(ambient,frame_lighting.sky.rgb,smoothstep(-0.25,0.7,ray.y));
-        radiance += mix(ambient,sky,gloss)*strength*(1.-probe_weight)*ao;
+        if surface.mask.y==20u {
+            if frame_lighting.medium.z<=0. {
+                radiance+=frame_lighting.sky.rgb*water_f*(1.-probe_weight)*ao;
+            }
+        }else{
+            radiance += mix(ambient,sky,gloss)*strength*(1.-probe_weight)*ao;
+        }
+    }
+    if surface.mask.y==20u && frame_lighting.ray_count.x>0. {
+        let ray=reflect(-v,n);
+        let hit=water_ray(input.world_position+n*0.01,ray);
+        let fresnel_water=0.02+0.98*pow(1.-clamp(dot(n,v),0.,1.),5.);
+        radiance=mix(radiance,hit.rgb,hit.a*fresnel_water);
     }
     let distance = max(length(input.world_position-frame_lighting.camera.xyz)-frame_lighting.camera.w,0.0);
     let haze = 1.0-exp(-frame_lighting.haze.w*distance);
     let fog_color=frame_lighting.haze.rgb/max(vec3<f32>(1.)-min(frame_lighting.haze.rgb,vec3<f32>(0.999)),vec3<f32>(0.00001));
+    if frame_lighting.medium.y>0.0 {
+        let path=length(input.world_position-frame_lighting.camera.xyz);
+        radiance=radiance*exp(-path*frame_lighting.medium.y)+volume(-v,path);
+    }
     let shaded = mix(radiance,fog_color,haze);
     if uniforms.highlight.a > 0.0 {
         let display = linear_to_srgb(max(shaded, vec3<f32>(0.0)) / (vec3<f32>(1.0) + max(shaded, vec3<f32>(0.0))));
@@ -2663,11 +2795,23 @@ impl SceneViewportRenderer {
         values
     }
     fn write_lighting(&self, scene: &ViewportScene) {
-        self.context.queue.write_buffer(
-            &self.lighting_uniform,
-            0,
-            &f32_bytes(&viewport_lighting(scene)),
-        );
+        let mut data = viewport_lighting(scene);
+        let env = &scene.environment;
+        data.extend([
+            env.rotation_degrees / 360. + self.sky.illumination[0][3],
+            if env.enabled { env.scattering } else { 0. },
+            if env.enabled && !env.sky_hidden {
+                env.hdri_intensity * env.exposure.exp2()
+            } else {
+                0.
+            },
+            0.,
+        ]);
+        data.extend_from_slice(self.sky.illumination.as_flattened());
+        terrain::reflection_geometry(scene, &mut data);
+        self.context
+            .queue
+            .write_buffer(&self.lighting_uniform, 0, &f32_bytes(&data));
     }
 
     fn write_instance(
@@ -2762,7 +2906,7 @@ fn display_channel_radiance(value: f32) -> f32 {
 fn viewport_lighting_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rustic-viewport-lighting"),
-        size: 2144,
+        size: 2144 + 16 + 512 * 16 + 16 + 64 * terrain::RAY_RECORDS as u64,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -5433,6 +5577,9 @@ fn base_game_scene(
         });
     scene.default_sky = !is_2d;
     scene.environment = world.environment().clone();
+    if let Some(t) = &scene.environment.terrain {
+        append_terrain(t, &mut scene.meshes);
+    }
     scene.camera_position = glam::Mat4::from_cols_array(&camera.transform)
         .w_axis
         .truncate()
@@ -5817,19 +5964,7 @@ fn append_game_models(
                     .collect();
                 ViewportGeometry::new(vertices, source.indices.clone())
             });
-            let mut color = model
-                .materials
-                .get(source.material_index.unwrap_or(0))
-                .map_or([0.6, 0.6, 0.6, 1.], |m| m.base_color);
-            if textures.material.is_some()
-                || textures
-                    .maps
-                    .contains_key(&engine_world::TextureMap::BaseColor)
-            {
-                color = attributes.color;
-            } else {
-                color[3] *= attributes.color[3];
-            }
+            let color = attributes.color;
             scene.meshes.push(ViewportMesh {
                 reflection: attributes.reflection,
                 double_sided: attributes.double_sided,

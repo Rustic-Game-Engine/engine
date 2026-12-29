@@ -2255,6 +2255,11 @@ impl GameplayHost for RuntimeHost {
                 )
             }
             "friction" => EngineValue::Number(f64::from(snapshot.part_attributes.friction)),
+            "weight" => EngineValue::Number(f64::from(snapshot.part_attributes.weight)),
+            "buoyancy" => EngineValue::Number(f64::from(snapshot.part_attributes.buoyancy)),
+            "meshproxy" => EngineValue::Boolean(snapshot.part_attributes.mesh_proxy),
+            "cog" => EngineValue::Vec3(snapshot.part_attributes.cog.map(f64::from)),
+            "com" => EngineValue::Vec3(snapshot.part_attributes.com.map(f64::from)),
             "winddrag" => EngineValue::Number(f64::from(snapshot.part_attributes.wind_drag)),
             "parent" => EngineValue::Entity(snapshot.parent),
             _ => return Ok(None),
@@ -2337,7 +2342,8 @@ impl GameplayHost for RuntimeHost {
             }
             (
                 property @ ("color" | "cantouch" | "cancollide" | "anchored" | "doublesided"
-                | "friction" | "winddrag" | "reflection"),
+                | "friction" | "winddrag" | "reflection" | "weight" | "buoyancy"
+                | "cog" | "com" | "meshproxy"),
                 value,
             ) => {
                 let mut attributes = world
@@ -2777,6 +2783,24 @@ fn edit_part_attribute(
         ("cantouch", EngineValue::Boolean(value)) => attributes.can_touch = value,
         ("cancollide", EngineValue::Boolean(value)) => attributes.can_collide = value,
         ("anchored", EngineValue::Boolean(value)) => attributes.anchored = value,
+        ("meshproxy", EngineValue::Boolean(value)) => attributes.mesh_proxy = value,
+        ("weight" | "buoyancy", EngineValue::Integer(value)) => {
+            return edit_part_attribute(attributes, property, EngineValue::Number(value as f64));
+        }
+        ("weight", EngineValue::Number(value)) if (0.001..=1e7).contains(&value) => {
+            attributes.weight = value as f32
+        }
+        ("buoyancy", EngineValue::Number(value)) if (0.0..=100.).contains(&value) => {
+            attributes.buoyancy = value as f32
+        }
+        ("cog" | "com", EngineValue::Vec3(value)) if value.iter().all(|v| v.abs() <= 1000.) => {
+            let offset = glam::DVec3::from_array(value).as_vec3().to_array();
+            if property == "com" {
+                attributes.com = offset;
+            } else {
+                attributes.cog = offset;
+            }
+        }
         ("reflection", EngineValue::Number(value)) if (0.0..=1.0).contains(&value) => {
             #[allow(clippy::cast_possible_truncation, reason = "bounded scalar")]
             {
@@ -4991,6 +5015,22 @@ rustic_run(['on_start'=>'on_start']);"#),
                 .part_attributes(id)
                 .unwrap()
                 .double_sided
+        );
+        host.edit_attribute("Weight", EngineValue::Number(0.5))
+            .unwrap();
+        assert_eq!(
+            host.attribute("Weight").unwrap(),
+            Some(EngineValue::Number(0.5))
+        );
+        assert!(
+            host.edit_attribute("Buoyancy", EngineValue::Number(-1.))
+                .is_err()
+        );
+        host.edit_attribute("COM", EngineValue::Vec3([1., 2., 3.]))
+            .unwrap();
+        assert_eq!(
+            host.attribute("COM").unwrap(),
+            Some(EngineValue::Vec3([1., 2., 3.]))
         );
         host.edit_attribute("DoubleSided", EngineValue::Boolean(false))
             .unwrap();

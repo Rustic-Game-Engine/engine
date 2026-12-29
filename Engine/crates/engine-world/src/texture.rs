@@ -198,6 +198,10 @@ impl TexturePreset {
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SurfaceTextures {
+    #[serde(skip)]
+    pub terrain_layer: u8,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub displacement_only: bool,
     pub preset: TexturePreset,
     /// Runtime-only emitter owner used by per-camera draw-distance culling.
     #[serde(skip)]
@@ -233,6 +237,8 @@ pub struct SurfaceTextures {
 impl Default for SurfaceTextures {
     fn default() -> Self {
         Self {
+            terrain_layer: 0,
+            displacement_only: false,
             preset: TexturePreset::default(),
             effect_source: None,
             effect_noise_map: None,
@@ -289,6 +295,12 @@ impl SurfaceTextures {
                     .any(|v| !v.is_finite()))
         {
             return Err("Invalid Texture color, transparency, scale or offset".into());
+        }
+        if self.displacement_only
+            && (self.image_texture.is_some()
+                || self.maps.keys().any(|kind| *kind != TextureMap::Height))
+        {
+            return Err("Displacement Map accepts only Height".into());
         }
         if self
             .base_color

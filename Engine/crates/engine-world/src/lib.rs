@@ -15,6 +15,7 @@ mod primitive;
 mod render;
 mod scene;
 mod scene_manager;
+pub mod terrain;
 mod texture;
 pub use texture::{ImageTexture, SurfaceTextures, TextureMap, TexturePreset};
 mod undo;

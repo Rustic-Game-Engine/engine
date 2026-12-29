@@ -9,6 +9,7 @@ mod pointer_input;
 mod project_build;
 mod scene_graph;
 mod script_links;
+mod terrain;
 mod textures;
 mod transform_widget;
 mod ui_designer;
@@ -3437,6 +3438,48 @@ impl EditorViewer<'_> {
                         ui.checkbox(value, "").on_hover_text(help).changed()
                     });
                 }
+                if snapshot.mesh.is_some() {
+                    changed |= property_row(ui, "Terrain box proxy", |ui| {
+                        ui.checkbox(&mut attributes.mesh_proxy, "").changed()
+                    });
+                }
+                changed |= property_row(ui, "Weight (t)", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut attributes.weight)
+                            .range(0.001..=1e7)
+                            .speed(0.01),
+                    )
+                    .changed()
+                });
+                changed |= property_row(ui, "Buoyancy", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut attributes.buoyancy)
+                            .range(0.0..=100.)
+                            .speed(0.01),
+                    )
+                    .changed()
+                });
+                for (label, offset) in [
+                    ("Center of gravity (COG)", &mut attributes.cog),
+                    ("Center of mass (COM)", &mut attributes.com),
+                ] {
+                    changed |= property_row(ui, label, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let mut edited = false;
+                            for value in offset {
+                                edited |= ui
+                                    .add(
+                                        egui::DragValue::new(value)
+                                            .range(-1000.0..=1000.)
+                                            .speed(0.01),
+                                    )
+                                    .changed();
+                            }
+                            edited
+                        })
+                        .inner
+                    });
+                }
                 changed |= property_row(ui, "Friction", |ui| {
                     ui.add(
                         egui::DragValue::new(&mut attributes.friction)
@@ -3508,7 +3551,12 @@ impl EditorViewer<'_> {
         let mut env = self.document.world().environment().clone();
         ui.heading(entry.name());
         ui.add_enabled_ui(!self.document.is_read_only(), |ui| match entry {
-            EnvironmentEntry::Environment => Self::environment_settings(ui, &mut env),
+            EnvironmentEntry::Environment => {
+                ui.collapsing("Terrain editor", |ui| {
+                    self.terrain_editor(ui, &mut env.terrain)
+                });
+                Self::environment_settings(ui, &mut env);
+            }
             EnvironmentEntry::Sky => self.sky_inspector(ui, &mut env),
             EnvironmentEntry::Fog => Self::fog_inspector(ui, &mut env),
             EnvironmentEntry::Clouds => Self::cloud_inspector(ui, &mut env),
@@ -3594,6 +3642,16 @@ impl EditorViewer<'_> {
         });
         Self::time_inspector(ui, env);
         property_table(ui, "environment-lighting", |ui| {
+            property_widget(
+                ui,
+                "HDRI lighting",
+                egui::Slider::new(&mut env.hdri_intensity, 0.0..=20.),
+            );
+            property_widget(
+                ui,
+                "Volumetric scattering",
+                egui::Slider::new(&mut env.scattering, 0.0..=1.).logarithmic(true),
+            );
             property_row(ui, "Ambient color", |ui| {
                 ui.color_edit_button_rgb(&mut env.ambient_color)
             });
@@ -3625,7 +3683,10 @@ impl EditorViewer<'_> {
             });
         });
         if ui.button("Reset environment").clicked() {
-            *env = engine_world::SceneEnvironment::default();
+            *env = engine_world::SceneEnvironment {
+                terrain: env.terrain.take(),
+                ..Default::default()
+            };
         }
     }
 
@@ -4312,18 +4373,7 @@ fn viewport_scene(
                     .collect();
                 renderer_wgpu::ViewportGeometry::new(vertices, imported.indices.clone())
             });
-            let color = if textures.material.is_some()
-                || textures
-                    .maps
-                    .contains_key(&engine_world::TextureMap::BaseColor)
-            {
-                attributes.color
-            } else {
-                model
-                    .materials
-                    .get(imported.material_index.unwrap_or(0))
-                    .map_or([0.55, 0.62, 0.72, 1.0], |material| material.base_color)
-            };
+            let color = attributes.color;
             meshes.push(ViewportMesh {
                 reflection: attributes.reflection,
                 double_sided: attributes.double_sided,
@@ -4337,6 +4387,9 @@ fn viewport_scene(
                 highlight: document.world().resolved_highlight(extracted.entity),
             });
         }
+    }
+    if let Some(t) = &document.world().environment().terrain {
+        renderer_wgpu::append_terrain(t, &mut meshes);
     }
     geometry_cache.finish_frame();
     ViewportScene {

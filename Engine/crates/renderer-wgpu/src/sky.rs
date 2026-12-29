@@ -12,6 +12,7 @@ const SKY_UNIFORM_SIZE: usize = 176;
 const CLOUD_NOISE_SIZE: u32 = 32;
 
 pub(super) struct SkyRenderer {
+    pub(super) illumination: [[f32; 4]; 512],
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
@@ -93,6 +94,7 @@ impl SkyRenderer {
             sampler,
             bind_group: None,
             images: HashMap::new(),
+            illumination: [[0.; 4]; 512],
             bound_images: [String::new(), String::new()],
         })
     }
@@ -116,6 +118,13 @@ impl SkyRenderer {
         let sky = SkyBlend::at(env, hour);
         let names = sky.phases.map(|phase| paths[phase]);
         let [first, next] = names.map(|name| &self.images[name]);
+        self.illumination = std::array::from_fn(|i| {
+            let mut sample = std::array::from_fn(|k| {
+                first.lighting[i][k] * (1. - sky.weight) + next.lighting[i][k] * sky.weight
+            });
+            sample[3] = sky.rotation;
+            sample
+        });
         if self.bind_group.is_none() || self.bound_images.each_ref().map(String::as_str) != names {
             self.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rustic-sky-bind-group"),
@@ -349,6 +358,7 @@ impl ImageStamp {
 }
 
 struct SkyImage {
+    lighting: [[f32; 4]; 512],
     stamp: ImageStamp,
     view: wgpu::TextureView,
     /// Uniform encoding of the texture: 0 = absent, 1 = sRGB, 2 = linear HDR.
@@ -450,7 +460,53 @@ impl SkyImage {
             size,
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok(Self { stamp, view, kind })
+        // Solid-angle weighted linear radiance. Downsample once per panorama,
+        // including small, bright light sources in the average.
+        let mut lighting = [[0_f32; 4]; 512];
+        if kind > 0. {
+            for y in 0..height {
+                let weight = ((y as f32 + 0.5) * std::f32::consts::PI / height as f32).sin();
+                for x in 0..width {
+                    let bin = &mut lighting[((y * 16 / height) * 32 + x * 32 / width) as usize];
+                    let start = ((y * width + x) * bytes_per_pixel) as usize;
+                    for k in 0..3 {
+                        let value = if bytes_per_pixel == 16 {
+                            let offset = start + k * 4;
+                            f32::from_le_bytes(std::array::from_fn(|b| pixels[offset + b]))
+                        } else {
+                            f32::from(pixels[start + k]) / 255.
+                        };
+                        bin[k] += weight
+                            * if kind > 1.5 {
+                                value
+                            } else {
+                                super::srgb_channel_linear(value)
+                            };
+                    }
+                    bin[3] += weight;
+                }
+            }
+            for bin in &mut lighting {
+                for k in 0..3 {
+                    bin[k] /= bin[3].max(1e-8);
+                }
+            }
+            // Tiny test or preview panoramas can span multiple bins per pixel.
+            let original = lighting;
+            for (i, bin) in lighting.iter_mut().enumerate() {
+                if bin[3] == 0. {
+                    let x = (i % 32) as u32 * width / 32;
+                    let y = (i / 32) as u32 * height / 16;
+                    *bin = original[((y * 16 / height) * 32 + x * 32 / width) as usize];
+                }
+            }
+        }
+        Ok(Self {
+            stamp,
+            view,
+            kind,
+            lighting,
+        })
     }
 }
 
@@ -788,6 +844,12 @@ mod tests {
             sun_direction: [0.0, 0.0, -1.0],
             ..SceneEnvironment::default()
         };
+        let root = std::env::temp_dir().join(format!("rustic-irradiance-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        image::codecs::hdr::HdrEncoder::new(std::fs::File::create(root.join("light.hdr")).unwrap())
+            .encode(&[image::Rgb([2., 0., 0.]); 8], 4, 2)
+            .unwrap();
+        renderer.set_environment_root(&root);
         let mut center = |env: &SceneEnvironment| {
             world
                 .apply_commands(&[WorldCommand::SetEnvironment(env.clone())])
@@ -798,6 +860,12 @@ mod tests {
             frame.rgba8[(16 * 32 + 16) * 4..(16 * 32 + 16) * 4 + 3].to_vec()
         };
         assert_eq!(center(&env), vec![0, 0, 0]);
+        env.sky_image = "light.hdr".into();
+        env.hdri_intensity = 1.;
+        let lit = center(&env);
+        assert!(lit[0] > 100 && lit[1] == 0 && lit[2] == 0);
+        env.hdri_intensity = 0.;
+        env.sky_image.clear();
         env.ambient_color = [0.0, 0.0, 1.0];
         env.ambient_intensity = 1.0;
         let ambient = center(&env);
@@ -806,6 +874,9 @@ mod tests {
         env.sun_intensity = 1.0;
         let sun = center(&env);
         assert!(sun[1] > 100 && sun[0] == 0 && sun[2] == 0);
+        env.scattering = 0.25;
+        assert_ne!(center(&env), sun);
+        env.scattering = 0.;
         env.haze_density = 10.0;
         env.haze_color = [1.0, 0.0, 0.0];
         let haze = center(&env);

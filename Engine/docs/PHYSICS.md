@@ -116,7 +116,7 @@ frame with a fixed interval produces frame-rate-dependent acceleration.
   folders, and empty nodes have no physics bodies. Runtime-created primitives join
   the next fixed tick; removed primitives lose their velocity state.
 - Collision uses oriented boxes enclosing primitive dimensions, transformed by rotation, scale, and the hierarchy. Rotated boxes and planes provide slope normals. Spheres and circles still behave as boxes and torus holes are solid. Sheared parent transforms fall back to world-aligned boxes. Planes and 2D shapes have a minimum collision half-thickness of 0.025 units.
-- Bodies have equal unit mass. Mechanical objects can drive rotation and constrain movement. Gravity is fixed and collisions have no bounce. Coulomb friction reduces relative tangential motion and can hold bodies on shallow slopes. Live primitive raycasts, sphere casts, overlaps, forces, impulses and velocity changes are available through the Physics scripting API.
+- Weight defaults to one tonne. Impulse and body contacts account for weight. Mechanical objects can drive rotation and constrain movement. Gravity is fixed and collisions have no bounce. Coulomb friction reduces relative tangential motion and can hold bodies on shallow slopes. Live primitive raycasts, sphere casts, overlaps, forces, impulses and velocity changes are available through the Physics scripting API.
 - Swept box checks reduce tunnelling during simulated falls. Script teleports and
   script-moved anchored platforms are not swept. Fast multi-body impacts and large
   stacks are approximate; use separated starting positions and modest scene sizes.
@@ -178,4 +178,4 @@ return {
 }
 ```
 
-Mechanical objects have no visible geometry. Use separate primitives for visible parts. If a link does nothing, check **Enabled**, the parent chain and Target. Missing endpoints and links back to the same primitive are ignored. Mesh-only objects have no simulated body. Collisions do not generate torque. The solver approximates joints with equal masses and positional corrections. Motor6D shares Motor behavior, Bone supplies a transform without skinning, and IKControl aims a single part. Interaction events require scripts for drag motion, on-screen prompts and character behavior.
+Mechanical objects have no visible geometry. Use separate primitives for visible parts. If a link does nothing, check **Enabled**, the parent chain and Target. Missing endpoints and links back to the same primitive are ignored. Mesh-only objects can opt into Terrain box proxy in scenes with terrain. Collisions do not generate torque. The solver approximates joints with equal masses and positional corrections. Motor6D shares Motor behavior, Bone supplies a transform without skinning, and IKControl aims a single part. Interaction events require scripts for drag motion, on-screen prompts and character behavior.

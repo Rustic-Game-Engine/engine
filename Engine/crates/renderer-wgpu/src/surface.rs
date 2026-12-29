@@ -288,7 +288,8 @@ fn upload(
             .unwrap_or(if mask & (1 << 3) != 0 { 1.0 } else { metallic }),
     ]);
     bytes.extend_from_slice(&mask.to_le_bytes());
-    bytes.extend_from_slice(&[0; 12]);
+    bytes.extend_from_slice(&u32::from(material.terrain_layer).to_le_bytes());
+    bytes.extend_from_slice(&[0; 8]);
     bytes.extend(f32_bytes(&material.base_color));
     bytes.extend(f32_bytes(&[
         material.emissive_color[0],
@@ -493,6 +494,11 @@ mod tests {
             .textures
             .maps
             .insert(TextureMap::BaseColor, "albedo.png".into());
+        scene.meshes[0].textures.base_color = [0., 1., 0., 1.];
+        let neutral = center(&renderer.render(33, 33, &scene).unwrap().unwrap());
+        assert!(neutral[0] > 150 && neutral[0] == neutral[1] && neutral[1] == neutral[2]);
+        scene.meshes[0].textures.base_color = [1.; 4];
+        scene.meshes[0].textures.terrain_layer = 1;
         let red = renderer.render(33, 33, &scene).unwrap().unwrap();
         let color = center(&red);
         assert!(

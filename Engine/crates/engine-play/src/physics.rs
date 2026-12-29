@@ -29,6 +29,10 @@ pub(crate) struct ContactEvent {
 struct Body {
     spin: Vec3,
     turn: Quat,
+    weight: f32,
+    buoyancy: f32,
+    com: Vec3,
+    cog: Vec3,
     id: EntityId,
     start: Vec3,
     original: Vec3,
@@ -182,7 +186,7 @@ impl PhysicsWorld {
             return Err("cannot impulse an anchored body".into());
         }
         let velocity = self.velocities.entry(id).or_default();
-        let next = *velocity + v;
+        let next = *velocity + v / world.part_attributes(id).map_err(|e| e.to_string())?.weight;
         if !next.is_finite() {
             return Err("velocity overflow".into());
         }
@@ -215,10 +219,16 @@ impl PhysicsWorld {
         world.propagate_transforms();
         let mut bodies = Vec::new();
         for id in world.entity_ids() {
-            let Some(primitive) = world.primitive(id)? else {
+            let (min, max) = if let Some(primitive) = world.primitive(id)? {
+                bounds(primitive)
+            } else if world.environment().terrain.is_some()
+                && world.mesh(id)?.is_some()
+                && world.part_attributes(id)?.mesh_proxy
+            {
+                (Vec3::splat(-0.5), Vec3::splat(0.5))
+            } else {
                 continue;
             };
-            let (min, max) = bounds(primitive);
             let matrix = world.world_transform(id)?.0;
             let (center, half, axes) = shape(matrix, min, max);
             let attributes = world.part_attributes(id)?;
@@ -229,6 +239,11 @@ impl PhysicsWorld {
                     self.spins.get(&id).copied().unwrap_or_default()
                 },
                 turn: Quat::IDENTITY,
+                weight: attributes.weight,
+                buoyancy: attributes.buoyancy,
+                com: matrix.transform_vector3(Vec3::from_array(attributes.com)),
+                cog: matrix.transform_vector3(Vec3::from_array(attributes.cog)),
+
                 id,
                 start: center,
                 original: center,
@@ -260,9 +275,15 @@ impl PhysicsWorld {
                 wind.velocity_at(self.elapsed_seconds + (f64::from(substep) + 0.5) * f64::from(dt))
             });
             mechanisms.drive(&mut bodies, dt);
+            if let Some(t) = world.terrain_mut() {
+                water_step(t, &mut bodies, dt);
+            }
             for body in &mut bodies {
                 body.start = body.center;
                 if body.dynamic {
+                    let lever = body.turn * (body.cog - body.com);
+                    body.spin += lever.cross(Vec3::Y * GRAVITY) * dt * 3.
+                        / body.half.length_squared().max(0.01);
                     body.velocity.y = (body.velocity.y + GRAVITY * dt).max(-100.0);
                     if let Some(air_velocity) = wind_velocity
                         && body.wind_drag > 0.0
@@ -462,10 +483,76 @@ fn apply_air_drag(body: &mut Body, air: Vec3, dt: f32) {
         body.velocity += relative * (drag / (1.0 + drag));
     }
 }
+// Integrate pressure over the footprint of each oriented box's world bounds.
+// Occupied columns raise the hydraulic head even for stationary anchored bodies.
+fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f32) {
+    let mut occupied = vec![0.; t.cells.len()];
+    let dx = t.spacing();
+    for b in bodies {
+        let half = Vec3::new(radius(b, Vec3::X), radius(b, Vec3::Y), radius(b, Vec3::Z));
+        let lo = b.center - half;
+        let hi = b.center + half;
+        let axis = |v: f32| (((v + 16.) / dx).floor() as usize).min(t.size - 1);
+        let mut volume = 0.;
+        let mut moment = Vec3::ZERO;
+        let mut current = Vec3::ZERO;
+        let mut floor = f32::NEG_INFINITY;
+        for z in axis(lo.z)..=axis(hi.z) {
+            for x in axis(lo.x)..=axis(hi.x) {
+                let i = z * t.size + x;
+                let px = x as f32 * dx - 16.;
+                let pz = z as f32 * dx - 16.;
+                let x0 = px.max(lo.x);
+                let x1 = (px + dx).min(hi.x);
+                let z0 = pz.max(lo.z);
+                let z1 = (pz + dx).min(hi.z);
+                if x1 <= x0 || z1 <= z0 {
+                    continue;
+                }
+                let c = t.cells[i];
+                floor = floor.max(c.height);
+                if c.depth <= 0.0001 {
+                    continue;
+                }
+                let wet = (hi.y.min(t.surface(i)) - lo.y.max(c.height)).max(0.);
+                let displaced = wet * (x1 - x0) * (z1 - z0);
+                occupied[i] += displaced / (dx * dx);
+                volume += displaced;
+                current += t.current(i) * displaced;
+                moment += (Vec3::new((x0 + x1) * 0.5, b.center.y, (z0 + z1) * 0.5)
+                    - b.center
+                    - b.turn * b.com)
+                    * displaced;
+            }
+        }
+        if !b.dynamic {
+            continue;
+        }
+        if b.solid && floor > lo.y {
+            b.center.y = floor + half.y;
+            b.velocity.y = b.velocity.y.max(-GRAVITY * dt);
+            let drag = (b.friction * dt * 9.81).min(1.);
+            b.velocity.x *= 1. - drag;
+            b.velocity.z *= 1. - drag;
+        }
+        // One mass unit is the mass of a cubic metre of water.
+        let lift = (-GRAVITY * b.buoyancy / b.weight).min(10000.);
+        let fraction = (volume / (8. * half.x * half.y * half.z).max(1e-6)).min(1.);
+        b.velocity.y += (lift * volume).min(500.) * dt;
+        b.velocity = b
+            .velocity
+            .lerp(current / volume.max(1e-6), 1. - (-3. * fraction * dt).exp());
+        let torque = moment.cross(Vec3::Y * lift);
+        b.spin = ((b.spin + torque * dt * 3. / half.length_squared().max(0.01))
+            * (-dt * (0.5 + 4. * fraction)).exp())
+        .clamp_length_max(8.);
+    }
+    t.advance(dt, occupied);
+}
 
 fn separate(a: &mut Body, b: &mut Body, correction: Vec3, normal: Vec3) {
-    let wa = if a.dynamic { 1.0 } else { 0.0 };
-    let wb = if b.dynamic { 1.0 } else { 0.0 };
+    let wa = if a.dynamic { a.weight.recip() } else { 0.0 };
+    let wb = if b.dynamic { b.weight.recip() } else { 0.0 };
     let total = wa + wb;
     a.center += correction * (wa / total);
     b.center -= correction * (wb / total);
@@ -766,6 +853,37 @@ mod tests {
         for _ in 0..count {
             physics.step(world, 1.0 / 60.0).unwrap();
         }
+    }
+
+    #[test]
+    fn floating_body_disturbs_water_and_conserves_volume() {
+        let mut world = SceneWorld::new();
+        let mut terrain = engine_world::terrain::Terrain::default();
+        terrain.amplitude = 0.;
+        for c in &mut terrain.cells {
+            c.depth = 2.;
+        }
+        world
+            .apply_commands(&[WorldCommand::SetEnvironment(
+                engine_world::SceneEnvironment {
+                    terrain: Some(terrain),
+                    ..Default::default()
+                },
+            )])
+            .unwrap();
+        let id = cube(&mut world, Vec3::Y * 3., false);
+        let mut value = world.part_attributes(id).unwrap();
+        value.weight = 0.45;
+        world
+            .apply_commands(&[WorldCommand::SetPartAttributes { entity: id, value }])
+            .unwrap();
+        let mut physics = PhysicsWorld::default();
+        tick(&mut physics, &mut world, 90);
+        let t = world.environment().terrain.as_ref().unwrap();
+        assert!(t.cells.iter().any(|c| (c.depth - 2.).abs() > 0.001));
+        assert!((t.cells.iter().map(|c| f64::from(c.depth)).sum::<f64>() - 2048.).abs() < 0.01);
+        let y = world.local_transform(id).unwrap().translation.y;
+        assert!(y > 1. && y < 3., "body height {y}");
     }
 
     #[test]

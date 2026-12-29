@@ -268,6 +268,9 @@ impl SceneWorld {
         }
     }
 
+    pub fn terrain_mut(&mut self) -> Option<&mut crate::terrain::Terrain> {
+        self.environment.terrain.as_mut()
+    }
     pub fn environment(&self) -> &crate::SceneEnvironment {
         &self.environment
     }
@@ -536,6 +539,9 @@ impl SceneWorld {
                         return Err(WorldError::InvalidArgument(
                             "Reflection must be between 0 and 1".into(),
                         ));
+                    }
+                    if !value.valid_body() {
+                        return Err(WorldError::InvalidArgument("Invalid body settings".into()));
                     }
                     if !value.friction.is_finite() || !(0.0..=10.0).contains(&value.friction) {
                         return Err(WorldError::InvalidFriction(*entity));
@@ -1800,6 +1806,7 @@ impl SceneWorld {
     /// Children override only slots they supply; maps never leak to siblings or descendants.
     pub fn resolved_textures(&self, id: EntityId) -> crate::SurfaceTextures {
         let mut result = self.surface_textures(id).ok().flatten().unwrap_or_default();
+        let mut displacement = None;
         if let Ok(children) = self.children(id) {
             for child in children {
                 if self.primitive(*child).ok().flatten().is_some()
@@ -1808,6 +1815,12 @@ impl SceneWorld {
                     continue;
                 }
                 if let Ok(Some(value)) = self.surface_textures(*child) {
+                    if value.displacement_only {
+                        if let Some(path) = value.maps.get(&crate::TextureMap::Height) {
+                            displacement = Some((path.clone(), value.height_scale));
+                        }
+                        continue;
+                    }
                     if let Some(texture) = value.image_texture {
                         if texture.image.is_some() {
                             result.image_texture = Some(texture);
@@ -1830,6 +1843,10 @@ impl SceneWorld {
                     result = next;
                 }
             }
+        }
+        if let Some((path, scale)) = displacement {
+            result.maps.insert(crate::TextureMap::Height, path);
+            result.height_scale = scale;
         }
         result
     }
@@ -2363,6 +2380,7 @@ mod tests {
             reflection: 0.0,
             visibility_layers: u32::MAX,
             wind_drag: 0.0,
+            ..Default::default()
         };
         world
             .apply_commands(&[WorldCommand::SetPartAttributes {

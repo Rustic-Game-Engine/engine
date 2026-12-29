@@ -14,7 +14,13 @@ use serde::{Deserialize, Serialize};
 )]
 pub struct SceneEnvironment {
     pub enabled: bool,
-    /// A 2:1 equirectangular HDR, PNG, JPEG or TGA panorama. An empty path uses the selected solid or daylight sky.
+    #[serde(skip_serializing_if = "zero_energy")]
+    pub hdri_intensity: f32,
+    #[serde(skip_serializing_if = "zero_energy")]
+    pub scattering: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<crate::terrain::Terrain>,
+    /// A 2:1 equirectangular HDR, PNG, JPEG or TGA panorama; empty uses `sky_color`.
     pub sky_image: String,
     pub sky_color: [f32; 3],
     pub rotation_degrees: f32,
@@ -61,6 +67,9 @@ const CLOUD_ALTITUDE: f32 = 180.0;
 const CLOUD_THICKNESS: f32 = 90.0;
 const CLOUD_SCALE: f32 = 240.0;
 
+fn zero_energy(value: &f32) -> bool {
+    *value == 0.
+}
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -226,6 +235,9 @@ impl Default for SceneEnvironment {
     fn default() -> Self {
         Self {
             enabled: false,
+            hdri_intensity: 0.,
+            scattering: 0.,
+            terrain: None,
             sky_image: String::new(),
             sky_color: [0.045, 0.06, 0.085],
             rotation_degrees: 0.0,
@@ -278,7 +290,10 @@ impl SceneEnvironment {
         let mut settings = serde_json::to_value(self)?;
         if let Some(settings) = settings.as_object_mut() {
             settings.remove("clouds_added");
+            settings.remove("terrain");
         }
+        settings["hdri_intensity"] = self.hdri_intensity.into();
+        settings["scattering"] = self.scattering.into();
         settings["sky_hidden"] = self.sky_hidden.into();
         settings["sky_procedural"] = self.sky_procedural.into();
         settings["clouds_enabled"] = self.clouds_enabled.into();
@@ -328,6 +343,7 @@ impl SceneEnvironment {
         }
         let mut environment: Self = serde_json::from_value(value)
             .map_err(|e| format!("invalid environment settings: {e}"))?;
+        environment.terrain = self.terrain.clone();
         environment.clouds_added =
             self.clouds_added || (self.has_clouds() && !environment.has_clouds());
         if !environment.is_valid() {
@@ -356,6 +372,12 @@ impl SceneEnvironment {
             ]
             .into_iter()
             .all(|v| v.is_finite() && v >= 0.0)
+            && (0.0..=20.).contains(&self.hdri_intensity)
+            && (0.0..=1.).contains(&self.scattering)
+            && self
+                .terrain
+                .as_ref()
+                .is_none_or(crate::terrain::Terrain::valid)
             && self.rotation_degrees.is_finite()
             && self.exposure.is_finite()
             && (-20.0..=20.0).contains(&self.exposure)
