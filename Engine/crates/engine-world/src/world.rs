@@ -1821,6 +1821,8 @@ impl SceneWorld {
                     // Material controls belong to the last populated Material child.
                     // Preserve independent overlays and merge map slots in ID order.
                     let mut next = value;
+                    // The preset is selected on the renderable, independent of map children.
+                    next.preset = result.preset;
                     next.material = source.or(next.material).or(result.material);
                     next.image_texture = result.image_texture;
                     result.maps.extend(next.maps);
