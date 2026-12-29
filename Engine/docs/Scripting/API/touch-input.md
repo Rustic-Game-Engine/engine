@@ -1,8 +1,8 @@
 # Touchscreen input and object clicks
 
 Use `Input` to read real touchscreen contacts and handle mouse clicks or touch taps
-on scene primitives in embedded **Play**, packaged desktop games, and static or
-hosted website builds. Lua 5.4, Luau, JavaScript, Python, C, C++, C#, Java, PHP
+on scene primitives in embedded **Play**, packaged desktop games, and HTML5
+website builds. Lua 5.4, Luau, JavaScript, Python, C, C++, C#, Java, PHP
 and HTML inline JavaScript use the same engine-owned input state where the
 build target supports the language.
 

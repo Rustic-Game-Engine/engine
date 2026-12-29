@@ -12,7 +12,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, badManifest = false, sequenced = false, direct = false, responsive = false } = {}) {
+async function openPlayer(t, { base = "/", deviceScaleFactor = 1, missingRuntime = false, badManifest = false, sequenced = false, direct = false, responsive = false } = {}) {
   const context = await browser.newContext({ hasTouch: true, deviceScaleFactor });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -20,7 +20,9 @@ async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, ba
   page.on("pageerror", error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
   await page.route("http://game.test/**", async route => {
-    const path = new URL(route.request().url()).pathname;
+    const pathname = new URL(route.request().url()).pathname;
+    if (!pathname.startsWith(base)) return route.fulfill({ status: 404 });
+    const path = pathname.slice(base.length - 1);
     if (path === "/" || path === "/player.js") {
       await route.fulfill({
         contentType: path === "/" ? "text/html" : "text/javascript",
@@ -65,9 +67,15 @@ async function openPlayer(t, { deviceScaleFactor = 1, missingRuntime = false, ba
       await route.fulfill({ status: 404, body: "Not found" });
     }
   });
-  await page.goto("http://game.test/");
+  await page.goto("http://game.test" + base);
   return page;
 }
+
+test("loads the HTML5 player under a portal subdirectory", async t => {
+  const page = await openPlayer(t, { base: "/games/demo/" });
+  await page.waitForFunction(() => document.getElementById("game").dataset.frame);
+  assert.equal(await page.title(), "Test Game");
+});
 
 test("loads and renders automatically without a player menu or loading overlay", async t => {
   const page = await openPlayer(t);

@@ -34,6 +34,9 @@ browser developer console, and confirm that all exported files are present.
 
 ## Publish online
 
+- **Vercel** — From the folder containing `index.html`, run `npx vercel` with Node.js installed. Select **Other** for the framework and leave the build command empty. Test the preview URL before running `npx vercel --prod`.
+- **CrazyGames and other HTML5 portals** — If the uploader accepts ZIP files, submit `website.zip` directly. If it asks for individual files, upload the contents of `website/` with subfolders intact. Use `index.html` as the entry point. Check each portal's file limits and SDK requirements separately. The export does not add a portal SDK.
+
 Upload the complete contents of this folder to a static website host, preserving
 filenames and subfolders. Serve `index.html` as the entry page over HTTP/HTTPS
 and `.wasm` files as `application/wasm`. Subdirectory hosting is supported.

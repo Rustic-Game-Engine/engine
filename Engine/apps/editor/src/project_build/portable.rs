@@ -32,7 +32,7 @@ pub(super) fn validate_scripts(root: &Path) -> Result<(), String> {
             ScriptLanguage::Lua54 | ScriptLanguage::JavaScript | ScriptLanguage::Web
         ) {
             return Err(format!(
-                "{} uses {}. Static website/Android exports support Lua 5.4, JavaScript and HTML/CSS behaviors; external desktop toolchains cannot run on these targets. Choose Hosted runtime for website builds.",
+                "{} uses {}. Static website/Android exports support Lua 5.4, JavaScript and HTML/CSS behaviors; external desktop toolchains cannot run on these targets. Port the script to a supported language or build for desktop.",
                 entry.relative_path.display(),
                 entry.language.display_name()
             ));
@@ -44,6 +44,32 @@ pub(super) fn validate_scripts(root: &Path) -> Result<(), String> {
             ));
         }
     }
+    Ok(())
+}
+
+pub(super) fn export_web_build(output: &Path, runtime: &Path, name: &str) -> Result<(), String> {
+    let site = output.join("website");
+    export_website(&output.join("data"), &site, runtime, name)?;
+    archive_site(&site, &output.join("website.zip"))
+        .map_err(|e| format!("Could not create website.zip: {e}"))
+}
+
+fn archive_site(site: &Path, destination: &Path) -> std::io::Result<()> {
+    let mut archive = zip::ZipWriter::new(fs::File::create_new(destination)?);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for entry in walkdir::WalkDir::new(site).sort_by_file_name() {
+        let entry = entry?;
+        if entry.file_type().is_file() {
+            let relative = entry
+                .path()
+                .strip_prefix(site)
+                .map_err(std::io::Error::other)?;
+            archive.start_file_from_path(relative, options)?;
+            std::io::copy(&mut fs::File::open(entry.path())?, &mut archive)?;
+        }
+    }
+    archive.finish()?;
     Ok(())
 }
 
@@ -229,6 +255,38 @@ mod tests {
         fs::write(runtime.join("rustic-browser.js"), b"// packaging fixture").unwrap();
         (data, runtime)
     }
+    #[test]
+    fn web_archive_contains_the_same_site_at_its_root() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path();
+        let (_, runtime) = fixture(output);
+        export_web_build(output, &runtime, "Test Game").unwrap();
+        let mut archive =
+            zip::ZipArchive::new(fs::File::open(output.join("website.zip")).unwrap()).unwrap();
+        let site = output.join("website");
+        assert!(archive.by_name("index.html").is_ok());
+        assert!(archive.by_name("data/play-snapshot.ron").is_ok());
+        let mut count = 0;
+        for entry in walkdir::WalkDir::new(&site) {
+            let entry = entry.unwrap();
+            if entry.file_type().is_file() {
+                let path = entry
+                    .path()
+                    .strip_prefix(&site)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/");
+                let mut file = archive.by_name(&path).unwrap();
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+                assert_eq!(bytes, fs::read(entry.path()).unwrap());
+                count += 1;
+            }
+        }
+        assert_eq!(archive.len(), count);
+    }
+
     #[test]
     fn game_exports_without_any_web_source_folder() {
         let root = tempfile::tempdir().unwrap();

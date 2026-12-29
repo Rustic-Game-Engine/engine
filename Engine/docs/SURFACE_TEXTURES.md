@@ -8,12 +8,12 @@ Select a primitive or imported mesh in **Scene Explorer**. In **Properties → T
 
 The 20 options are Plastic, Wood, Brick, Concrete, Marble, Granite, Slate, Sand, Grass, Snow, Asphalt, Metal, Gold, Copper, Rust, Rubber, Leather, Fabric, Tile and Checkerboard. **Plastic** is the neutral default for new objects and older scenes. No image files are required.
 
-Choosing a preset preserves custom maps and Texture children. A Base Color map replaces the pattern, and an opaque Texture image can cover it. To see the pattern, clear the Base Color map and increase the Texture child's transparency. Set the object's color to white for an untinted result. Imported meshes need usable UVs to show the pattern. Stop Play and open a writable scene if the dropdown is disabled.
+The preset stays on the mesh or primitive when you add a Material child. Select the parent to change the preset, even after adding maps. Choosing a preset preserves custom maps and Texture children. A Base Color map replaces the pattern, and an opaque Texture image can cover it. To see the pattern, clear the Base Color map and increase the Texture child's transparency. Set the object's color to white for an untinted result. Imported meshes need usable UVs to show the pattern. Stop Play and open a writable scene if the dropdown is disabled.
 
 ## Add a Material for PBR maps
 
 1. Select a primitive or imported mesh in **Scene Explorer**.
-2. Choose **+ Add → Material**.
+2. In Properties, click **Add Material child** or choose **+ Add → Material**.
 3. Select the new **Material** child. Under **Surface material → Standard maps**, click **Browse…** or expand **Import from URL** on the map you want. Expand **Advanced maps** for the other slots.
 4. Use **Clear** to empty a slot or delete the Material child to remove its effect. Map edits and child creation, movement and deletion support undo and redo.
 
@@ -21,7 +21,7 @@ The Material child applies to its immediate parent. Its supplied slots combine w
 
 ## Add a Texture for one image
 
-1. Select the mesh or primitive and choose **+ Add → Texture**.
+1. Select the mesh or primitive. In Properties, click **Add Texture child** or choose **+ Add → Texture**.
 2. Select the new **Texture** child and click **Browse…** in the **Image** row. You can also drop one image onto the row or the child in Scene Explorer, or use **Import from URL**.
 3. Use **Tint** to color the image. White preserves its original colors. **Transparency** ranges from 0 for full image coverage to 1 for the underlying material alone. The image's alpha channel also lets the underlying material show through. The parent mesh keeps its own opacity.
 4. Set **UV scale** to change repetition and **UV offset** to move the image. Save the scene and check it in the viewport or Play.

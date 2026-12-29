@@ -705,8 +705,8 @@ mod tests {
                 assert_eq!(visible("Tint"), texture);
                 assert_eq!(visible("Transparency"), texture);
                 assert_eq!(visible("UV scale"), material || texture);
-                assert!(!visible("Add Material child"));
-                assert!(!visible("Add Texture child"));
+                assert_eq!(visible("Add Material child"), !material && !texture);
+                assert_eq!(visible("Add Texture child"), !material && !texture);
             }
         }
     }
