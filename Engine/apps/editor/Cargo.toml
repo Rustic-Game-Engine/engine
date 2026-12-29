@@ -28,6 +28,8 @@ engine-world = { path = "../../crates/engine-world", version = "0.1.0" }
 renderer-wgpu = { path = "../../crates/renderer-wgpu", version = "0.1.0" }
 rfd.workspace = true
 image.workspace = true
+mlua.workspace = true
+semver = "1"
 glam.workspace = true
 num-traits.workspace = true
 serde.workspace = true

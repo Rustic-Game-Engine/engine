@@ -21,6 +21,8 @@ mod csharp;
 mod java;
 mod luau;
 mod php;
+mod plugin;
+pub use plugin::PluginProgram;
 mod python;
 mod toolchain;
 

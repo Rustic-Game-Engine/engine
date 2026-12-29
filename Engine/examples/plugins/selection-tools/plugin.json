@@ -1,0 +1,7 @@
+{
+  "id": "example.selection-tools",
+  "name": "Selection Tools",
+  "version": "1.0.0",
+  "api": "^1.0",
+  "write_scene": true
+}

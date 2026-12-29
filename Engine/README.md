@@ -9,6 +9,7 @@ Electron is not used. The desktop applications are native Rust executables rende
 
 ## Implemented slice
 
+- [Editor plugins and the add-on API](docs/EDITOR_PLUGINS.md)
 - Separate native project manager, authoring editor, runtime, and asset worker.
 - Versioned projects, templates, scenes, sidecars, catalogs, settings, snapshots, and IPC.
 - Transactional persistence, safe VFS paths, stable IDs, bounded jobs/logging, and recovery.

@@ -4,6 +4,7 @@ mod explorer_selection;
 mod materials;
 mod mechanical;
 mod play_session;
+mod plugins;
 mod pointer_input;
 mod project_build;
 mod scene_graph;
@@ -136,6 +137,7 @@ fn app_icon() -> egui::IconData {
     reason = "independent editor panel and interaction flags are not mutually exclusive states"
 )]
 struct EditorApp {
+    plugins: plugins::Plugins,
     agent_bridge: Option<engine_scripting::AgentBridge>,
     agent_frame: Option<(u32, u32, Vec<u8>, u64)>,
     agent_frame_sequence: u64,
@@ -295,6 +297,7 @@ impl EditorApp {
         };
         let mut app = Self {
             agent_bridge,
+            plugins: plugins::Plugins::default(),
             agent_frame: None,
             agent_frame_sequence: 0,
             project_build: project_build::ProjectBuild::default(),
@@ -570,6 +573,8 @@ impl EditorApp {
                 }
             }
         }
+        self.poll_plugin_install(context);
+        self.plugin_events();
     }
 
     fn poll_effect_preview(&mut self, context: &egui::Context) {
@@ -1389,6 +1394,7 @@ impl EditorApp {
                     self.refresh_preview();
                 }
             });
+            self.plugin_menu(ui);
             ui.menu_button("View", |ui| {
                 if ui.button("Reset dock layout").clicked() {
                     self.workspace.hidden_tabs.clear();
@@ -1685,6 +1691,7 @@ impl EditorApp {
 
 impl Drop for EditorApp {
     fn drop(&mut self) {
+        self.stop_plugins();
         if let Some(play) = self.play.take() {
             let _ = play.stop();
         }

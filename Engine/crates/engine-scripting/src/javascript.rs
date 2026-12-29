@@ -608,7 +608,7 @@ fn json_to_engine(value: Value, current: &EngineValue) -> Result<EngineValue, St
     .ok_or_else(|| "public property type mismatch".into())
 }
 
-fn sandbox_runtime(
+pub(crate) fn sandbox_runtime(
     instruction_budget: u64,
 ) -> Result<(Runtime, Context, Arc<std::sync::atomic::AtomicU64>), JavaScriptRuntimeError> {
     use std::sync::atomic::Ordering;
