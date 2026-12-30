@@ -81,12 +81,38 @@ pub fn append_terrain(terrain: &Terrain, out: &mut Vec<ViewportMesh>) {
                 .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         }
     }
+    append_volume(terrain, &mut batches);
     append_spray(terrain, &mut batches);
     out.extend(
         batches
             .into_iter()
             .filter(|m| !m.geometry.indices.is_empty()),
     );
+}
+
+fn append_volume(terrain: &Terrain, batches: &mut [ViewportMesh]) {
+    for face in terrain.volume.faces() {
+        let batch = std::sync::Arc::make_mut(&mut batches[face.material as usize].geometry);
+        let start = vertex_index(batch.vertices.len());
+        let normal = face.normal.abs();
+        for point in face.points {
+            let uv = if normal.y >= normal.x.max(normal.z) {
+                [point.x, point.z]
+            } else if normal.x >= normal.z {
+                [point.z, point.y]
+            } else {
+                [point.x, point.y]
+            };
+            batch.vertices.push(ViewportVertex {
+                position: point.to_array(),
+                normal: face.normal.to_array(),
+                uv,
+            });
+        }
+        batch
+            .indices
+            .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
 }
 
 fn append_spray(terrain: &Terrain, batches: &mut Vec<ViewportMesh>) {
@@ -287,6 +313,35 @@ fn terrain_batches(terrain: &Terrain) -> Vec<ViewportMesh> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn volume_edits_render_on_their_own_layer_outside_ground() {
+        let mut terrain = Terrain::default();
+        let position = Vec3::new(-32., 10., 48.);
+        terrain.volume.stamp(
+            position,
+            2.,
+            false,
+            engine_world::terrain::volume::Operation::Add(6),
+        );
+        let mut meshes = Vec::new();
+        append_terrain(&terrain, &mut meshes);
+        let rock = meshes
+            .iter()
+            .find(|m| m.textures.terrain_layer == 7)
+            .unwrap();
+        assert!(!rock.geometry.indices.is_empty());
+        assert!(
+            rock.geometry
+                .vertices
+                .iter()
+                .all(|v| Vec3::from_array(v.position).distance(position) < 3.)
+        );
+        assert_eq!(
+            rock.geometry.indices.len(),
+            terrain.volume.faces().count() * 6
+        );
+    }
+
     #[test]
     fn water_subdivision_shares_vertices_and_preserves_normals() {
         let mut terrain = Terrain::default();

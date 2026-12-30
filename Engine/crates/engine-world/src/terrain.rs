@@ -1,4 +1,5 @@
 //! A bounded height field. Coordinates are metres, Y is up, legacy grids span 32 m.
+pub mod volume;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ground {
@@ -18,6 +19,8 @@ pub struct Cell {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Terrain {
+    #[serde(default, skip_serializing_if = "volume::Volume::is_empty")]
+    pub volume: volume::Volume,
     #[serde(default = "legacy_span", skip_serializing_if = "is_legacy_span")]
     pub span: f32,
     #[serde(default = "unit", skip_serializing_if = "is_unit")]
@@ -151,6 +154,7 @@ impl Default for Terrain {
         let palette = default_palette();
         Self {
             span: 32.,
+            volume: volume::Volume::default(),
             density: 1.,
             drag: 3.,
             size: 32,
@@ -186,6 +190,7 @@ impl Terrain {
             && matches!(self.size, 16 | 32 | 64 | 128)
             && self.cells.len() == self.size * self.size
             && self.palette.len() >= 20
+            && self.volume.valid(self.palette.len())
             && (1.0..=4096.).contains(&self.span)
             && (0.01..=10.).contains(&self.density)
             && (0.0..=50.).contains(&self.drag)
@@ -376,6 +381,10 @@ impl Terrain {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RegionEdit {
+    y: Option<f32>,
+    action: Option<VolumeAction>,
+    #[serde(default)]
+    cube: bool,
     x: f32,
     z: f32,
     #[serde(default)]
@@ -389,16 +398,66 @@ struct RegionEdit {
     density: Option<f32>,
     drag: Option<f32>,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum VolumeAction {
+    Add,
+    Subtract,
+    Paint,
+    Replace,
+    Grow,
+    Erode,
+    Hollow,
+    Smooth,
+}
+impl RegionEdit {
+    fn apply_volume(
+        &self,
+        terrain: &mut Terrain,
+        y: f32,
+        layer: Option<u32>,
+        filter: Option<u32>,
+    ) -> Result<(), String> {
+        use volume::Operation;
+        let center = glam::Vec3::new(self.x, y, self.z);
+        if !center.is_finite()
+            || center.abs().max_element() > 799_900.
+            || !(0.0..=32.).contains(&self.radius)
+        {
+            return Err("volume coordinates or radius out of range".into());
+        }
+        if self.depth.is_some()
+            || self.source.is_some()
+            || self.height.is_some()
+            || self.raise.is_some()
+            || self.drag.is_some()
+            || self.density.is_some()
+        {
+            return Err("water and height settings apply to the ground layer".into());
+        }
+        let material = layer.ok_or("provide a ground material");
+        let op = match self.action {
+            None if layer.is_none() => return Ok(()),
+            None => return Err("specify a volume action".into()),
+            Some(VolumeAction::Add) => Operation::Add(material?),
+            Some(VolumeAction::Subtract) => Operation::Subtract,
+            Some(VolumeAction::Paint) => Operation::Paint(material?),
+            Some(VolumeAction::Replace) => {
+                Operation::Replace(filter.ok_or("provide replace material")?, material?)
+            }
+            Some(VolumeAction::Grow) => Operation::Grow,
+            Some(VolumeAction::Erode) => Operation::Erode,
+            Some(VolumeAction::Hollow) => Operation::Hollow,
+            Some(VolumeAction::Smooth) => Operation::Smooth,
+        };
+        terrain.volume.stamp(center, self.radius, self.cube, op);
+        Ok(())
+    }
+}
 impl Terrain {
     // The caller owns a private transaction copy until scene validation succeeds.
     pub(crate) fn edit_region(&mut self, value: &serde_json::Value) -> Result<(), String> {
         let edit: RegionEdit = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        let index = self
-            .index(edit.x, edit.z)
-            .ok_or("terrain location outside field")?;
-        if !(0.0..=self.span * 2.).contains(&edit.radius) {
-            return Err("invalid terrain radius".into());
-        }
         let resolve = |name: &String| {
             self.palette
                 .iter()
@@ -411,6 +470,18 @@ impl Terrain {
         let filter = edit.replace.as_ref().map(resolve).transpose()?;
         if filter.is_some() && layer.is_none() {
             return Err("replace requires a material".into());
+        }
+        if let Some(y) = edit.y {
+            return edit.apply_volume(self, y, layer, filter);
+        }
+        if edit.action.is_some() || edit.cube {
+            return Err("volume edits require y".into());
+        }
+        let index = self
+            .index(edit.x, edit.z)
+            .ok_or("terrain location outside field")?;
+        if !(0.0..=self.span * 2.).contains(&edit.radius) {
+            return Err("invalid terrain radius".into());
         }
         let dx = self.spacing();
         self.density = edit.density.unwrap_or(self.density);
@@ -435,6 +506,13 @@ impl Terrain {
         value: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let edit: RegionEdit = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        if let Some(y) = edit.y {
+            let ground = self
+                .volume
+                .material(glam::Vec3::new(edit.x, y, edit.z))
+                .map(|id| &self.palette[id as usize].name);
+            return Ok(serde_json::json!({"solid":ground.is_some(),"material":ground}));
+        }
         let i = self
             .index(edit.x, edit.z)
             .ok_or("terrain location outside field")?;

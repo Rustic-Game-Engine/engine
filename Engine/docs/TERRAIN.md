@@ -17,7 +17,15 @@ Use **Generate** to set seed, frequency, amplitude and elevation. **Random seed*
 
 **Paint** changes ground without changing height. **Replace** affects only the source material chosen in the Inspector. New fields include 24 ground materials with embedded 512 px Poly Haven CC0 color, normal and roughness maps, plus Water. Existing fields retain their saved palettes. **Duplicate material** creates a scene-local copy. In **Material Editor**, adjust friction, tint or tile scale and use **Browse** to import a texture. Changes affect all cells sharing the entry.
 
-**Settings** changes span and fidelity. Span stretches the grid from 1 to 4,096 metres. Fidelity resamples it between 16² and 128² cells. Set these before painting because resizing can change pond volume and lose detail. The field supports one ground height per location. Caves, overhangs and stacked water layers are unsupported.
+**Settings** changes span and fidelity. Span stretches the grid from 1 to 4,096 metres. Fidelity resamples it between 16² and 128² cells. Set these before painting because resizing can change pond volume and lose detail. The ground grid supports one height and one water depth per location.
+
+## Sculpt an overhang or tunnel
+
+1. Open **Terrain → Add** and enable **Volume layer** in Brush Settings. Choose **Cube**, radius 3 m, and set **Height offset** to 3 m. Pick Rock and click once near the origin. A solid appears above the ground. With the volume layer on you can also start on the horizontal plane beyond the ground grid.
+2. Reset **Height offset** to zero. Choose **Subtract**, use **Sphere** with radius 1.5 m, then aim at the wall from the side. Hold the primary button to tunnel through the solid. The brush follows exposed surfaces. Release before you hit the far wall.
+3. **Paint** and **Replace** change occupied samples. **Grow** expands the surface one sample at a time. **Erode** strips exposed samples. **Smooth** uses adjacent occupancy to fill gaps and remove small peaks. **Hollow** clears the enclosed interior while retaining a shell. Use **Subtract** to expose it.
+
+Volume edits use one-metre samples in 8 m chunks. Surface nets round the visible exterior. Moving bodies collide with the underlying occupied cubes, so corners can differ from the rendered surface. Terrain color maps use world-space triplanar projection. The volume and ground layers share a palette. Switching off **Volume layer** edits ground heights again. Lower the ground separately if it blocks a tunnel. Generation, rectangular clipboard operations and water use the ground grid. Water does not enter volume cavities or respond to volume walls.
 
 ## Change a region during Play
 
@@ -31,6 +39,18 @@ print(result.terrain_sample.material);
 ```
 
 Use world X and Z in metres. An omitted radius targets one cell. Use `raise` for relative height changes, `replace` to restrict changes to a named ground material and negative `source` for a drain. Optional `density` and `drag` affect all water. Passing only coordinates samples height, material, water depth, source rate and velocity. This creates a default field if none exists. An out-of-bounds center or an unknown ground name rejects the update. Changes in Play end when you stop.
+
+To build a floating rock, supply Y as well as X and Z. This selects the volume layer. The same startup script can then read its center.
+
+```js
+Game.scene.setEnvironment({
+  terrain_edit: {x: 1, y: 8, z: 1, action: "add", radius: 3, material: "Rock"}
+});
+const voxel = Game.scene.setEnvironment({terrain_edit: {x: 1, y: 8, z: 1}});
+print(voxel.terrain_sample.solid);
+```
+
+Volume actions are `add`, `subtract`, `paint`, `replace`, `grow`, `erode`, `smooth` and `hollow`. Set `cube: true` for a box. The API accepts radii through 32 m. Volume edits reject water and height settings.
 
 ## Tune the water surface
 
@@ -46,7 +66,7 @@ For a simple test, use a flat terrain. Paint a 2 m deep lake with a 12 m radius.
 
 Weight is the mass in metric tonnes used for impulses, collision response and flotation. One cubic metre of water supports one tonne at buoyancy 1. The buoyancy multiplier scales lift. From a Lua Object Component attached to the cube, call `rustic.EditAttribute("Weight", 0.45)` in `Start` and check `rustic.GetAttribute("Weight")`. The other attribute names are `Buoyancy`, `COG`, `COM` and `MeshProxy`. **Center of gravity (COG)** and **Center of mass (COM)** are local XYZ offsets from the box center. The solver uses their lever arms for gravity and lift while terrain is active. Start at zero. A horizontal offset can tip a body. For imported meshes enable **Terrain box proxy** to simulate a unit box scaled by the mesh transform in terrain scenes.
 
-This is a real-time shallow-water approximation. Water exchanges volume between adjacent cells inside closed edges. Sources run continuously up to the 1,000 m depth cap. There are no overturning waves, overhangs or open boundaries. Pressure uses box footprints. Terrain contact uses the highest covered cell, so coarse steps can be visible and the smoothed render surface can differ from contact height. Terrain and mesh proxies are outside the primitive raycast and ground-query APIs. The terrain belongs to the containing scene.
+This is a real-time shallow-water approximation. Water exchanges volume between adjacent cells inside closed edges. Sources run continuously up to the 1,000 m depth cap. There are no overturning waves or open water boundaries. Pressure uses box footprints. Terrain contact uses the highest covered cell, so coarse steps can be visible and the smoothed render surface can differ from contact height. Terrain and mesh proxies are outside the primitive raycast and ground-query APIs. The terrain belongs to the containing scene.
 
 ## Light the scene
 

@@ -654,6 +654,29 @@ mod terrain_api_tests {
     use super::SceneEnvironment;
     use serde_json::json;
     #[test]
+    fn volume_patch_supports_runtime_excavation_and_sampling() {
+        let env = SceneEnvironment::default();
+        let patch = json!({"terrain_edit":{"x":80,"y":8,"z":0,"action":"add","radius":3,"material":"Rock"}});
+        let rock = env.patched_settings(&patch).unwrap();
+        assert_eq!(
+            rock.settings_after_edit(&patch).unwrap()["terrain_sample"]["material"],
+            "Rock"
+        );
+        let cut = json!({"terrain_edit":{"x":80,"y":8,"z":0,"action":"subtract","radius":1}});
+        let cavity = rock.patched_settings(&cut).unwrap();
+        assert_eq!(
+            cavity.settings_after_edit(&cut).unwrap()["terrain_sample"]["solid"],
+            false
+        );
+        assert_eq!(
+            rock.settings_after_edit(&cut).unwrap()["terrain_sample"]["solid"],
+            true
+        );
+        let restored: SceneEnvironment = ron::from_str(&ron::to_string(&cavity).unwrap()).unwrap();
+        assert_eq!(restored, cavity);
+    }
+
+    #[test]
     fn terrain_region_updates_are_atomic_and_sampled() {
         let env = SceneEnvironment::default();
         let patch = json!({"terrain_edit":{"x":0,"z":0,"radius":3,"height":-2,"material":"Wet Sand","source":0.25,"depth":1}});

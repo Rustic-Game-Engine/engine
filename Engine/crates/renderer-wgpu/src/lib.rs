@@ -130,6 +130,24 @@ fn sample_map(layer: u32, uv: vec2<f32>, fallback: vec4<f32>) -> vec4<f32> {
     if !has_map(layer) { return fallback; }
     return textureSampleLevel(maps, map_sampler, uv, i32(layer), 0.0);
 }
+// Sample at world-space derivatives so steep faces get the same mip footprint
+// on both sides of a chunk edge. Ignore projections with negligible weight.
+fn terrain_color(position:vec3<f32>, normal:vec3<f32>, dx:vec3<f32>, dy:vec3<f32>) -> vec4<f32> {
+    let w = pow(abs(normal),vec3<f32>(4.0));
+    let scale = surface.uv.xy;
+    let offset = surface.uv.zw;
+    var result=vec4<f32>(0.);
+    if w.x>0.001 {
+        result+=w.x*textureSampleGrad(maps,map_sampler,position.zy*scale+offset,0,dx.zy*scale,dy.zy*scale);
+    }
+    if w.y>0.001 {
+        result+=w.y*textureSampleGrad(maps,map_sampler,position.xz*scale+offset,0,dx.xz*scale,dy.xz*scale);
+    }
+    if w.z>0.001 {
+        result+=w.z*textureSampleGrad(maps,map_sampler,position.xy*scale+offset,0,dx.xy*scale,dy.xy*scale);
+    }
+    return result/(w.x+w.y+w.z);
+}
 fn effect_texcoord(animated:vec2<f32>,base:vec2<f32>)->vec2<f32>{let mask=select(1.,textureSampleLevel(effect_maps,map_sampler,base,1,0.).r,uniforms.effect_options.y>0.5);var uv=animated;if uniforms.effect_misc.x<0.5{uv=mix(base,animated,mask);}if uniforms.effect_options.z>0.5{uv+=(textureSampleLevel(effect_maps,map_sampler,uv+vec2<f32>(uniforms.effect_misc.y),2,0.).rg*2.-vec2<f32>(1.))*uniforms.effect_options.w*mask;}return uv;}
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -329,7 +347,11 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     if uniforms.lighting.y > 0.5 { return vec4<f32>(display_radiance(uniforms.color.rgb),uniforms.color.a); }
     // Preserve object albedo. Terrain and visual effects author their own pigment.
     var color = uniforms.color;
-    if surface.mask.y>0u || uniforms.effect.z>0.5 {
+    let terrain_dx=dpdx(input.world_position);
+    let terrain_dy=dpdy(input.world_position);
+    if surface.mask.y>0u && surface.mask.y!=20u && has_map(0u) {
+        color*=surface.base_color * terrain_color(input.world_position,geometric,terrain_dx,terrain_dy);
+    } else if surface.mask.y>0u || uniforms.effect.z>0.5 {
         color*=surface.base_color * sample_map(0u, input.uv, vec4<f32>(1.0));
     }
     if surface.overlay_color.a > 0.0 {

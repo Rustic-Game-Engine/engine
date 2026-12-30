@@ -1,7 +1,7 @@
 use super::{EditorApp, EditorViewer, Icon, Severity, Vec2, Vec3, WorldRay, egui};
 use Tool::{
-    Add, Drain, Erode, Fill, Flatten, Generate, Grow, Lower, Noise, Paint, Raise, Remove, Replace,
-    Select, Smooth, Source, Subtract, Water,
+    Add, Drain, Erode, Fill, Flatten, Generate, Grow, Hollow, Lower, Noise, Paint, Raise, Remove,
+    Replace, Select, Smooth, Source, Subtract, Water,
 };
 use engine_world::{
     TextureMap,
@@ -11,6 +11,7 @@ use num_traits::ToPrimitive;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Tool {
+    Hollow,
     Generate,
     #[default]
     Add,
@@ -131,6 +132,8 @@ struct Brush {
     amount: f32,
     height: f32,
     hardness: f32,
+    volume: bool,
+    offset: f32,
     square: bool,
     seed: u16,
     frequency: f32,
@@ -149,6 +152,8 @@ impl Default for Brush {
             amount: 1.,
             height: 0.,
             hardness: 0.2,
+            volume: false,
+            offset: 0.,
             square: false,
             seed: 42,
             frequency: 0.25,
@@ -201,18 +206,20 @@ impl Workspace {
         let b = &self.brush;
         let start = self.last.unwrap_or(p);
         let delta = p - start;
-        let steps = (delta.x.hypot(delta.z) / (radius * 0.5))
+        let steps = (delta.length() / (radius * 0.5))
             .ceil()
             .to_u16()
             .unwrap_or(1)
-            .max(1);
+            .clamp(1, 128);
         for j in 1..=steps {
-            b.stamp(
-                t,
-                start.lerp(p, f32::from(j) / f32::from(steps)),
-                tool,
-                self.region,
-            );
+            let location = start.lerp(p, f32::from(j) / f32::from(steps));
+            if let Some(op) = b.volume_operation(tool) {
+                if inside(location, self.region) {
+                    t.volume.stamp(location, radius, b.square, op);
+                }
+            } else {
+                b.stamp(t, location, tool, self.region);
+            }
         }
         self.last = Some(p);
     }
@@ -354,6 +361,51 @@ fn inside(p: Vec3, r: Option<[Vec3; 2]>) -> bool {
     })
 }
 impl Brush {
+    fn volume_operation(&self, tool: Tool) -> Option<engine_world::terrain::volume::Operation> {
+        use engine_world::terrain::volume::Operation;
+        if !self.volume {
+            return None;
+        }
+        let layer = self.layer.to_u32()?;
+        Some(match tool {
+            Add => Operation::Add(layer),
+            Subtract => Operation::Subtract,
+            Paint => Operation::Paint(layer),
+            Replace => Operation::Replace(self.from.to_u32()?, layer),
+            Smooth => Operation::Smooth,
+            Grow => Operation::Grow,
+            Erode => Operation::Erode,
+            Hollow => Operation::Hollow,
+            _ => return None,
+        })
+    }
+    fn target(&self, terrain: Option<&Terrain>, ray: WorldRay) -> Option<Vec3> {
+        let surface = terrain.and_then(|t| hit(t, ray));
+        if self.volume_operation(self.tool).is_none() {
+            return if terrain.is_none() {
+                super::ray_ground_intersection(ray).filter(|v| v.x.abs() < 16. && v.z.abs() < 16.)
+            } else {
+                surface
+            };
+        }
+        let mut distance = surface.map_or(f32::INFINITY, |p| p.distance(ray.origin));
+        if let Some(t) = terrain {
+            for face in t.volume.faces() {
+                let [a, b, c, d] = face.points;
+                for middle in [b, d] {
+                    if let Some(depth) = engine_editor::ray_triangle(ray, a, middle, c) {
+                        distance = distance.min(depth);
+                    }
+                }
+            }
+        }
+        let p = if distance.is_finite() {
+            ray.origin + distance * ray.direction
+        } else {
+            super::ray_ground_intersection(ray)?
+        };
+        Some(p + Vec3::Y * self.offset)
+    }
     fn effective_tool(&self, mods: egui::Modifiers) -> Tool {
         if mods.shift {
             Smooth
@@ -407,6 +459,22 @@ impl Brush {
             color.gamma_multiply(0.22),
             egui::Stroke::new(2., color),
         ));
+        if self.volume_operation(tool).is_some() {
+            for axis in [Vec3::X, Vec3::Z] {
+                let path = (0..48_u16)
+                    .map(|j| {
+                        let (s, c) = (f32::from(j) * std::f32::consts::TAU / 48.).sin_cos();
+                        let scale = if self.square {
+                            s.abs().max(c.abs())
+                        } else {
+                            1.
+                        };
+                        project(p + (axis * s + Vec3::Y * c) * radius / scale)
+                    })
+                    .collect();
+                painter.add(egui::Shape::closed_line(path, egui::Stroke::new(1., color)));
+            }
+        }
         if let Some([a, d]) = region {
             painter.add(egui::Shape::closed_line(
                 [a, Vec3::new(a.x, a.y, d.z), d, Vec3::new(d.x, a.y, a.z)]
@@ -573,14 +641,10 @@ impl EditorViewer<'_> {
             .pending
             .as_ref()
             .or(self.document.world().environment().terrain.as_ref());
-        let p = match t {
-            Some(t) => hit(t, ray),
-            None => {
-                super::ray_ground_intersection(ray).filter(|v| v.x.abs() < 16. && v.z.abs() < 16.)
-            }
-        };
-        let Some(p) = p else { return };
         let b = &mut w.brush;
+        let Some(p) = b.target(t, ray) else {
+            return;
+        };
         let (mods, delta, pressed, down) = ui.input(|i| {
             (
                 i.modifiers,
@@ -592,7 +656,11 @@ impl EditorViewer<'_> {
         });
         b.radius = (b.radius + delta * 0.5).clamp(0.25, 256.);
         let tool = b.effective_tool(mods);
-        let radius = (t.map_or(1., Terrain::spacing) * 0.71).max(b.radius);
+        let radius = if b.volume_operation(tool).is_some() {
+            b.radius.clamp(0.87, 16.)
+        } else {
+            (t.map_or(1., Terrain::spacing) * 0.71).max(b.radius)
+        };
         b.preview(
             ui,
             rect,
@@ -609,7 +677,12 @@ impl EditorViewer<'_> {
             return;
         }
         if mods.alt {
-            if let Some(t) = t
+            if b.volume_operation(tool).is_some()
+                && let Some(layer) =
+                    t.and_then(|terrain| terrain.volume.material(p + ray.direction * 0.5))
+            {
+                b.layer = layer as usize;
+            } else if let Some(t) = t
                 && let Some(i) = t.index(p.x, p.z)
             {
                 b.layer = t.cells[i].ground as usize;
@@ -689,6 +762,50 @@ impl EditorViewer<'_> {
             ui.label("Click the new center in the viewport.");
         }
     }
+    fn shape_panel(ui: &mut egui::Ui, b: &mut Brush) {
+        if matches!(
+            b.tool,
+            Add | Subtract | Grow | Erode | Smooth | Paint | Replace | Hollow
+        ) && ui.checkbox(&mut b.volume, "Volume layer").changed()
+            && !b.volume
+            && b.tool == Hollow
+        {
+            b.tool = Add;
+        }
+        let solid = b.volume_operation(b.tool).is_some();
+        if solid {
+            ui.selectable_value(&mut b.tool, Hollow, "Hollow");
+            ui.add(egui::Slider::new(&mut b.offset, -32.0..=32.).text("Height offset"));
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut b.square,
+                false,
+                if solid { "Sphere" } else { "Circle" },
+            );
+            ui.selectable_value(&mut b.square, true, if solid { "Cube" } else { "Square" });
+        });
+        ui.add(
+            egui::Slider::new(&mut b.radius, if solid { 0.87..=16. } else { 0.25..=256. })
+                .logarithmic(true)
+                .text("Radius (m)"),
+        );
+        if matches!(b.tool, Fill | Flatten) {
+            ui.add(egui::Slider::new(&mut b.height, -500.0..=500.).text("Elevation"));
+        }
+        if !solid && !matches!(b.tool, Paint | Replace | Remove | Fill) {
+            ui.add(
+                egui::Slider::new(&mut b.amount, 0.0..=10.).text(match b.tool {
+                    Source | Drain => "Rate (m/s)",
+                    Water => "Depth (m)",
+                    _ => "Strength",
+                }),
+            );
+            if !matches!(b.tool, Source | Drain | Water) {
+                ui.add(egui::Slider::new(&mut b.hardness, 0.0..=1.).text("Hardness"));
+            }
+        }
+    }
     fn brush_settings(w: &mut Workspace, ui: &mut egui::Ui, terrain: &mut Terrain) -> bool {
         let b = &mut w.brush;
         if b.layer >= terrain.palette.len() {
@@ -731,30 +848,7 @@ impl EditorViewer<'_> {
                             );
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut b.square, false, "Circle");
-                        ui.selectable_value(&mut b.square, true, "Square");
-                    });
-                    ui.add(
-                        egui::Slider::new(&mut b.radius, 0.25..=256.)
-                            .logarithmic(true)
-                            .text("Radius (m)"),
-                    );
-                    if matches!(b.tool, Fill | Flatten) {
-                        ui.add(egui::Slider::new(&mut b.height, -500.0..=500.).text("Elevation"));
-                    }
-                    if !matches!(b.tool, Paint | Replace | Remove | Fill) {
-                        ui.add(
-                            egui::Slider::new(&mut b.amount, 0.0..=10.).text(match b.tool {
-                                Source | Drain => "Rate (m/s)",
-                                Water => "Depth (m)",
-                                _ => "Strength",
-                            }),
-                        );
-                        if !matches!(b.tool, Source | Drain | Water) {
-                            ui.add(egui::Slider::new(&mut b.hardness, 0.0..=1.).text("Hardness"));
-                        }
-                    }
+                    Self::shape_panel(ui, b);
                     if b.tool == Replace {
                         b.from = b.from.min(terrain.palette.len() - 1);
                         egui::ComboBox::from_label("Replace")

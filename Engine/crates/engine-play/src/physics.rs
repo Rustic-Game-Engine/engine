@@ -291,6 +291,9 @@ impl PhysicsWorld {
                         apply_air_drag(body, air_velocity, dt);
                     }
                     body.center += body.velocity * dt;
+                    if let Some(t) = &world.environment().terrain {
+                        volume_contacts(body, t, dt);
+                    }
                 }
             }
             // Sweep before resolving overlaps so fast falls cannot cross thin floors.
@@ -485,6 +488,50 @@ fn apply_air_drag(body: &mut Body, air: Vec3, dt: f32) {
 }
 // Integrate pressure over the footprint of each oriented box's world bounds.
 // Occupied columns raise the hydraulic head even for stationary anchored bodies.
+/// Sweep the same world-aligned proxy used by the liquid solver along each axis.
+/// Testing crossed faces lets a body pass under a roof without snapping to its top.
+fn volume_contacts(body: &mut Body, t: &engine_world::terrain::Terrain, dt: f32) {
+    if !body.solid || t.volume.is_empty() {
+        return;
+    }
+    let half = Vec3::new(
+        radius(body, Vec3::X),
+        radius(body, Vec3::Y),
+        radius(body, Vec3::Z),
+    );
+    let destination = body.center;
+    body.center = body.start;
+    for axis in [1, 0, 2] {
+        let mut next = body.center;
+        next[axis] = destination[axis];
+        let mut friction = 0.;
+        let mut limit = next[axis];
+        t.volume.visit(
+            body.center.min(next) - half,
+            body.center.max(next) + half,
+            |point, material| {
+                let lower = point[axis] - half[axis];
+                let upper = point[axis] + 1. + half[axis];
+                if body.center[axis] <= lower && limit > lower {
+                    limit = lower;
+                } else if body.center[axis] >= upper && limit < upper {
+                    limit = upper;
+                    friction = t.palette[material as usize].friction;
+                }
+            },
+        );
+        if limit.to_bits() != next[axis].to_bits() {
+            body.velocity[axis] = 0.;
+            if axis == 1 {
+                let damping = (1. - body.friction * friction * dt * 9.81).max(0.);
+                body.velocity.x *= damping;
+                body.velocity.z *= damping;
+            }
+        }
+        body.center[axis] = limit;
+    }
+}
+
 fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f32) {
     let mut occupied = vec![0.; t.cells.len()];
     let dx = t.spacing();
@@ -891,6 +938,29 @@ mod tests {
         assert!(height(2.) > 1.5);
     }
 
+    #[test]
+    fn volume_supports_a_cube_above_the_ground_field() {
+        let mut terrain = engine_world::terrain::Terrain::default();
+        terrain.volume.stamp(
+            Vec3::new(40., 4., 40.),
+            2.,
+            true,
+            engine_world::terrain::volume::Operation::Add(1),
+        );
+        let mut world = SceneWorld::new();
+        world
+            .apply_commands(&[WorldCommand::SetEnvironment(
+                engine_world::SceneEnvironment {
+                    terrain: Some(terrain),
+                    ..Default::default()
+                },
+            )])
+            .unwrap();
+        let id = cube(&mut world, Vec3::new(40., 8., 40.), false);
+        tick(&mut PhysicsWorld::default(), &mut world, 90);
+        let y = world.local_transform(id).unwrap().translation.y;
+        assert!((y - 6.5).abs() < 0.01, "actual height {y}");
+    }
     #[test]
     fn floating_body_disturbs_water_and_conserves_volume() {
         let mut world = SceneWorld::new();
