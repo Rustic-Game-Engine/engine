@@ -4,7 +4,7 @@ use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 const SIDE: i32 = 8;
@@ -19,24 +19,120 @@ pub struct Face {
     pub normals: [Vec3; 4],
     pub material: u32,
 }
+// Sparse and uniform chunks spend most of their lifetime as runs. The page
+// changes representation without changing scene identity or the save format.
 #[derive(Debug)]
-struct Chunk {
-    layers: [u32; COUNT],
-    mesh: OnceLock<Vec<Face>>,
+enum Samples {
+    Runs(Box<[(u16, u32)]>),
+    Dense(Box<[u32; COUNT]>),
 }
-impl Default for Chunk {
-    fn default() -> Self {
-        Self {
-            layers: [0; COUNT],
-            mesh: OnceLock::new(),
+impl Samples {
+    fn get(&self, slot: usize) -> u32 {
+        match self {
+            Self::Dense(data) => data[slot],
+            Self::Runs(runs) => runs[runs.partition_point(|(end, _)| usize::from(*end) <= slot)].1,
         }
     }
+    fn expand(&self) -> Box<[u32; COUNT]> {
+        match self {
+            Self::Dense(data) => data.clone(),
+            Self::Runs(runs) => {
+                let mut data = Box::new([0; COUNT]);
+                let mut start = 0;
+                for &(end, value) in runs {
+                    data[start..usize::from(end)].fill(value);
+                    start = usize::from(end);
+                }
+                data
+            }
+        }
+    }
+    fn pack(&mut self) {
+        let Self::Dense(data) = self else { return };
+        let mut runs = Vec::new();
+        for index in 1..=512_u16 {
+            let i = usize::from(index);
+            if i == COUNT || data[i] != data[i - 1] {
+                runs.push((index, data[i - 1]));
+                if runs.len() >= COUNT / 2 {
+                    return;
+                }
+            }
+        }
+        *self = Self::Runs(runs.into_boxed_slice());
+    }
+    fn dense(&mut self) -> &mut [u32; COUNT] {
+        if matches!(self, Self::Runs(_)) {
+            *self = Self::Dense(self.expand());
+        }
+        match self {
+            Self::Dense(data) => data,
+            Self::Runs(_) => unreachable!(),
+        }
+    }
+}
+#[derive(Debug)]
+struct Page(std::sync::RwLock<Samples>);
+impl Page {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Samples> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn writable(&mut self) -> &mut [u32; COUNT] {
+        self.0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dense()
+    }
+    fn set_resident(&self, resident: bool) {
+        let mut page = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if resident {
+            page.dense();
+        } else {
+            page.pack();
+        }
+    }
+    fn valid(&self, count: usize) -> bool {
+        let valid = |v: u32| v != 20 && v as usize <= count;
+        match &*self.read() {
+            Samples::Runs(runs) => runs.iter().all(|&(_, v)| valid(v)),
+            Samples::Dense(data) => data.iter().copied().all(valid),
+        }
+    }
+}
+impl Default for Page {
+    fn default() -> Self {
+        Self(Samples::Dense(Box::new([0; COUNT])).into())
+    }
+}
+impl Clone for Page {
+    fn clone(&self) -> Self {
+        Self(Samples::Dense(self.read().expand()).into())
+    }
+}
+impl PartialEq for Page {
+    fn eq(&self, other: &Self) -> bool {
+        let left = self.read().expand();
+        let right = other.read();
+        left.iter()
+            .enumerate()
+            .all(|(slot, value)| *value == right.get(slot))
+    }
+}
+#[derive(Debug, Default)]
+struct Chunk {
+    layers: Page,
+    mesh: Mutex<Option<(u8, Arc<[Face]>)>>,
 }
 impl Clone for Chunk {
     fn clone(&self) -> Self {
         Self {
-            layers: self.layers,
-            mesh: OnceLock::new(),
+            layers: self.layers.clone(),
+            mesh: Mutex::default(),
         }
     }
 }
@@ -55,9 +151,10 @@ impl Serialize for Volume {
             .0
             .iter()
             .map(|(key, chunk)| {
+                let samples = chunk.layers.read();
                 let cells = (0..512_u16)
                     .filter_map(|slot| {
-                        let layer = chunk.layers[usize::from(slot)];
+                        let layer = samples.get(usize::from(slot));
                         (layer != 0).then_some((slot, layer))
                     })
                     .collect();
@@ -80,7 +177,7 @@ impl<'de> Deserialize<'de> for Volume {
             }
             let mut chunk = Chunk::default();
             for (index, layer) in cells {
-                let Some(slot) = chunk.layers.get_mut(usize::from(index)) else {
+                let Some(slot) = chunk.layers.writable().get_mut(usize::from(index)) else {
                     return Err(D::Error::custom("invalid voxel index"));
                 };
                 if layer == 0 || *slot != 0 {
@@ -88,6 +185,7 @@ impl<'de> Deserialize<'de> for Volume {
                 }
                 *slot = layer;
             }
+            chunk.layers.set_resident(false);
             volume.0.insert(key, Arc::new(chunk));
         }
         Ok(volume)
@@ -123,13 +221,13 @@ impl Volume {
         self.0.len()
     }
     pub(super) fn valid(&self, count: usize) -> bool {
-        self.0
-            .values()
-            .all(|chunk| chunk.layers.iter().all(|&v| v != 20 && v as usize <= count))
+        self.0.values().all(|chunk| chunk.layers.valid(count))
     }
     fn layer(&self, point: IVec3) -> u32 {
         let (key, index) = address(point);
-        self.0.get(&key).map_or(0, |chunk| chunk.layers[index])
+        self.0
+            .get(&key)
+            .map_or(0, |chunk| chunk.layers.read().get(index))
     }
     pub fn material(&self, position: Vec3) -> Option<u32> {
         self.layer(position.floor().as_ivec3()).checked_sub(1)
@@ -210,7 +308,9 @@ impl Volume {
         let mut dirty = BTreeSet::new();
         for (point, value) in changes {
             let (key, index) = address(point);
-            Arc::make_mut(self.0.entry(key).or_default()).layers[index] = value;
+            Arc::make_mut(self.0.entry(key).or_default())
+                .layers
+                .writable()[index] = value;
             let min = address(point - IVec3::ONE).0;
             let max = address(point + IVec3::ONE).0;
             for z in min[2]..=max[2] {
@@ -223,10 +323,16 @@ impl Volume {
         }
         for key in dirty {
             if let Some(chunk) = self.0.get_mut(&key) {
-                if chunk.layers.iter().all(|&v| v == 0) {
+                if Arc::make_mut(chunk)
+                    .layers
+                    .writable()
+                    .iter()
+                    .all(|&v| v == 0)
+                {
                     self.0.remove(&key);
                 } else {
-                    Arc::make_mut(chunk).mesh.take();
+                    Arc::make_mut(chunk).mesh = Mutex::default();
+                    chunk.layers.set_resident(false);
                 }
             }
         }
@@ -262,7 +368,7 @@ impl Volume {
         let mut result = Vec::new();
         let mut vertices = BTreeMap::new();
         for slot in 0..512_u16 {
-            let Some(material) = chunk.layers[usize::from(slot)].checked_sub(1) else {
+            let Some(material) = chunk.layers.read().get(usize::from(slot)).checked_sub(1) else {
                 continue;
             };
             let index = i32::from(slot);
@@ -314,7 +420,9 @@ impl Volume {
                 for y in start.y..end.y {
                     for x in start.x..end.x {
                         let point = base + IVec3::new(x, y, z);
-                        if let Some(layer) = chunk.layers[address(point).1].checked_sub(1) {
+                        if let Some(layer) =
+                            chunk.layers.read().get(address(point).1).checked_sub(1)
+                        {
                             visit(point.as_vec3(), layer);
                         }
                     }
@@ -322,11 +430,86 @@ impl Volume {
             }
         }
     }
-    pub fn faces(&self) -> impl Iterator<Item = &Face> {
+    pub fn faces(&self) -> impl Iterator<Item = Face> {
+        self.stream(None)
+    }
+
+    /// Samples remain authoritative. Only resident chunks retain derived mesh data.
+    /// The preload band warms approaching chunks without submitting them for drawing.
+    pub fn stream<'a>(
+        &'a self,
+        view: Option<(Vec3, &'a super::Graphics)>,
+    ) -> impl Iterator<Item = Face> + 'a {
         self.0
             .iter()
-            .flat_map(|(&key, chunk)| chunk.mesh.get_or_init(|| self.extract(key, chunk)))
+            .filter_map(move |(&key, chunk)| {
+                let base = IVec3::from_array(key).as_vec3() * 8.;
+                let mut cache = chunk
+                    .mesh
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut visible = true;
+                let mut lod = 0;
+                if let Some((camera, settings)) = view {
+                    let distance = camera.distance(camera.clamp(base, base + 8.));
+                    if distance > settings.draw_distance + settings.preload {
+                        if cache.take().is_some() {
+                            chunk.layers.set_resident(false);
+                        }
+                        return None;
+                    }
+                    visible = distance <= settings.draw_distance;
+                    lod = u8::from(distance > settings.detail_distance)
+                        + u8::from(distance > settings.detail_distance * 2.);
+                }
+                if cache.as_ref().is_none_or(|(level, _)| *level != lod) {
+                    chunk.layers.set_resident(true);
+                    let mut faces = self.extract(key, chunk);
+                    if lod != 0 {
+                        simplify(&mut faces, base, lod);
+                    }
+                    *cache = Some((lod, faces.into()));
+                }
+                cache
+                    .as_ref()
+                    .filter(|_| visible)
+                    .map(|(_, faces)| faces.clone())
+            })
+            .flat_map(|faces| (0..faces.len()).map(move |i| faces[i]))
     }
+
+    pub fn resident_chunks(&self) -> usize {
+        self.0
+            .values()
+            .filter(|chunk| chunk.mesh.lock().is_ok_and(|cache| cache.is_some()))
+            .count()
+    }
+}
+
+// Cluster nearby dual vertices on the same side of a surface. Lock the outer
+// lattice ring so adjacent chunks share identical vertices at every LOD.
+fn simplify(faces: &mut Vec<Face>, base: Vec3, lod: u8) {
+    let width = if lod == 1 { 2. } else { 4. };
+    let mut vertices = BTreeMap::new();
+    for face in faces.iter_mut() {
+        for (point, n) in face.points.iter_mut().zip(face.normals) {
+            let local = *point - base;
+            if local.min_element() <= 1. || local.max_element() >= 7. {
+                continue;
+            }
+            let axis = n.abs().max_position();
+            let key = (
+                (local / width).floor().as_ivec3().to_array(),
+                axis,
+                n[axis].is_sign_negative(),
+            );
+            *point = *vertices.entry(key).or_insert(*point);
+        }
+    }
+    faces.retain(|face| {
+        let [a, b, c, d] = face.points;
+        (b - a).cross(c - a).length_squared() + (d - a).cross(c - a).length_squared() > 1e-10
+    });
 }
 
 #[cfg(test)]
@@ -350,6 +533,34 @@ mod tests {
         restored.stamp(location + Vec3::X, 0.9, false, Operation::Subtract);
         assert_eq!(before, restored);
         assert_eq!(restored.faces().count(), 6);
+    }
+    #[test]
+    fn stream_releases_distant_meshes_and_preserves_boundary() {
+        let mut volume = Volume::default();
+        volume.stamp(Vec3::splat(4.), 3., false, Operation::Add(1));
+        let settings = super::super::Graphics {
+            detail_distance: 8.,
+            draw_distance: 64.,
+            preload: 16.,
+            ..Default::default()
+        };
+        let count = |x| volume.stream(Some((Vec3::X * x, &settings))).count();
+        let cold = ron::to_string(&volume).unwrap();
+        let fine = count(0.);
+        assert_eq!(ron::to_string(&volume).unwrap(), cold);
+        assert!(count(40.) < fine);
+        assert_eq!(count(80.), 0);
+        assert_eq!(volume.resident_chunks(), 1);
+        assert_eq!(count(100.), 0);
+        assert_eq!(volume.resident_chunks(), 0);
+        assert!(
+            volume
+                .0
+                .values()
+                .all(|chunk| matches!(*chunk.layers.read(), Samples::Runs(_)))
+        );
+        assert_eq!(ron::to_string(&volume).unwrap(), cold);
+        assert_eq!(count(0.), fine);
     }
     #[test]
     fn volume_tunnel_retains_roof_and_floor() {

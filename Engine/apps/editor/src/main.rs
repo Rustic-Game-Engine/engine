@@ -1349,17 +1349,7 @@ impl EditorApp {
 
     fn show_toolbar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("editor-toolbar").show(ui, |ui| self.top_bar(ui));
-        if std::mem::take(&mut self.terrain.focus) {
-            for tab in [EditorTab::Viewport3d, EditorTab::Inspector] {
-                let pane = self.dock.tiles.iter().find_map(|(id, tile)| {
-                    matches!(tile,egui_tiles::Tile::Pane(pane) if *pane==tab).then_some(*id)
-                });
-                if let Some(id) = pane {
-                    self.dock.set_visible(id, true);
-                    self.dock.make_active(|key, _| key == id);
-                }
-            }
-        }
+        self.terrain.sync_dock(&mut self.dock);
     }
     #[allow(
         clippy::too_many_lines,
@@ -1959,6 +1949,16 @@ impl ViewportDrop {
 }
 
 impl Behavior<EditorTab> for EditorViewer<'_> {
+    fn is_tab_closable(&self, tiles: &egui_tiles::Tiles<EditorTab>, id: TileId) -> bool {
+        tiles
+            .get_pane(&id)
+            .is_some_and(|tab| EditorTab::TERRAIN.contains(tab))
+    }
+    fn on_tab_close(&mut self, tiles: &mut egui_tiles::Tiles<EditorTab>, id: TileId) -> bool {
+        // Retain the tile and its docking position for the Panels menu.
+        tiles.set_visible(id, false);
+        false
+    }
     fn tab_title_for_pane(&mut self, pane: &EditorTab) -> egui::WidgetText {
         pane.title().into()
     }
@@ -1989,6 +1989,13 @@ impl Behavior<EditorTab> for EditorViewer<'_> {
                 let selected = self.document.selected();
                 self.scene_graph.show(ui, self.document);
                 self.request_preview |= self.document.selected() != selected;
+            }
+            panel => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::CollapsingHeader::new(panel.title())
+                        .default_open(true)
+                        .show(ui, |ui| self.terrain_editor(ui, *panel));
+                });
             }
         }
         UiResponse::None
@@ -3266,10 +3273,6 @@ impl EditorViewer<'_> {
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
-        if self.terrain.active {
-            egui::ScrollArea::vertical().show(ui, |ui| self.terrain_editor(ui));
-            return;
-        }
         if self.ui_designer.properties_active {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 self.ui_designer
@@ -4456,7 +4459,7 @@ fn viewport_scene(
         }
     }
     if let Some(t) = preview_terrain.or(document.world().environment().terrain.as_ref()) {
-        renderer_wgpu::append_terrain(t, &mut meshes);
+        renderer_wgpu::append_terrain_at(t, &mut meshes, Some(camera.position()));
     }
     geometry_cache.finish_frame();
     ViewportScene {

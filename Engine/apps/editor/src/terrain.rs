@@ -1,3 +1,5 @@
+mod dock;
+use super::EditorTab;
 mod library;
 mod shape;
 use super::{EditorApp, EditorViewer, Icon, Severity, Vec2, Vec3, WorldRay, egui};
@@ -135,6 +137,7 @@ struct Brush {
     height: f32,
     hardness: f32,
     volume: bool,
+    budget: f32,
     offset: f32,
     square: bool,
     solid: shape::Stamp,
@@ -157,6 +160,7 @@ impl Default for Brush {
             height: 0.,
             hardness: 0.2,
             volume: false,
+            budget: 0.,
             offset: 0.,
             square: false,
             solid: shape::Stamp::default(),
@@ -171,13 +175,11 @@ impl Default for Brush {
     }
 }
 #[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independently visible Inspector sections and dock focus request"
-)]
 pub(super) struct Workspace {
     pub active: bool,
-    pub focus: bool,
+    request: Vec<EditorTab>,
+    normal: Option<egui_tiles::Tree<EditorTab>>,
+    saved: Option<egui_tiles::Tree<EditorTab>>,
     pub pending: Option<Terrain>,
     brush: Brush,
     last: Option<Vec3>,
@@ -185,24 +187,26 @@ pub(super) struct Workspace {
     clipboard: Option<Clipboard>,
     placement: Option<bool>,
     browser: library::Browser,
-    materials: bool,
-    settings: bool,
-    panel: bool,
 }
 impl Workspace {
     pub fn enter(&mut self) {
         self.active = true;
-        self.focus = true;
-        self.panel = true;
-        self.materials = true;
+        self.choose(self.brush.tool);
+        self.request.push(EditorTab::TerrainMaterials);
     }
     fn choose(&mut self, tool: Tool) {
         self.placement = None;
         self.brush.tool = tool;
-        self.focus = true;
-        self.panel = true;
+        self.request.push(match tool {
+            Generate => EditorTab::TerrainGeneration,
+            Select => EditorTab::TerrainSelection,
+            _ => EditorTab::TerrainBrush,
+        });
+        if matches!(tool, Water | Remove | Source | Drain) {
+            self.request.push(EditorTab::TerrainWater);
+        }
         if matches!(tool, Paint | Replace | Add | Generate) {
-            self.materials = true;
+            self.request.push(EditorTab::TerrainMaterials);
         }
     }
     fn stroke(&mut self, p: Vec3, tool: Tool, radius: f32) {
@@ -219,17 +223,39 @@ impl Workspace {
             .clamp(1, 128);
         for j in 1..=steps {
             let location = start.lerp(p, f32::from(j) / f32::from(steps));
-            if let Some(op) = b.volume_operation(tool) {
+            if b.spatial(tool) {
                 let origin = b.solid.center(location);
                 let inverse = b.solid.transform(radius).inverse();
-                t.volume
-                    .stamp_filtered(origin, radius * std::f32::consts::SQRT_2, op, |delta| {
-                        let v = inverse * delta;
-                        inside(origin + delta, self.region)
-                            && b.solid
-                                .profile(v.x, v.z)
-                                .is_some_and(|(lo, hi)| v.y >= lo && v.y <= hi)
-                    });
+                let contains = |delta: Vec3| {
+                    let v = inverse * delta;
+                    inside(origin + delta, self.region)
+                        && b.solid
+                            .profile(v.x, v.z)
+                            .is_some_and(|(lo, hi)| v.y >= lo && v.y <= hi)
+                };
+                let bound = radius * std::f32::consts::SQRT_2;
+                if let Some(op) = b.volume_operation(tool) {
+                    t.volume.stamp_filtered(origin, bound, op, contains);
+                } else {
+                    use engine_world::terrain::fluid::WaterEdit;
+                    let edit = match tool {
+                        Water => WaterEdit {
+                            amount: Some(b.amount.min(1.)),
+                            ..Default::default()
+                        },
+                        Remove => WaterEdit {
+                            amount: Some(0.),
+                            rate: Some(0.),
+                            budget: None,
+                        },
+                        _ => WaterEdit {
+                            amount: None,
+                            rate: Some(if tool == Drain { -b.amount } else { b.amount }),
+                            budget: (b.budget > 0.).then_some(b.budget),
+                        },
+                    };
+                    t.stamp_water(origin, bound, edit, contains);
+                }
             } else {
                 b.stamp(t, location, tool, self.region);
             }
@@ -267,19 +293,30 @@ impl Workspace {
             self.tools(ui, &TOOLS);
         }
         ui.separator();
-        for (icon, label, flag) in [
-            (Icon::SwatchBook, "Materials", &mut self.materials),
-            (Icon::SlidersHorizontal, "Settings", &mut self.settings),
+        for (icon, label, tab) in [
+            (Icon::SwatchBook, "Materials", EditorTab::TerrainMaterials),
+            (
+                Icon::SlidersHorizontal,
+                "Settings",
+                EditorTab::TerrainProperties,
+            ),
         ] {
             if ui
-                .add(icon.button(label).selected(*flag))
-                .on_hover_text(format!("Toggle {label} in Inspector"))
+                .add(icon.button(label))
+                .on_hover_text(tab.title())
                 .clicked()
             {
-                *flag = !*flag;
-                self.focus = true;
+                self.request.push(tab);
             }
         }
+        ui.menu_button("Panels", |ui| {
+            for tab in EditorTab::TERRAIN {
+                if ui.button(tab.title()).clicked() {
+                    self.request.push(tab);
+                    ui.close();
+                }
+            }
+        });
     }
 }
 impl EditorApp {
@@ -374,6 +411,11 @@ fn inside(p: Vec3, r: Option<[Vec3; 2]>) -> bool {
     })
 }
 impl Brush {
+    fn spatial(&self, tool: Tool) -> bool {
+        self.volume
+            && (matches!(tool, Water | Remove | Source | Drain)
+                || self.volume_operation(tool).is_some())
+    }
     fn volume_operation(&self, tool: Tool) -> Option<engine_world::terrain::volume::Operation> {
         use engine_world::terrain::volume::Operation;
         if !self.volume {
@@ -394,7 +436,7 @@ impl Brush {
     }
     fn target(&self, terrain: Option<&Terrain>, ray: WorldRay) -> Option<Vec3> {
         let surface = terrain.and_then(|t| hit(t, ray));
-        if self.volume_operation(self.tool).is_none() {
+        if !self.spatial(self.tool) {
             return if terrain.is_none() {
                 super::ray_ground_intersection(ray).filter(|v| v.x.abs() < 16. && v.z.abs() < 16.)
             } else {
@@ -403,7 +445,23 @@ impl Brush {
         }
         let mut distance = surface.map_or(f32::INFINITY, |p| p.distance(ray.origin));
         if let Some(t) = terrain {
-            for face in t.volume.faces() {
+            if matches!(self.tool, Water | Remove | Source | Drain) {
+                for (cell, water) in t.water.cells() {
+                    if water.amount <= 0. && water.rate == 0. {
+                        continue;
+                    }
+                    let corner = cell.as_vec3();
+                    let high = corner + Vec3::new(1., water.amount.clamp(0.2, 1.), 1.);
+                    let inv = ray.direction.recip();
+                    let a = (corner - ray.origin) * inv;
+                    let b = (high - ray.origin) * inv;
+                    let enter = a.min(b).max_element();
+                    if enter >= 0. && enter <= a.max(b).min_element() {
+                        distance = distance.min(enter + 0.01);
+                    }
+                }
+            }
+            for face in t.volume.stream(Some((ray.origin, &t.graphics))) {
                 let [a, b, c, d] = face.points;
                 for middle in [b, d] {
                     if let Some(depth) = engine_editor::ray_triangle(ray, a, middle, c) {
@@ -456,7 +514,7 @@ impl Brush {
         };
 
         let painter = ui.painter_at(rect);
-        if self.volume_operation(tool).is_some() {
+        if self.spatial(tool) {
             self.solid
                 .preview(&painter, |offset| project(p + offset), color, radius);
         } else {
@@ -659,7 +717,7 @@ impl EditorViewer<'_> {
         });
         b.radius = (b.radius + delta * 0.5).clamp(0.25, 256.);
         let tool = b.effective_tool(mods);
-        let radius = if b.volume_operation(tool).is_some() {
+        let radius = if b.spatial(tool) {
             b.radius.clamp(0.87, 16.)
         } else {
             (t.map_or(1., Terrain::spacing) * 0.71).max(b.radius)
@@ -768,16 +826,34 @@ impl EditorViewer<'_> {
     fn shape_panel(ui: &mut egui::Ui, b: &mut Brush) {
         if matches!(
             b.tool,
-            Add | Subtract | Grow | Erode | Smooth | Paint | Replace | Hollow
+            Add | Subtract
+                | Grow
+                | Erode
+                | Smooth
+                | Paint
+                | Replace
+                | Hollow
+                | Water
+                | Source
+                | Drain
+                | Remove
         ) && ui.checkbox(&mut b.volume, "Volume layer").changed()
             && !b.volume
             && b.tool == Hollow
         {
             b.tool = Add;
         }
-        let solid = b.volume_operation(b.tool).is_some();
+        let solid = b.spatial(b.tool);
         if solid {
-            ui.selectable_value(&mut b.tool, Hollow, "Hollow");
+            if matches!(b.tool, Source | Drain) {
+                ui.add(egui::Slider::new(&mut b.amount, 0.0..=10.).text("m³/s per cell"));
+                ui.add(egui::Slider::new(&mut b.budget, 0.0..=1000.).text("Budget (m³)"))
+                    .on_hover_text("Per cell. Zero runs continuously.");
+            } else if b.tool == Water {
+                ui.add(egui::Slider::new(&mut b.amount, 0.0..=1.).text("Cell fill"));
+            } else if b.tool != Remove {
+                ui.selectable_value(&mut b.tool, Hollow, "Hollow");
+            }
             ui.add(egui::Slider::new(&mut b.offset, -32.0..=32.).text("Height offset"));
             b.solid.controls(ui);
         } else {
@@ -808,126 +884,150 @@ impl EditorViewer<'_> {
             }
         }
     }
-    fn brush_settings(w: &mut Workspace, ui: &mut egui::Ui, terrain: &mut Terrain) -> bool {
+    fn brush_settings(w: &mut Workspace, ui: &mut egui::Ui, terrain: &Terrain) {
         let b = &mut w.brush;
-        if b.layer >= terrain.palette.len() {
-            b.layer = 0;
+        let old = b.tool;
+        if matches!(b.tool, Generate | Select) {
+            if ui.button("Activate brush").clicked() {
+                w.choose(Add);
+            }
+            return;
         }
-        let mut create = false;
-        if w.panel {
-            ui.horizontal(|ui| {
-                ui.heading(match b.tool {
-                    Generate => "Terrain Generation",
-                    Select => "Terrain Selection",
-                    Water | Source | Drain | Remove => "Water Editor",
-                    _ => "Brush Settings",
+        ui.horizontal_wrapped(|ui| {
+            for tool in [Raise, Lower, Noise, Fill, Water, Remove, Source, Drain] {
+                ui.selectable_value(
+                    &mut b.tool,
+                    tool,
+                    if tool == Remove {
+                        "Remove water".into()
+                    } else {
+                        format!("{tool:?}")
+                    },
+                );
+            }
+        });
+        Self::shape_panel(ui, b);
+        if b.tool == Replace {
+            b.from = b.from.min(terrain.palette.len() - 1);
+            egui::ComboBox::from_label("Replace")
+                .selected_text(&terrain.palette[b.from].name)
+                .show_ui(ui, |ui| {
+                    for (i, g) in terrain.palette.iter().enumerate() {
+                        if i != WATER {
+                            ui.selectable_value(&mut b.from, i, &g.name);
+                        }
+                    }
                 });
-                if ui.add(Icon::X.button("")).clicked() {
-                    w.panel = false;
+        }
+        ui.small("[ ] radius · Shift smooth · Ctrl invert · Alt sample height and material");
+        if old != b.tool {
+            let tool = b.tool;
+            w.choose(tool);
+        }
+    }
+    fn water_controls(w: &mut Workspace, ui: &mut egui::Ui, terrain: &mut Terrain) {
+        ui.label(format!("Volume water: {:.2} m³", terrain.water.volume()));
+        ui.horizontal_wrapped(|ui| {
+            for tool in [Water, Remove, Source, Drain] {
+                if ui
+                    .selectable_label(w.brush.tool == tool, format!("{tool:?}"))
+                    .clicked()
+                {
+                    w.choose(tool);
+                }
+            }
+        });
+
+        ui.add(egui::Slider::new(&mut terrain.density, 0.01..=10.).text("Density (t/m³)"));
+        ui.add(egui::Slider::new(&mut terrain.drag, 0.0..=50.).text("Water drag"));
+        ui.collapsing("Water waves", |ui| {
+            ui.checkbox(&mut terrain.ray_tracing, "Ray-traced reflections");
+            ui.checkbox(&mut terrain.spray, "Splash particles");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Subdivisions");
+                for n in [1, 2, 4] {
+                    ui.selectable_value(&mut terrain.subdivisions, n, format!("{n}×"));
                 }
             });
-            if w.region.is_some() && ui.button("Clear selection").clicked() {
-                w.region = None;
-            }
-            match b.tool {
-                Select => {
-                    Self::selection_panel(w, ui, terrain);
-                }
-                Generate => {
-                    create = b.generation_panel(ui, terrain, w.region);
-                }
-                _ => {
-                    ui.horizontal_wrapped(|ui| {
-                        for tool in [Raise, Lower, Noise, Fill, Water, Remove, Source, Drain] {
-                            ui.selectable_value(
-                                &mut b.tool,
-                                tool,
-                                if tool == Remove {
-                                    "Remove water".into()
-                                } else {
-                                    format!("{tool:?}")
-                                },
-                            );
-                        }
-                    });
-                    Self::shape_panel(ui, b);
-                    if b.tool == Replace {
-                        b.from = b.from.min(terrain.palette.len() - 1);
-                        egui::ComboBox::from_label("Replace")
-                            .selected_text(&terrain.palette[b.from].name)
-                            .show_ui(ui, |ui| {
-                                for (i, g) in terrain.palette.iter().enumerate() {
-                                    if i != WATER {
-                                        ui.selectable_value(&mut b.from, i, &g.name);
-                                    }
-                                }
-                            });
-                    }
-                    ui.small(
-                        "[ ] radius · Shift smooth · Ctrl invert · Alt sample height and material",
-                    );
-                }
-            }
-        }
-        create
+            ui.add(egui::Slider::new(&mut terrain.steepness, 0.0..=1.).text("Gerstner steepness"));
+            ui.add(egui::Slider::new(&mut terrain.amplitude, 0.0..=2.).text("Amplitude (m)"));
+            ui.add(egui::Slider::new(&mut terrain.wavelength, 0.5..=50.).text("Wavelength (m)"));
+            ui.add(egui::Slider::new(&mut terrain.speed, 0.0..=20.).text("Speed (m/s)"));
+        });
     }
-    pub(super) fn terrain_editor(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn terrain_editor(&mut self, ui: &mut egui::Ui, tab: EditorTab) {
         let mut env = self.document.world().environment().clone();
         let mut draft = env.terrain.clone().unwrap_or_default();
         let terrain = &mut draft;
         let w = &mut *self.terrain;
-        let create = Self::brush_settings(w, ui, terrain);
-        let b = &mut w.brush;
-        if w.settings {
-            ui.heading("Terrain Properties");
-            ui.add(
-                egui::Slider::new(&mut terrain.span, 1.0..=4096.)
-                    .logarithmic(true)
-                    .text("Span (m)"),
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Fidelity");
-                for n in [16, 32, 64, 128] {
-                    if ui
-                        .selectable_label(terrain.size == n, format!("{n}²"))
-                        .clicked()
-                        && terrain.size != n
-                    {
-                        terrain.resize(n);
-                    }
-                }
-            });
-            if ui.button("Remove terrain").clicked() {
-                env.terrain = None;
-                self.apply_environment(env);
-                return;
-            }
+        w.brush.layer = w.brush.layer.min(terrain.palette.len() - 1);
+        let mut create = false;
+        if matches!(
+            tab,
+            EditorTab::TerrainSelection | EditorTab::TerrainBrush | EditorTab::TerrainGeneration
+        ) && w.region.is_some()
+            && ui.button("Clear selection").clicked()
+        {
+            w.region = None;
         }
-        if w.settings || matches!(b.tool, Water | Source | Drain | Remove) {
-            ui.add(egui::Slider::new(&mut terrain.density, 0.01..=10.).text("Density (t/m³)"));
-            ui.add(egui::Slider::new(&mut terrain.drag, 0.0..=50.).text("Water drag"));
-            ui.collapsing("Water waves", |ui| {
-                ui.checkbox(&mut terrain.ray_tracing, "Ray-traced reflections");
-                ui.checkbox(&mut terrain.spray, "Splash particles");
+        match tab {
+            EditorTab::TerrainBrush => Self::brush_settings(w, ui, terrain),
+            EditorTab::TerrainGeneration => {
+                create = w.brush.generation_panel(ui, terrain, w.region);
+            }
+            EditorTab::TerrainSelection => {
+                if w.brush.tool != Select && ui.button("Select in viewport").clicked() {
+                    w.choose(Select);
+                }
+                Self::selection_panel(w, ui, terrain);
+                if w.placement.is_some() {
+                    w.brush.tool = Select;
+                }
+            }
+            EditorTab::TerrainRendering => dock::graphics(ui, terrain),
+            EditorTab::TerrainProperties => {
+                if ui.button("Rendering settings").clicked() {
+                    w.request.push(EditorTab::TerrainRendering);
+                }
+                ui.add(
+                    egui::Slider::new(&mut terrain.span, 1.0..=4096.)
+                        .logarithmic(true)
+                        .text("Span (m)"),
+                );
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Subdivisions");
-                    for n in [1, 2, 4] {
-                        ui.selectable_value(&mut terrain.subdivisions, n, format!("{n}×"));
+                    ui.label("Fidelity");
+                    for n in [16, 32, 64, 128] {
+                        if ui
+                            .selectable_label(terrain.size == n, format!("{n}²"))
+                            .clicked()
+                            && terrain.size != n
+                        {
+                            terrain.resize(n);
+                        }
                     }
                 });
-                ui.add(
-                    egui::Slider::new(&mut terrain.steepness, 0.0..=1.).text("Gerstner steepness"),
-                );
-                ui.add(egui::Slider::new(&mut terrain.amplitude, 0.0..=2.).text("Amplitude (m)"));
-                ui.add(
-                    egui::Slider::new(&mut terrain.wavelength, 0.5..=50.).text("Wavelength (m)"),
-                );
-                ui.add(egui::Slider::new(&mut terrain.speed, 0.0..=20.).text("Speed (m/s)"));
-            });
-        }
-        if w.materials {
-            let index = Self::library(w, ui, terrain, self.project_root);
-            self.material_controls(ui, terrain, index);
+                if ui.button("Remove terrain").clicked() {
+                    env.terrain = None;
+                    self.apply_environment(env);
+                    return;
+                }
+            }
+            EditorTab::TerrainWater => Self::water_controls(w, ui, terrain),
+            EditorTab::TerrainMaterials => {
+                Self::library(w, ui, terrain, self.project_root);
+                if ui.button("Edit selected material").clicked() {
+                    w.request.push(EditorTab::TerrainMaterialEditor);
+                }
+            }
+            EditorTab::TerrainMaterialEditor => {
+                let index = if matches!(w.brush.tool, Water | Remove | Source | Drain) {
+                    WATER
+                } else {
+                    w.brush.layer
+                };
+                self.material_controls(ui, terrain, index);
+            }
+            _ => return,
         }
         if self.terrain.pending.is_none()
             && (create
@@ -948,7 +1048,7 @@ impl EditorViewer<'_> {
         root: &std::path::Path,
     ) -> usize {
         let b = &mut w.brush;
-        ui.heading("Terrain Materials");
+
         w.browser.filters(ui);
         ui.horizontal_wrapped(|ui| {
             for i in w.browser.entries(terrain) {
@@ -967,7 +1067,8 @@ impl EditorViewer<'_> {
                     w.browser.record(i);
                     if i == WATER {
                         b.tool = Water;
-                        w.panel = true;
+                        w.request
+                            .extend([EditorTab::TerrainBrush, EditorTab::TerrainWater]);
                     } else {
                         b.layer = i;
                         if matches!(b.tool, Water | Drain | Remove | Source) {
@@ -1002,8 +1103,25 @@ impl EditorViewer<'_> {
     }
     fn material_controls(&mut self, ui: &mut egui::Ui, terrain: &mut Terrain, index: usize) {
         let g = &mut terrain.palette[index];
-        ui.collapsing("Material Editor", |ui| {
+        ui.vertical(|ui| {
             if index != WATER {
+                ui.add(
+                    egui::Slider::new(&mut g.surface.height_scale, 0.0..=0.5).text("Displacement"),
+                );
+                ui.collapsing("Surface behavior", |ui| {
+                    let b = &mut g.behavior;
+                    ui.add(egui::Slider::new(&mut b.blades, 0..=64).text("Blades per cell"));
+                    ui.checkbox(&mut b.leaves, "Broad leaves");
+                    ui.add(egui::Slider::new(&mut b.wind, 0.0..=1.).text("Wind sway"));
+                    ui.add(
+                        egui::Slider::new(&mut b.compression, 0.0..=0.25).text("Compression (m)"),
+                    );
+                    ui.checkbox(&mut b.footprints, "Footprints");
+                    ui.add(egui::Slider::new(&mut b.particles, 0..=16).text("Impact particles"));
+                    ui.add(egui::Slider::new(&mut b.wetness, 0.0..=1.).text("Shore wetness"));
+                    ui.add(egui::Slider::new(&mut b.translucency, 0.0..=1.).text("Translucency"));
+                    ui.add(egui::Slider::new(&mut b.heat, 0.0..=1.).text("Heat"));
+                });
                 ui.add(egui::Slider::new(&mut g.friction, 0.0..=5.).text("Friction"));
             }
             ui.horizontal(|ui| {

@@ -654,6 +654,20 @@ mod terrain_api_tests {
     use super::SceneEnvironment;
     use serde_json::json;
     #[test]
+    fn terrain_volume_water_script_roundtrip() {
+        let patch =
+            json!({"terrain_edit":{"x":1,"y":2,"z":1,"depth":0.5,"source":0.25,"budget":2}});
+        let scene = SceneEnvironment::default()
+            .patched_settings(&patch)
+            .unwrap();
+        let sample = scene.settings_after_edit(&patch).unwrap();
+        assert_eq!(sample["terrain_sample"]["depth"], 0.5);
+        assert_eq!(sample["terrain_sample"]["remaining"], 2.);
+        let invalid = json!({"terrain_edit":{"x":1,"y":2,"z":1,"depth":1.5}});
+        assert!(scene.patched_settings(&invalid).is_err());
+    }
+
+    #[test]
     fn volume_patch_supports_runtime_excavation_and_sampling() {
         let env = SceneEnvironment::default();
         let patch = json!({"terrain_edit":{"x":80,"y":8,"z":0,"action":"add","radius":3,"material":"Rock"}});

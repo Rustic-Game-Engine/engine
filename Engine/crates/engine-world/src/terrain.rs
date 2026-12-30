@@ -1,8 +1,12 @@
 //! A bounded height field. Coordinates are metres, Y is up, legacy grids span 32 m.
+pub mod behavior;
+pub mod fluid;
 pub mod volume;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ground {
+    #[serde(default, skip_serializing_if = "behavior::Behavior::disabled")]
+    pub behavior: behavior::Behavior,
     #[serde(default = "unit", skip_serializing_if = "is_unit")]
     pub friction: f32,
     pub name: String,
@@ -19,6 +23,12 @@ pub struct Cell {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Terrain {
+    #[serde(skip)]
+    pub tracks: Vec<behavior::Track>,
+    #[serde(default, skip_serializing_if = "fluid::Water::is_empty")]
+    pub water: fluid::Water,
+    #[serde(default, skip_serializing_if = "Graphics::standard")]
+    pub graphics: Graphics,
     #[serde(default, skip_serializing_if = "volume::Volume::is_empty")]
     pub volume: volume::Volume,
     #[serde(default = "legacy_span", skip_serializing_if = "is_legacy_span")]
@@ -51,6 +61,34 @@ pub struct Droplet {
     pub position: glam::Vec3,
     pub velocity: glam::Vec3,
     pub age: f32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Graphics {
+    pub texture_size: u16,
+    pub draw_distance: f32,
+    pub detail_distance: f32,
+    pub preload: f32,
+}
+impl Default for Graphics {
+    fn default() -> Self {
+        Self {
+            texture_size: 512,
+            draw_distance: 512.,
+            detail_distance: 96.,
+            preload: 32.,
+        }
+    }
+}
+impl Graphics {
+    fn standard(&self) -> bool {
+        self == &Self::default()
+    }
+    fn valid(&self) -> bool {
+        matches!(self.texture_size, 256 | 512 | 1024 | 2048)
+            && (16.0..=8192.).contains(&self.draw_distance)
+            && (4.0..=8192.).contains(&self.detail_distance)
+            && (0.0..=512.).contains(&self.preload)
+    }
 }
 fn unit() -> f32 {
     1.
@@ -115,11 +153,15 @@ fn default_palette() -> Vec<Ground> {
                     (BaseColor, "diff"),
                     (Normal, "nor_gl"),
                     (Roughness, "rough"),
+                    (crate::TextureMap::AmbientOcclusion, "ao"),
+                    (crate::TextureMap::Height, "disp"),
                 ] {
                     surface
                         .maps
                         .insert(kind, format!("builtin/terrain/{i}_{suffix}.jpg"));
                 }
+                // Displacement is opt-in so shared edges stay coincident across layers.
+                surface.height_scale = 0.;
                 if i == 19 {
                     surface.maps.insert(
                         crate::TextureMap::Emissive,
@@ -134,6 +176,7 @@ fn default_palette() -> Vec<Ground> {
                 });
             }
             Ground {
+                behavior: behavior::Behavior::preset(i),
                 name: name.into(),
                 friction: [
                     1., 0.91, 0.42, 0.97, 0., 1.12, 1.2, 0.74, 0.82, 0.95, 1.09, 1.18, 1.05, 0.79,
@@ -153,6 +196,9 @@ impl Default for Terrain {
     fn default() -> Self {
         let palette = default_palette();
         Self {
+            water: fluid::Water::default(),
+            tracks: vec![],
+            graphics: Graphics::default(),
             span: 32.,
             volume: volume::Volume::default(),
             density: 1.,
@@ -185,7 +231,9 @@ fn grid_number(index: usize) -> f32 {
 
 impl Terrain {
     pub fn valid(&self) -> bool {
-        matches!(self.subdivisions, 1 | 2 | 4)
+        self.water.valid()
+            && self.graphics.valid()
+            && matches!(self.subdivisions, 1 | 2 | 4)
             && (0.0..=1.).contains(&self.steepness)
             && matches!(self.size, 16 | 32 | 64 | 128)
             && self.cells.len() == self.size * self.size
@@ -196,6 +244,7 @@ impl Terrain {
             && (0.0..=50.).contains(&self.drag)
             && self.palette.iter().all(|g| {
                 (0.0..=5.).contains(&g.friction)
+                    && g.behavior.valid()
                     && g.name.len() <= 256
                     && g.surface.validate().is_ok()
                     && g.color.iter().all(|v| (0.0..=1.).contains(v))
@@ -347,6 +396,8 @@ impl Terrain {
             return;
         }
         self.time += dt;
+        self.tracks.retain(|track| self.time - track.time < 12.);
+        self.advance_volume_water(dt);
         self.update_spray(dt, &occupied);
         self.occupied = occupied;
         self.flow.resize(self.cells.len(), [0.; 2]);
@@ -395,6 +446,7 @@ struct RegionEdit {
     replace: Option<String>,
     depth: Option<f32>,
     source: Option<f32>,
+    budget: Option<f32>,
     density: Option<f32>,
     drag: Option<f32>,
 }
@@ -426,14 +478,32 @@ impl RegionEdit {
         {
             return Err("volume coordinates or radius out of range".into());
         }
-        if self.depth.is_some()
-            || self.source.is_some()
-            || self.height.is_some()
+        if self.height.is_some()
             || self.raise.is_some()
             || self.drag.is_some()
             || self.density.is_some()
         {
-            return Err("water and height settings apply to the ground layer".into());
+            return Err("height and global settings require a ground edit".into());
+        }
+        if self.depth.is_some() || self.source.is_some() || self.budget.is_some() {
+            if layer.is_some()
+                || self.action.is_some()
+                || self.depth.is_some_and(|v| !(0.0..=1.).contains(&v))
+                || (self.budget.is_some() && self.source.is_none())
+            {
+                return Err("volume water needs depth 0–1, or source and optional budget, without a solid action".into());
+            }
+            terrain.stamp_water(
+                center,
+                self.radius,
+                fluid::WaterEdit {
+                    amount: self.depth,
+                    rate: self.source,
+                    budget: self.budget,
+                },
+                |delta| self.cube || self.radius == 0. || delta.length() <= self.radius,
+            );
+            return Ok(());
         }
         let material = layer.ok_or("provide a ground material");
         let op = match self.action {
@@ -474,7 +544,7 @@ impl Terrain {
         if let Some(y) = edit.y {
             return edit.apply_volume(self, y, layer, filter);
         }
-        if edit.action.is_some() || edit.cube {
+        if edit.action.is_some() || edit.cube || edit.budget.is_some() {
             return Err("volume edits require y".into());
         }
         let index = self
@@ -511,7 +581,12 @@ impl Terrain {
                 .volume
                 .material(glam::Vec3::new(edit.x, y, edit.z))
                 .map(|id| &self.palette[id as usize].name);
-            return Ok(serde_json::json!({"solid":ground.is_some(),"material":ground}));
+            let wet = self
+                .water
+                .get(glam::Vec3::new(edit.x, y, edit.z).floor().as_ivec3());
+            return Ok(
+                serde_json::json!({"solid":ground.is_some(),"material":ground,"depth":wet.amount,"velocity":wet.velocity.to_array(),"source":wet.rate,"remaining":wet.remaining}),
+            );
         }
         let i = self
             .index(edit.x, edit.z)

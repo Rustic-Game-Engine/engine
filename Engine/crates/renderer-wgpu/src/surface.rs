@@ -181,8 +181,22 @@ fn upload(
     let mut size = [1, 1];
     let mut mask = 0u32;
     let overlay = material.image_texture.as_ref();
+    let cap = match material.terrain_resolution {
+        256 | 512 | 1024 | 2048 => u32::from(material.terrain_resolution),
+        _ => 1024,
+    };
     for (i, kind) in TextureMap::ALL.iter().enumerate() {
         let image = if let Some(path) = material.maps.get(kind) {
+            let high;
+            let path = if cap > 512
+                && material.terrain_resolution > 512
+                && path.starts_with("builtin/terrain/")
+            {
+                high = path.replacen("terrain/", "terrain/high/", 1);
+                &high
+            } else {
+                path
+            };
             load_color(root, path, kind.is_color())?
         } else if *kind == TextureMap::BaseColor
             && material.preset != engine_world::TexturePreset::Plastic
@@ -192,8 +206,8 @@ fn upload(
             continue;
         };
         // Bound GPU residency per material; authoring retains the original files.
-        size[0] = size[0].max(image.width().min(1024));
-        size[1] = size[1].max(image.height().min(1024));
+        size[0] = size[0].max(image.width().min(cap));
+        size[1] = size[1].max(image.height().min(cap));
         mask |= 1 << i;
         images.push((i, image));
     }
@@ -212,8 +226,8 @@ fn upload(
                 .position(|value| *value == kind)
                 .unwrap_or(0);
             let image = split_orm_channel(&packed, channel);
-            size[0] = size[0].max(image.width().min(1024));
-            size[1] = size[1].max(image.height().min(1024));
+            size[0] = size[0].max(image.width().min(cap));
+            size[1] = size[1].max(image.height().min(cap));
             mask |= 1 << layer;
             images.push((layer, image));
         }

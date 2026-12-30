@@ -1,3 +1,4 @@
+mod detail;
 use super::{ViewportGeometry, ViewportMesh, ViewportVertex};
 use engine_world::terrain::Terrain;
 use glam::Vec3;
@@ -12,12 +13,16 @@ fn vertex_index(count: usize) -> u32 {
 
 /// Batch cells by palette entry, sharing corner heights across material seams.
 pub fn append_terrain(terrain: &Terrain, out: &mut Vec<ViewportMesh>) {
+    append_terrain_at(terrain, out, None);
+}
+pub fn append_terrain_at(terrain: &Terrain, out: &mut Vec<ViewportMesh>, camera: Option<Vec3>) {
     if !terrain.valid() {
         return;
     }
     let size = terrain.size;
     let dx = terrain.spacing();
     let mut batches = terrain_batches(terrain);
+    let mut damp = std::collections::BTreeMap::new();
     let mut bed = vec![];
     for water in [false, true] {
         let mut heights = vec![0.; (size + 1) * (size + 1)];
@@ -56,7 +61,25 @@ pub fn append_terrain(terrain: &Terrain, out: &mut Vec<ViewportMesh>) {
             continue;
         }
         for (i, c) in terrain.cells.iter().enumerate() {
-            let batch = &mut batches[c.ground as usize];
+            let layer = c.ground as usize;
+            let wet = terrain.palette[layer].behavior.wetness;
+            let target = if wet > 0. && shore(terrain, i) {
+                *damp.entry(layer).or_insert_with(|| {
+                    let mut variant = batches[layer].clone();
+                    variant.geometry = ViewportGeometry::new(vec![], vec![]);
+                    variant.mesh_key = u64::MAX / 2 - layer as u64;
+                    variant.instance_key = variant.mesh_key;
+                    variant.reflection = wet * 0.65;
+                    for component in &mut variant.color[..3] {
+                        *component *= 1. - 0.32 * wet;
+                    }
+                    batches.push(variant);
+                    batches.len() - 1
+                })
+            } else {
+                layer
+            };
+            let batch = &mut batches[target];
             let batch = std::sync::Arc::make_mut(&mut batch.geometry);
             let base = vertex_index(batch.vertices.len());
             for (a, b) in [(0, 0), (0, 1), (1, 1), (1, 0)] {
@@ -81,8 +104,10 @@ pub fn append_terrain(terrain: &Terrain, out: &mut Vec<ViewportMesh>) {
                 .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         }
     }
-    append_volume(terrain, &mut batches);
+    append_cave_water(terrain, &mut batches[19], camera);
+    append_volume(terrain, &mut batches, camera);
     append_spray(terrain, &mut batches);
+    detail::append(terrain, &bed, camera, &mut batches);
     out.extend(
         batches
             .into_iter()
@@ -90,8 +115,22 @@ pub fn append_terrain(terrain: &Terrain, out: &mut Vec<ViewportMesh>) {
     );
 }
 
-fn append_volume(terrain: &Terrain, batches: &mut [ViewportMesh]) {
-    for face in terrain.volume.faces() {
+fn shore(t: &Terrain, i: usize) -> bool {
+    let x = i % t.size;
+    let z = i / t.size;
+    let wet = |index: usize| t.cells[index].depth > 0.01;
+    wet(i)
+        || (x > 0 && wet(i - 1))
+        || (x + 1 < t.size && wet(i + 1))
+        || (z > 0 && wet(i - t.size))
+        || (z + 1 < t.size && wet(i + t.size))
+}
+
+fn append_volume(terrain: &Terrain, batches: &mut [ViewportMesh], camera: Option<Vec3>) {
+    for face in terrain
+        .volume
+        .stream(camera.map(|p| (p, &terrain.graphics)))
+    {
         let batch = std::sync::Arc::make_mut(&mut batches[face.material as usize].geometry);
         let start = vertex_index(batch.vertices.len());
         let normal = face.normal.abs();
@@ -116,6 +155,74 @@ fn append_volume(terrain: &Terrain, batches: &mut [ViewportMesh]) {
     }
 }
 
+// Emit only exposed faces. Neighbouring cells share the same wave sample
+// along a full edge and waterfalls expose a vertical sheet down to the pool.
+fn append_cave_water(t: &Terrain, batch: &mut ViewportMesh, camera: Option<Vec3>) {
+    use glam::IVec3;
+    let mesh = std::sync::Arc::make_mut(&mut batch.geometry);
+    for (cell, fluid) in t.water.cells() {
+        let base = cell.as_vec3();
+        if fluid.amount < 0.001
+            || t.blocks_water(cell)
+            || camera.is_some_and(|p| p.distance(base) > t.graphics.draw_distance)
+        {
+            continue;
+        }
+        let fill = fluid.amount.min(1.);
+        for dir in [
+            IVec3::Y,
+            IVec3::X,
+            IVec3::NEG_X,
+            IVec3::Z,
+            IVec3::NEG_Z,
+            IVec3::NEG_Y,
+        ] {
+            let other = t.water.get(cell + dir).amount.min(1.);
+            let normal = dir.as_vec3();
+            let top = dir == IVec3::Y;
+            let bottom = dir == IVec3::NEG_Y;
+            if (top && fill >= 1. && other > 0.)
+                || (bottom && other >= 1.)
+                || (dir.y == 0 && other >= fill)
+            {
+                continue;
+            }
+            let (center, u, v) = if top || bottom {
+                (
+                    base + Vec3::new(0.5, if top { fill } else { 0. }, 0.5),
+                    Vec3::Z * 0.5,
+                    Vec3::X * normal.y * 0.5,
+                )
+            } else {
+                (
+                    base + Vec3::new(0.5, fill.midpoint(other), 0.5) + normal * 0.5,
+                    Vec3::Y.cross(normal) * 0.5,
+                    Vec3::Y * (fill - other) * 0.5,
+                )
+            };
+            let i = vertex_index(mesh.vertices.len());
+            for mut p in [
+                center - u - v,
+                center + u - v,
+                center + u + v,
+                center - u + v,
+            ] {
+                if !bottom
+                    && p.y >= base.y + fill - 0.0001
+                    && t.water.get(cell + IVec3::Y).amount <= 0.
+                {
+                    p.y += t.wave(p.x, p.z, fill).y;
+                }
+                mesh.vertices.push(ViewportVertex {
+                    position: p.to_array(),
+                    normal: normal.to_array(),
+                    uv: [t.time * t.speed * 0.1, fill],
+                });
+            }
+            mesh.indices.extend([i, i + 2, i + 1, i, i + 3, i + 2]);
+        }
+    }
+}
 fn append_spray(terrain: &Terrain, batches: &mut Vec<ViewportMesh>) {
     if !terrain.particles.is_empty() {
         let mut spray = batches[19].clone();
@@ -290,6 +397,7 @@ fn terrain_batches(terrain: &Terrain) -> Vec<ViewportMesh> {
         .map(|(i, g)| {
             let key = u64::MAX - 100 - i as u64;
             let mut textures = g.surface.clone();
+            textures.terrain_resolution = terrain.graphics.texture_size;
             textures.terrain_layer = u8::try_from(i + 1).unwrap_or(1);
             ViewportMesh {
                 mesh_key: key,
@@ -300,11 +408,19 @@ fn terrain_batches(terrain: &Terrain) -> Vec<ViewportMesh> {
                     g.color[0],
                     g.color[1],
                     g.color[2],
-                    if i == 19 { 0.82 } else { 1. },
+                    if i == 19 {
+                        0.82
+                    } else {
+                        1. - g.behavior.translucency
+                    },
                 ],
                 textures,
                 geometry: ViewportGeometry::new(vec![], vec![]),
-                reflection: if i == 19 { 0.55 } else { 0. },
+                reflection: if i == 19 {
+                    0.55
+                } else {
+                    g.behavior.translucency
+                },
                 double_sided: false,
                 highlight: None,
             }
@@ -348,6 +464,29 @@ mod tests {
             rock.geometry.indices.len(),
             terrain.volume.faces().count() * 6
         );
+    }
+
+    #[test]
+    fn adjacent_cave_cells_hide_shared_face() {
+        let mut t = Terrain::default();
+        for x in [0.5, 1.5] {
+            t.stamp_water(
+                Vec3::new(x, 4., 1.),
+                0.,
+                engine_world::terrain::fluid::WaterEdit {
+                    amount: Some(1.),
+                    ..Default::default()
+                },
+                |_| true,
+            );
+        }
+        let mut meshes = Vec::new();
+        append_terrain(&t, &mut meshes);
+        let water = meshes
+            .iter()
+            .find(|m| m.textures.terrain_layer == 20)
+            .unwrap();
+        assert_eq!(water.geometry.indices.len(), 10 * 6);
     }
 
     #[test]

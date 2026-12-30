@@ -533,6 +533,7 @@ fn volume_contacts(body: &mut Body, t: &engine_world::terrain::Terrain, dt: f32)
 }
 
 fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f32) {
+    let mut volume_obstacles = BTreeMap::new();
     let mut occupied = vec![0.; t.cells.len()];
     let dx = t.spacing();
     for b in bodies {
@@ -576,10 +577,33 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
                     * displaced;
             }
         }
+        for (cell, fluid) in t.water.cells() {
+            let base = cell.as_vec3();
+            if fluid.amount <= 0.
+                || base.cmpge(hi).any()
+                || (base + 1.).cmple(lo).any()
+                || t.blocks_water(cell)
+            {
+                continue;
+            }
+            let bottom = base.max(lo);
+            let mut surface = fluid.amount.min(1.);
+            if t.water.get(cell + glam::IVec3::Y).amount <= 0. {
+                surface += t.wave(base.x + 0.5, base.z + 0.5, surface).y;
+            }
+            let top = (base + Vec3::new(1., surface, 1.)).min(hi);
+            let sizes = (top - bottom).max(Vec3::ZERO);
+            let displaced = sizes.x * sizes.y * sizes.z;
+            volume += displaced;
+            *volume_obstacles.entry(cell.to_array()).or_insert(0.) += displaced;
+            current += fluid.velocity * displaced;
+            moment += ((bottom + top) * 0.5 - b.center - b.turn * b.com) * displaced;
+        }
         if !b.dynamic {
             continue;
         }
         if b.solid && floor > lo.y {
+            t.disturb(b.center.with_y(lo.y), b.velocity);
             b.center.y = floor + half.y;
             b.velocity.y = b.velocity.y.max(-GRAVITY * dt);
             let drag = (b.friction * friction * dt * 9.81).min(1.);
@@ -599,6 +623,7 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
             * (-dt * (0.5 + 4. * submerged)).exp())
         .clamp_length_max(8.);
     }
+    t.water.displacement(&volume_obstacles);
     t.advance(dt, occupied);
 }
 
@@ -905,6 +930,48 @@ mod tests {
         for _ in 0..count {
             physics.step(world, 1.0 / 60.0).unwrap();
         }
+    }
+
+    #[test]
+    fn terrain_volume_buoyancy_distinguishes_weight() {
+        use engine_world::terrain::{Terrain, fluid::WaterEdit, volume::Operation};
+        let height = |weight| {
+            let mut world = SceneWorld::new();
+            let mut t = Terrain::default();
+            t.amplitude = 0.;
+            let center = Vec3::new(0., 2., 0.);
+            t.volume.stamp(center, 3., true, Operation::Add(6));
+            t.volume.stamp(center, 2., true, Operation::Subtract);
+            t.stamp_water(
+                center,
+                2.,
+                WaterEdit {
+                    amount: Some(1.),
+                    ..Default::default()
+                },
+                |v| v.y < 0. && v.abs().max_element() < 2.,
+            );
+            let mass = t.water.volume();
+            world
+                .apply_commands(&[WorldCommand::SetEnvironment(
+                    engine_world::SceneEnvironment {
+                        terrain: Some(t),
+                        ..Default::default()
+                    },
+                )])
+                .unwrap();
+            let id = cube(&mut world, Vec3::Y * 1.4, false);
+            let mut value = world.part_attributes(id).unwrap();
+            value.weight = weight;
+            world
+                .apply_commands(&[WorldCommand::SetPartAttributes { entity: id, value }])
+                .unwrap();
+            tick(&mut PhysicsWorld::default(), &mut world, 24);
+            let water = &world.environment().terrain.as_ref().unwrap().water;
+            assert!((water.volume() - mass).abs() < 0.001);
+            world.local_transform(id).unwrap().translation.y
+        };
+        assert!(height(0.4) > height(2.) + 0.25);
     }
 
     #[test]

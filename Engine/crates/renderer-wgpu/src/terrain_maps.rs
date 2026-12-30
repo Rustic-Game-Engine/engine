@@ -5,9 +5,19 @@ macro_rules! terrain_maps {
             match path.strip_prefix("builtin/terrain/")? {
                 "19_emit.png"=>Some(include_bytes!("../../../assets/terrain/19_emit.png")),
                 $(
-                    concat!($id,"_diff.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/",$id,"_diff.jpg"))),
-                    concat!($id,"_nor_gl.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/",$id,"_nor_gl.jpg"))),
-                    concat!($id,"_rough.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/",$id,"_rough.jpg"))),
+                    concat!("",$id,"_ao.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/",$id,"_ao.jpg"))),
+                    concat!("",$id,"_diff.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/",$id,"_diff.jpg"))),
+                    concat!("",$id,"_disp.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/",$id,"_disp.jpg"))),
+                    concat!("",$id,"_nor_gl.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/",$id,"_nor_gl.jpg"))),
+                    concat!("",$id,"_rough.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/",$id,"_rough.jpg"))),
+                )*
+                "high/19_emit.png"=>Some(include_bytes!("../../../assets/terrain/high/19_emit.jpg")),
+                $(
+                    concat!("high/",$id,"_ao.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/high/",$id,"_ao.jpg"))),
+                    concat!("high/",$id,"_diff.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/high/",$id,"_diff.jpg"))),
+                    concat!("high/",$id,"_disp.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/high/",$id,"_disp.jpg"))),
+                    concat!("high/",$id,"_nor_gl.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/high/",$id,"_nor_gl.jpg"))),
+                    concat!("high/",$id,"_rough.jpg")=>Some(include_bytes!(concat!("../../../assets/terrain/high/",$id,"_rough.jpg"))),
                 )*
                 _=>None
             }
@@ -32,10 +42,16 @@ mod tests {
             if g.name == "Water" {
                 continue;
             }
-            assert!(g.surface.maps.len() >= 3);
+            assert!(g.surface.maps.len() >= 5);
             for path in g.surface.maps.values() {
                 let data = super::embedded(path).unwrap();
                 assert!(maps.insert(data));
+                let high = super::embedded(&path.replace("terrain/", "terrain/high/")).unwrap();
+                assert!(maps.insert(high));
+                let reader = image::ImageReader::new(std::io::Cursor::new(high))
+                    .with_guessed_format()
+                    .unwrap();
+                assert_eq!(reader.into_dimensions().unwrap(), (2048, 2048));
                 let img = image::load_from_memory(data).unwrap();
                 assert_eq!((img.width(), img.height()), (512, 512));
             }

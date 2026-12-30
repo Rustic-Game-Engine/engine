@@ -18,7 +18,7 @@ pub use probe_capture::ReflectionProbeReadback;
 mod sky;
 mod terrain;
 pub mod terrain_maps;
-pub use terrain::append_terrain;
+pub use terrain::{append_terrain, append_terrain_at};
 mod sprites;
 mod surface;
 
@@ -408,7 +408,9 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
         if pbr_weight > 0. { response = mix(response,brdf(n,coat_n,v,direction,input.uv,color.rgb),pbr_weight); }
         radiance += light.color_intensity.rgb*light.color_intensity.w*attenuation*response*select(1.,sample_shadow(i,input.world_position,dot(n,direction)),uniforms.lighting.z>0.5);
     }
-    radiance += sample_map(6u,input.uv,vec4<f32>(select(0.,1.,surface.factors.z>0.5))).rgb*surface.emissive_color.rgb*surface.strength.y;
+    let heat=uniforms.wind.w;
+    let hot_uv=input.uv+vec2<f32>(sin(input.world_position.z*17.+heat),cos(input.world_position.x*21.+heat))*heat*0.002;
+    radiance += (1.+0.35*heat)*sample_map(6u,hot_uv,vec4<f32>(select(0.,1.,surface.factors.z>0.5))).rgb*surface.emissive_color.rgb*surface.strength.y;
     radiance += color.rgb * uniforms.effect.w * influence;
     if uniforms.effect.x > 0.0 && dissolve_noise < uniforms.effect.x + uniforms.effect.y { radiance += uniforms.edge.rgb * uniforms.edge.w; }
     var probe_weight = 0.;
@@ -2181,7 +2183,11 @@ impl SceneViewportRenderer {
             if let Some(grid) = &self.grid {
                 let key = (u64::MAX, 0);
                 if let Some(instance) = self.instances.get(&key) {
-                    pass.set_pipeline(&self.line_pipeline);
+                    pass.set_pipeline(if self.grid_ribbons() {
+                        &self.double_sided_pipeline
+                    } else {
+                        &self.line_pipeline
+                    });
                     pass.set_bind_group(0, &instance.bind_group, &[]);
                     pass.set_vertex_buffer(0, grid.vertices.slice(..));
                     pass.set_index_buffer(grid.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -2446,12 +2452,37 @@ impl SceneViewportRenderer {
         Ok(())
     }
 
+    // Mesa software Vulkan can rasterize clipped long lines as screen-filling
+    // triangles. Use explicit narrow world-space ribbons on that backend.
+    fn grid_ribbons(&self) -> bool {
+        let d = &self.context.diagnostics;
+        d.backend == RendererBackend::Vulkan && d.adapter_name.to_lowercase().contains("llvmpipe")
+    }
+
     fn ensure_grid(&mut self, positions: &[[f32; 3]]) -> Result<(), RendererError> {
         if positions.is_empty() {
             self.grid = None;
             self.ensure_instance((u64::MAX, 0));
             return Ok(());
         }
+        let ribbons;
+        let positions = if self.grid_ribbons() {
+            ribbons = positions
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|line| {
+                    let a = glam::Vec3::from_array(line[0]);
+                    let b = glam::Vec3::from_array(line[1]);
+                    let side = (b - a).cross(glam::Vec3::Y).normalize_or_zero() * 0.012;
+                    [a - side, b - side, b + side, a - side, b + side, a + side]
+                        .map(|p| p.to_array())
+                })
+                .collect::<Vec<_>>();
+            ribbons.as_slice()
+        } else {
+            positions
+        };
         let vertices: Vec<_> = positions
             .iter()
             .map(|position| ViewportVertex {
@@ -2805,7 +2836,16 @@ impl SceneViewportRenderer {
             ) * mesh.textures.wind_response.unwrap_or(0.)
         });
         values.extend(wind.to_array());
-        values.push(0.);
+        let pulse = mesh
+            .and_then(|m| m.textures.terrain_layer.checked_sub(1))
+            .and_then(|slot| {
+                scene.environment.terrain.as_ref().and_then(|t| {
+                    t.palette
+                        .get(usize::from(slot))
+                        .map(|g| g.behavior.heat * (1.25 + (t.time * 3.).sin()))
+                })
+            });
+        values.push(pulse.unwrap_or(0.));
         if let Some(decal) = decal {
             let direction = decal
                 .transform
@@ -5600,13 +5640,13 @@ fn base_game_scene(
         });
     scene.default_sky = !is_2d;
     scene.environment = world.environment().clone();
-    if let Some(t) = &scene.environment.terrain {
-        append_terrain(t, &mut scene.meshes);
-    }
     scene.camera_position = glam::Mat4::from_cols_array(&camera.transform)
         .w_axis
         .truncate()
         .to_array();
+    if let Some(t) = &scene.environment.terrain {
+        append_terrain_at(t, &mut scene.meshes, Some(scene.camera_position.into()));
+    }
     scene.view_projection = camera.view_projection(aspect).to_cols_array();
     for primitive in extracted.primitives {
         let Some((mesh_key, geometry)) = cache.primitive(&primitive.primitive) else {
