@@ -203,6 +203,8 @@ restart Play to restore the editor's settings.
 | `sun_direction` | Three finite numbers pointing from a surface towards the sun; squared length must exceed 0.000001 and remain finite. |
 | `haze_color` | Three finite, non-negative RGB numbers. |
 | `haze_density` | Finite, non-negative density; zero disables haze. |
+| `hdri_intensity` | Panorama lighting strength from 0 to 20. |
+| `scattering` | Volumetric scattering from 0 to 1 on rays to visible surfaces. |
 | `haze_start` | Finite, non-negative starting distance in world units. |
 | `time` | Optional partial object when updating. Fields are `enabled` (default false), `start_hour` (0–24, default 12), `cycle_seconds` (1–86,400, default 120), `sky_turns_per_day` (integer from -8 to 8, default 1) and project-relative `night_image`, `sunrise_image` and `sunset_image` paths. Use an empty string to clear a phase image. |
 

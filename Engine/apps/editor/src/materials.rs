@@ -128,7 +128,7 @@ impl EditorViewer<'_> {
         let Some(mut surface) = snapshot
             .textures
             .clone()
-            .filter(|s| s.image_texture.is_none())
+            .filter(|s| s.image_texture.is_none() && !s.displacement_only)
         else {
             return;
         };
@@ -203,9 +203,7 @@ impl EditorViewer<'_> {
                         "PBR lighting for scalar overrides",
                         egui::Checkbox::new(&mut surface.pbr, ""),
                     );
-                    property_row(ui, "Base color multiplier", |ui| {
-                        ui.color_edit_button_rgba_unmultiplied(&mut surface.base_color)
-                    });
+
                     property_row(ui, "Roughness", |ui| {
                         scalar_override(ui, "Override", "", &mut surface.roughness, 0.5);
                     });
@@ -356,10 +354,7 @@ fn edit_source(
     error: &mut Option<String>,
 ) {
     ui.text_edit_singleline(&mut material.name);
-    ui.horizontal(|ui| {
-        ui.label("Base color and opacity");
-        ui.color_edit_button_rgba_unmultiplied(&mut material.base_color);
-    });
+
     ui.add(egui::Slider::new(&mut material.roughness, 0.0..=1.0).text("Roughness factor"));
     ui.add(egui::Slider::new(&mut material.metallic, 0.0..=1.0).text("Metallic factor"));
     ui.horizontal(|ui| {

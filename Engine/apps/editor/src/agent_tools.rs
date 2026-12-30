@@ -227,6 +227,11 @@ impl EditorApp {
                                         | "can_collide"
                                         | "double_sided"
                                         | "friction"
+                                        | "weight"
+                                        | "buoyancy"
+                                        | "cog"
+                                        | "com"
+                                        | "mesh_proxy"
                                         | "reflection"
                                         | "wind_drag"
                                         | "visibility_layers"
@@ -1318,6 +1323,7 @@ struct TextureRequest {
     uv_scale: Option<[f32; 2]>,
     uv_offset: Option<[f32; 2]>,
     height_scale: Option<f32>,
+    displacement_only: Option<bool>,
     emissive_strength: Option<f32>,
     name: Option<String>,
 }
@@ -1360,6 +1366,27 @@ fn edit_texture_preset(document: &mut AuthoringDocument, args: &Value) -> Result
     Ok(json!({"entity_id":id,"textures":textures,"saved":false}))
 }
 
+fn apply_surface_settings(textures: &mut engine_world::SurfaceTextures, request: &TextureRequest) {
+    if request.clear_maps {
+        textures.maps.clear();
+    }
+    if let Some(v) = request.uv_scale {
+        textures.uv_scale = v;
+    }
+    if let Some(v) = request.uv_offset {
+        textures.uv_offset = v;
+    }
+    if let Some(v) = request.displacement_only {
+        textures.displacement_only = v;
+    }
+    if let Some(v) = request.height_scale {
+        textures.height_scale = v;
+    }
+    if let Some(v) = request.emissive_strength {
+        textures.emissive_strength = v;
+    }
+}
+
 fn edit_textures(
     document: &mut AuthoringDocument,
     args: &Value,
@@ -1400,21 +1427,7 @@ fn edit_textures(
     } else {
         before.textures.clone().unwrap_or_default()
     };
-    if request.clear_maps {
-        textures.maps.clear();
-    }
-    if let Some(v) = request.uv_scale {
-        textures.uv_scale = v;
-    }
-    if let Some(v) = request.uv_offset {
-        textures.uv_offset = v;
-    }
-    if let Some(v) = request.height_scale {
-        textures.height_scale = v;
-    }
-    if let Some(v) = request.emissive_strength {
-        textures.emissive_strength = v;
-    }
+    apply_surface_settings(&mut textures, &request);
     // Reject unsafe paths and controls before importing any assets or committing edits.
     for (kind, path) in &request.maps {
         if let Some(path) = path {
@@ -1439,7 +1452,13 @@ fn edit_textures(
     let id = if child {
         let snapshot = engine_world::EntitySnapshot {
             parent: Some(request.entity_id),
-            name: Some(request.name.unwrap_or_else(|| "Material".into())),
+            name: Some(request.name.unwrap_or_else(|| {
+                if textures.displacement_only {
+                    "Displacement Map".into()
+                } else {
+                    "Material".into()
+                }
+            })),
             textures: Some(textures.clone()),
             ..Default::default()
         };

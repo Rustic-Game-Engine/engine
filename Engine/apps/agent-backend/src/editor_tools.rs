@@ -149,7 +149,7 @@ fn texture_tools() -> Vec<Value> {
         "maps":{"type":"object","properties":maps,"additionalProperties":false,"description":"Partial slot update. Project-relative PNG/JPEG/TGA/HDR paths; null clears a slot. Unspecified slots remain."},
         "clear_maps":{"type":"boolean","description":"Clear existing slots before applying maps; retains the texture component and controls."},
         "uv_scale":pair,"uv_offset":pair,
-        "height_scale":{"type":"number","minimum":-100,"maximum":100},
+        "displacement_only":{"type":"boolean"},"height_scale":{"type":"number","minimum":-100,"maximum":100},
         "emissive_strength":{"type":"number","minimum":0,"maximum":10000}
     }});
     let mut child = edit.clone();
@@ -169,7 +169,7 @@ fn texture_tools() -> Vec<Value> {
     vec![
         json!({"name":"environment_update","description":"Patch scene sky, lighting, haze and volumetric clouds through editor undo. Read editor_status.environment first. Use time for the day/night cycle and sky_image for noon. Enable clouds with clouds_enabled. Clear sky_image to use the configured solid color or daylight sky. Panorama changes validate and import a project-relative 2:1 image. Save with scene_save.","inputSchema":{"type":"object","required":["settings"],"additionalProperties":false,"properties":{"settings":{"type":"object","additionalProperties":false,"properties":{
             "enabled":{"type":"boolean"},"sky_image":{"type":"string"},"sky_color":color,"rotation_degrees":{"type":"number"},"exposure":{"type":"number","minimum":-20,"maximum":20},
-            "ambient_color":color,"ambient_intensity":positive,"sun_color":color,"sun_intensity":positive,"sun_direction":vector,"haze_color":color,"haze_density":positive,"haze_start":positive,
+            "ambient_color":color,"ambient_intensity":positive,"sun_color":color,"sun_intensity":positive,"sun_direction":vector,"haze_color":color,"haze_density":positive,"haze_start":positive,"hdri_intensity":{"type":"number","minimum":0,"maximum":20},"scattering":{"type":"number","minimum":0,"maximum":1},
             "sky_hidden":{"type":"boolean"},"sky_procedural":{"type":"boolean"},"clouds_enabled":{"type":"boolean"},
             "cloud_coverage":{"type":"number","minimum":0,"maximum":1},"cloud_density":{"type":"number","minimum":0,"maximum":4},
             "cloud_altitude":{"type":"number","minimum":-100_000,"maximum":100_000},

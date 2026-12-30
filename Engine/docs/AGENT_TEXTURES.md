@@ -120,8 +120,14 @@ Every path must exist in the project and use a 2:1 panorama. Omitted time fields
 
 ## Inspect, save and verify
 
-Texture and environment edits return `saved:false`. Request a fresh `viewport_capture`, inspect `editor_status` logs, and call `scene_save` to persist them. Set the object's `part_attributes.color` to `[1,1,1,1]` for untinted albedo. Start a real playtest with `playtest_control`, capture frames and inspect logs, then stop before further edits. Use `editor_undo` and `editor_redo` to reverse edits or child creation/movement.
+Texture and environment edits return `saved:false`. Request a fresh `viewport_capture`, inspect `editor_status` logs, and call `scene_save` to persist them. Set the object color on the parent. Add a Texture child for a colored overlay. Start a real playtest with `playtest_control`, capture frames and inspect logs, then stop before further edits. Use `editor_undo` and `editor_redo` to reverse edits or child creation/movement.
 
 If a tool fails, check the project-relative filename, extension, decode diagnostic, target ID and edit state. Imported models need authored UVs; the agent-only Lua mesh recipe exports positions/triangles and cannot provide useful UV mapping. Source images are limited to 8192 pixels per axis and bounded decode memory; GPU maps are resized to at most 1024 pixels per axis. Maps share one UV transform and use bilinear repeat sampling without mipmaps or streaming. To reload an overwritten image, clear its slot, wait for a fresh viewport frame, then reassign it.
 
 Stored skill files can be read or edited through `read_agent_file`/`write_agent_file`, scope `user`, using `.agents/skills/rustic-textures/SKILL.md` for Codex or `.claude/skills/rustic-textures/SKILL.md` for Claude. Reopening the editor preserves these edits; `texture_guide` always returns the bundled guidance.
+
+## Terrain, lighting and displacement
+
+Use `environment_update` with `{"settings":{"enabled":true,"sky_image":"assets/studio.hdr","hdri_intensity":1,"scattering":0.02}}`. HDRI intensity accepts 0–20 and volumetric scattering accepts 0–1. Use **Environment → Terrain editor** in the editor to paint height, water and sources. Terrain painting is interactive only. Under Water waves, adjust Gerstner steepness, subdivisions, splash particles and ray-traced reflections. Use Play to verify motion and impacts. For `object_update`, set `properties.part_attributes` with `{"weight":0.45,"buoyancy":1,"cog":[0,0,0],"com":[0,0,0]}` for a floating unit cube. Imported meshes need `mesh_proxy:true` in terrain scenes.
+
+For `texture_create_child`, use `{"entity_id":"<mesh-id>","name":"Displacement Map","displacement_only":true,"maps":{"Height":"assets/height.png"},"height_scale":0.1}`. Only Height is accepted. The parent supplies UVs. Use a dense mesh and verify in Play.

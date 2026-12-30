@@ -335,6 +335,14 @@ impl EditorViewer<'_> {
                     self.texture_result(result);
                 }
                 ui.horizontal_wrapped(|ui| {
+                    if ui.button("Add Displacement Map").clicked() {
+                        let result = self
+                            .document
+                            .add_displacement_child(snapshot.id)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string());
+                        self.texture_result(result);
+                    }
                     for (label, image) in
                         [("Add Material child", false), ("Add Texture child", true)]
                     {
@@ -356,13 +364,33 @@ impl EditorViewer<'_> {
         };
         ui.separator();
         let is_image = textures.image_texture.is_some();
-        ui.heading(if is_image {
+        ui.heading(if textures.displacement_only {
+            "Displacement Map"
+        } else if is_image {
             "Texture"
         } else {
             "Surface material"
         });
         let before = textures.clone();
         ui.add_enabled_ui(!self.document.is_read_only() && !self.playing, |ui| {
+            if textures.displacement_only {
+                property_table(ui, "displacement", |ui| {
+                    self.texture_slot(
+                        ui,
+                        snapshot.id,
+                        &mut textures,
+                        TextureSlot::Map(TextureMap::Height),
+                    );
+                    property_row(ui, "Displacement", |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut textures.height_scale)
+                                .speed(0.001)
+                                .range(-100.0..=100.),
+                        )
+                    });
+                });
+                return;
+            }
             if is_image {
                 property_table(ui, "image-texture", |ui| {
                     self.texture_slot(ui, snapshot.id, &mut textures, TextureSlot::Image);
@@ -564,10 +592,9 @@ fn assign_files(
             .rfind(|child| {
                 child.mesh.is_none()
                     && child.primitive.is_none()
-                    && child
-                        .textures
-                        .as_ref()
-                        .is_some_and(|surface| surface.image_texture.is_none())
+                    && child.textures.as_ref().is_some_and(|surface| {
+                        surface.image_texture.is_none() && !surface.displacement_only
+                    })
             })
     } else {
         Some(s)
@@ -584,9 +611,14 @@ fn assign_files(
     } else {
         for path in paths {
             let relative = import_texture(root, path)?;
-            textures
-                .maps
-                .insert(TextureMap::from_filename(path), relative);
+            textures.maps.insert(
+                if textures.displacement_only {
+                    TextureMap::Height
+                } else {
+                    TextureMap::from_filename(path)
+                },
+                relative,
+            );
         }
     }
     if let Some(target) = target {

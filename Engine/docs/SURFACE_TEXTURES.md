@@ -2,13 +2,23 @@
 
 Surface maps work on built-in primitives and imported mesh objects in the 3D editor and native Play renderer. Every map is optional. PNG, JPEG, TGA and Radiance HDR (`.hdr`) files are supported. A surface HDR map is sampled using the object's UVs; select **Sky** under **Environment** in **Scene Explorer** to set a panoramic sky.
 
+## Keep object color independent
+
+Set **Color** on the parent primitive or imported mesh. Material color factors and imported material tints no longer replace or multiply this color. The old Base Color map and preset patterns provide relief. Use a **Texture** child for a colored image. Existing projects relying on material tints need to set the parent color or add an image overlay. Lighting, emission and reflections still affect the final pixels.
+
+Select a Material child and open **PBR material**. Enable **PBR lighting for scalar overrides**, enable the Roughness and Metallic overrides, and compare roughness 0.15 and 0.85 under a bright light. A low value gives tighter highlights.
+
+## Attach displacement
+
+Select the parent, click **Properties → Add Displacement Map**, then browse for a grayscale Height image on the new child. Set **Displacement** to 0.1. Values above midgray push vertices outward. This child overrides the material height slot and scale while retaining the parent's UV controls. Use a subdivided mesh for detail. Displacement does not change collision geometry.
+
 ## Choose a built-in texture
 
 Select a primitive or imported mesh in **Scene Explorer**. In **Properties → Texture preset**, choose **Brick** to see staggered brickwork on the object. Save the scene to keep the choice. Undo and redo work in edit mode. Each object has its own setting, including separate instances of the same asset.
 
 The 20 options are Plastic, Wood, Brick, Concrete, Marble, Granite, Slate, Sand, Grass, Snow, Asphalt, Metal, Gold, Copper, Rust, Rubber, Leather, Fabric, Tile and Checkerboard. **Plastic** is the neutral default for new objects and older scenes. No image files are required.
 
-The preset stays on the mesh or primitive when you add a Material child. Select the parent to change the preset, even after adding maps. Choosing a preset preserves custom maps and Texture children. A Base Color map replaces the pattern, and an opaque Texture image can cover it. To see the pattern, clear the Base Color map and increase the Texture child's transparency. Set the object's color to white for an untinted result. Imported meshes need usable UVs to show the pattern. Stop Play and open a writable scene if the dropdown is disabled.
+The preset stays on the mesh or primitive when you add a Material child. Select the parent to change the preset, even after adding maps. Choosing a preset preserves custom maps and Texture children. A Base Color map replaces the pattern, and an opaque Texture image can cover it. To see the pattern, clear the Base Color map and increase the Texture child's transparency. Use angled lighting to reveal relief. Imported meshes need usable UVs to show the pattern. Stop Play and open a writable scene if the dropdown is disabled.
 
 ## Add a Material for PBR maps
 
@@ -46,7 +56,7 @@ Names containing `normal`, `rough`, `metal`, `occlusion` or `_ao`, `height` or `
 
 | Map | Input and effect |
 | --- | --- |
-| Base Color (Albedo) | RGB surface color, multiplied by the object's material color. Set the object color to white for an untinted image. |
+| Base Color (Albedo) | Legacy slot. Luminance differences supply relief on objects. Terrain uses RGB. |
 | Normal | Tangent-space RGB normal, OpenGL/+Y convention. |
 | Roughness | Red: black is smooth, white is rough. |
 | Metallic | Red: black is dielectric, white is metallic. |

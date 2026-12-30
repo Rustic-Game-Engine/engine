@@ -20,7 +20,7 @@ For a built-in texture, call `texture_update` with just `{"entity_id":"<mesh-or-
 1. Call `texture_inspect` with the target's `entity_id`. It returns direct `textures`, `resolved_textures`, and immediate `texture_children` in their override order. `editor_status` also exposes direct and resolved maps; `scene_summary` is saved data only.
 2. Use `texture_update` on an existing Material child. For custom maps on a mesh or primitive, create a Material child first. `maps` is a partial update: omitted slots stay unchanged; `null` clears one slot; `clear_maps:true` clears slots before applying the supplied ones. Optional `uv_scale`, `uv_offset`, `height_scale` and `emissive_strength` change controls without resetting other values.
 3. Use `texture_create_child` with the mesh/primitive's `entity_id`, optional `name`, and the same maps/controls. Creation and its initial material commit as one undoable edit. Use the returned child ID for later updates. Reparent it using `object_update` with `properties.parent` to move its effect. A child applies to its immediate parent only, never siblings or descendants; supplied slots combine with other Material children. Older direct components remain readable for compatibility; author new maps only on Material children. With multiple children, stable entity-ID order resolves duplicate slots and the last nonempty child's controls apply to the combined material. Prefer one child per mesh.
-4. Inspect a fresh `viewport_capture` and recent `editor_status` logs. Check texture orientation, UV seams, repetition, normals, roughness and brightness under useful lighting. Set the object's `part_attributes.color` to `[1,1,1,1]` for untinted albedo.
+4. Inspect a fresh `viewport_capture` and recent `editor_status` logs. Check texture orientation, UV seams, repetition, normals, roughness and brightness under useful lighting. Set `part_attributes.color` on the parent. Use a Texture overlay for a colored image.
 5. Save with `scene_save`; start a real playtest with `playtest_control`. Capture frames and check logs, then stop before editing again. `editor_undo` and `editor_redo` reverse material edits and child creation/movement. Do not hand-edit scene serialization or invent a gameplay `Material.set_texture` API.
 
 ```json
@@ -39,7 +39,7 @@ Use these exact case-sensitive keys in `maps`:
 
 | Key | Channels and effect |
 | --- | --- |
-| BaseColor | RGB albedo, multiplied by the object's color; alpha multiplies opacity. |
+| BaseColor | Legacy object relief from luminance differences. Does not tint the object. |
 | Normal | Tangent-space RGB normal, OpenGL/+Y convention. |
 | Roughness | Red: smooth (0) to rough (1). |
 | Metallic | Red: dielectric (0) to metal (1). |
@@ -70,3 +70,9 @@ For a day/night cycle, use `sky_image` for noon and assign project-relative 2:1 
 Source images are bounded to 8192 pixels per axis and bounded decode memory; GPU maps are resized to at most 1024 pixels per axis and use bilinear repeat sampling without mipmaps/streaming. All slots share one UV scale/offset and the first imported/generated UV set. Imported meshes without UVs cannot display useful mapping; the agent-only Lua mesh recipe currently exports positions/triangles only, so use an authored UV-mapped asset for textured models.
 
 Height displaces existing vertices without tessellation and does not alter picking, colliders or selection outlines. Transmission/thickness approximate thin-surface light, not refracted views through glass. Clearcoat, sheen and anisotropy are direct-light approximations; sky panoramas do not provide image-based material reflections, and emissive maps do not light other objects. Do not promise features outside these limits. For a source overwritten on disk, clear its map, wait for a fresh capture, then reassign. Restore missing assets or assign replacements; inspect preview/console diagnostics rather than assuming a successful render.
+
+## Terrain, lighting and displacement
+
+Use `environment_update` with `{"settings":{"enabled":true,"sky_image":"assets/studio.hdr","hdri_intensity":1,"scattering":0.02}}`. HDRI intensity accepts 0–20 and volumetric scattering accepts 0–1. Use **Environment → Terrain editor** in the editor to paint height, water and sources. Terrain painting is interactive only. Under Water waves, adjust Gerstner steepness, subdivisions, splash particles and ray-traced reflections. Use Play to verify motion and impacts. For `object_update`, set `properties.part_attributes` with `{"weight":0.45,"buoyancy":1,"cog":[0,0,0],"com":[0,0,0]}` for a floating unit cube. Imported meshes need `mesh_proxy:true` in terrain scenes.
+
+For `texture_create_child`, use `{"entity_id":"<mesh-id>","name":"Displacement Map","displacement_only":true,"maps":{"Height":"assets/height.png"},"height_scale":0.1}`. Only Height is accepted. The parent supplies UVs. Use a dense mesh and verify in Play.

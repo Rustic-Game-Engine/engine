@@ -77,7 +77,13 @@ pub struct Children(pub Vec<EntityId>);
     reason = "touch, collision, anchoring and face visibility are independent authored boolean properties"
 )]
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PartAttributes {
+    pub mesh_proxy: bool,
+    pub weight: f32,
+    pub buoyancy: f32,
+    pub cog: [f32; 3],
+    pub com: [f32; 3],
     pub color: [f32; 4],
     pub can_touch: bool,
     pub can_collide: bool,
@@ -114,6 +120,13 @@ pub(crate) const fn default_visibility_layers() -> u32 {
     u32::MAX
 }
 
+impl PartAttributes {
+    pub fn valid_body(&self) -> bool {
+        (0.001..=1e7).contains(&self.weight)
+            && (0.0..=100.).contains(&self.buoyancy)
+            && self.cog.iter().chain(&self.com).all(|v| v.abs() <= 1000.)
+    }
+}
 impl Default for PartAttributes {
     fn default() -> Self {
         Self {
@@ -126,6 +139,11 @@ impl Default for PartAttributes {
             reflection: 0.0,
             visibility_layers: u32::MAX,
             wind_drag: 0.0,
+            mesh_proxy: false,
+            weight: 1.,
+            buoyancy: 1.,
+            cog: [0.; 3],
+            com: [0.; 3],
         }
     }
 }

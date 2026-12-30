@@ -935,6 +935,32 @@ impl AuthoringDocument {
         Ok(())
     }
 
+    /// Adds an isolated height map without migrating the parent's material.
+    ///
+    /// # Errors
+    /// Returns an error for a read-only document, an invalid parent or a failed spawn.
+    pub fn add_displacement_child(&mut self, parent: EntityId) -> Result<EntityId, AuthoringError> {
+        self.ensure_writable()?;
+        let owner = self.world.snapshot(parent)?;
+        if owner.mesh.is_none() && owner.primitive.is_none() {
+            return Err(WorldError::InvalidArgument("Select a mesh or primitive".into()).into());
+        }
+        let snapshot = EntitySnapshot {
+            name: Some("Displacement Map".into()),
+            parent: Some(parent),
+            textures: Some(engine_world::SurfaceTextures {
+                displacement_only: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let id = snapshot.id;
+        self.undo
+            .execute(&mut self.world, SceneEdit::Create { snapshot })?;
+        self.selected = Some(id);
+        Ok(id)
+    }
+
     /// Creates a Material or Texture child attached to a renderable object.
     ///
     /// # Errors
@@ -2354,6 +2380,49 @@ mod agent_authoring_tests {
         (child, brick)
     }
 
+    #[test]
+    fn displacement_and_terrain_do_not_override_material_or_color() {
+        use engine_world::{TextureMap, TexturePreset};
+        let dir = tempfile::tempdir().unwrap();
+        let project =
+            Project::create(dir.path().join("lake"), "Lake", ProjectTemplate::Blank).unwrap();
+        let mut d = AuthoringDocument::open(project.clone(), false).unwrap();
+        let owner = d
+            .add_primitive("Cube", Primitive::Cube { size: 1. }, None)
+            .unwrap();
+        let color = d.world().part_attributes(owner).unwrap().color;
+        d.set_texture_preset(owner, TexturePreset::Metal).unwrap();
+        let child = d.add_displacement_child(owner).unwrap();
+        let mut map = d.world().surface_textures(child).unwrap().unwrap();
+        map.maps
+            .insert(TextureMap::Height, "assets/height.png".into());
+        map.height_scale = 0.35;
+        d.set_textures(child, Some(map)).unwrap();
+        let mut env = d.world().environment().clone();
+        env.terrain = Some(engine_world::terrain::Terrain::default());
+        env.hdri_intensity = 1.;
+        env.scattering = 0.03;
+        d.set_environment(env.clone()).unwrap();
+        d.undo().unwrap();
+        assert!(d.world().environment().terrain.is_none());
+        d.redo().unwrap();
+        d.save().unwrap();
+        drop(d);
+        let d = AuthoringDocument::open(project, false).unwrap();
+        assert_eq!(d.world().environment(), &env);
+        let resolved = d.world().resolved_textures(owner);
+        assert_eq!(resolved.preset, TexturePreset::Metal);
+        assert_eq!(resolved.maps[&TextureMap::Height], "assets/height.png");
+        assert_eq!(resolved.height_scale.to_bits(), 0.35_f32.to_bits());
+        assert_eq!(
+            d.world()
+                .part_attributes(owner)
+                .unwrap()
+                .color
+                .map(f32::to_bits),
+            color.map(f32::to_bits)
+        );
+    }
     #[test]
     fn texture_child_authoring_saves_and_respects_undo_and_read_only() {
         use engine_world::TexturePreset;
