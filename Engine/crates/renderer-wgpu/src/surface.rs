@@ -118,6 +118,11 @@ impl SurfaceCache {
 }
 pub(super) fn load(root: &Path, relative: &str) -> Result<image::Rgba32FImage, RendererError> {
     let fail = |e| RendererError::InvalidMesh(format!("Texture {relative}: {e}"));
+    if let Some(bytes) = crate::terrain_maps::embedded(relative) {
+        return image::load_from_memory(bytes)
+            .map(|im| im.to_rgba32f())
+            .map_err(|e| fail(e.to_string()));
+    }
     let root = root.canonicalize().map_err(|e| fail(e.to_string()))?;
     let path = root
         .join(relative)

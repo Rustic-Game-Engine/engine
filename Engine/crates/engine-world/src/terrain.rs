@@ -1,7 +1,9 @@
-//! A bounded height field. Coordinates are metres, Y is up, the grid spans 32 m.
+//! A bounded height field. Coordinates are metres, Y is up, legacy grids span 32 m.
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ground {
+    #[serde(default = "unit", skip_serializing_if = "is_unit")]
+    pub friction: f32,
     pub name: String,
     pub color: [f32; 3],
     pub surface: crate::SurfaceTextures,
@@ -9,13 +11,19 @@ pub struct Ground {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cell {
     pub height: f32,
-    pub ground: u8,
+    pub ground: u32,
     pub depth: f32,
     /// Continuous inflow in metres per second over this cell.
     pub source: f32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Terrain {
+    #[serde(default = "legacy_span", skip_serializing_if = "is_legacy_span")]
+    pub span: f32,
+    #[serde(default = "unit", skip_serializing_if = "is_unit")]
+    pub density: f32,
+    #[serde(default = "default_drag", skip_serializing_if = "is_default_drag")]
+    pub drag: f32,
     pub subdivisions: usize,
     pub steepness: f32,
     pub ray_tracing: bool,
@@ -41,51 +49,107 @@ pub struct Droplet {
     pub velocity: glam::Vec3,
     pub age: f32,
 }
+fn unit() -> f32 {
+    1.
+}
+fn legacy_span() -> f32 {
+    32.
+}
+fn default_drag() -> f32 {
+    3.
+}
+pub const WATER: usize = 19;
 impl Default for Terrain {
     fn default() -> Self {
-        use crate::TexturePreset::{
-            Asphalt, Concrete, Granite, Grass, Marble, Plastic, Sand, Slate, Snow, Wood,
-        };
-        let presets = [
-            Grass, Grass, Grass, Concrete, Concrete, Sand, Granite, Granite, Slate, Slate, Sand,
-            Concrete, Snow, Marble, Asphalt, Marble, Wood, Wood, Snow, Plastic,
+        use crate::TextureMap::{BaseColor, Normal, Roughness};
+        // Keep water at the legacy shader slot. Old projects retain their serialized palette.
+        let mut names = [
+            "Grass",
+            "Leafy Grass",
+            "Mud",
+            "Dirt",
+            "Water",
+            "Sand",
+            "Rock",
+            "Slate",
+            "Granite",
+            "Limestone",
+            "Sandstone",
+            "Basalt",
+            "Gravel",
+            "Pebbles",
+            "Snow",
+            "Ice",
+            "Glacier",
+            "Clay",
+            "Moss",
+            "Cracked Lava",
+            "Asphalt",
+            "Concrete",
+            "Forest Floor",
+            "Dry Grass",
+            "Wet Sand",
         ];
-        let palette = [
-            ("Grass", [0x58_u8, 0x74, 0x3a], 0.85),
-            ("Meadow", [0x90_u8, 0xa4, 0x51], 0.8),
-            ("Moss", [0x44_u8, 0x51, 0x2c], 0.9),
-            ("Soil", [0x68_u8, 0x49, 0x33], 0.94),
-            ("Mud", [0x44_u8, 0x35, 0x2b], 0.28),
-            ("Sand", [0xd5_u8, 0xb9, 0x80], 0.72),
-            ("Gravel", [0x92_u8, 0x85, 0x78], 0.8),
-            ("Granite", [0x76_u8, 0x77, 0x7a], 0.55),
-            ("Basalt", [0x36_u8, 0x36, 0x39], 0.68),
-            ("Slate", [0x59_u8, 0x62, 0x70], 0.42),
-            ("Sandstone", [0xba_u8, 0x7c, 0x52], 0.8),
-            ("Clay", [0x93_u8, 0x48, 0x2e], 0.7),
-            ("Snow", [0xe7_u8, 0xf1, 0xfc], 0.78),
-            ("Ice", [0xb1_u8, 0xdc, 0xe7], 0.12),
-            ("Ash", [0x56_u8, 0x53, 0x53], 0.9),
-            ("Limestone", [0xbd_u8, 0xb6, 0x9c], 0.65),
-            ("Peat", [0x33_u8, 0x27, 0x20], 0.92),
-            ("Forest floor", [0x54_u8, 0x43, 0x29], 0.85),
-            ("Salt", [0xda_u8, 0xd6, 0xca], 0.6),
-            ("Water", [0x20_u8, 0x7b, 0x91], 0.08),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, (name, rgb, roughness))| Ground {
-            name: name.into(),
-            color: rgb.map(|channel| (f32::from(channel) / 255.).powf(2.2)),
-            surface: crate::SurfaceTextures {
-                preset: presets[i],
-                pbr: true,
-                roughness: Some(roughness),
-                ..Default::default()
-            },
-        })
-        .collect();
+        names.swap(4, WATER);
+        let palette = names
+            .into_iter()
+            .enumerate()
+            .map(|(slot, name)| {
+                let i = match slot {
+                    4 => WATER,
+                    WATER => 4,
+                    _ => slot,
+                };
+                let mut surface = crate::SurfaceTextures {
+                    pbr: true,
+                    emissive_strength: 0.,
+                    uv_scale: [0.25; 2],
+                    ..Default::default()
+                };
+                if slot != WATER {
+                    for (kind, suffix) in [
+                        (BaseColor, "diff"),
+                        (Normal, "nor_gl"),
+                        (Roughness, "rough"),
+                    ] {
+                        surface
+                            .maps
+                            .insert(kind, format!("builtin/terrain/{i}_{suffix}.jpg"));
+                    }
+                    if i == 19 {
+                        surface.maps.insert(
+                            crate::TextureMap::Emissive,
+                            "builtin/terrain/19_emit.png".into(),
+                        );
+                        surface.emissive_strength = 5.;
+                    }
+                    surface.roughness = Some(match i {
+                        2 | 24 => 0.38,
+                        15 | 16 => 0.16,
+                        _ => 1.,
+                    });
+                } else {
+                    surface.roughness = Some(0.08);
+                }
+                Ground {
+                    name: name.into(),
+                    friction: [
+                        1., 0.91, 0.42, 0.97, 0., 1.12, 1.2, 0.74, 0.82, 0.95, 1.09, 1.18, 1.05,
+                        0.79, 0.55, 0.04, 0.1, 0.68, 0.84, 1.24, 1.32, 1.21, 1.03, 0.98, 0.88,
+                    ][i],
+                    color: if slot == WATER {
+                        [0.015, 0.2, 0.28]
+                    } else {
+                        [1.; 3]
+                    },
+                    surface,
+                }
+            })
+            .collect();
         Self {
+            span: 32.,
+            density: 1.,
+            drag: 3.,
             size: 32,
             subdivisions: 2,
             steepness: 0.65,
@@ -118,17 +182,22 @@ impl Terrain {
             && (0.0..=1.).contains(&self.steepness)
             && matches!(self.size, 16 | 32 | 64 | 128)
             && self.cells.len() == self.size * self.size
-            && self.palette.len() == 20
+            && self.palette.len() >= 20
+            && (1.0..=4096.).contains(&self.span)
+            && (0.01..=10.).contains(&self.density)
+            && (0.0..=50.).contains(&self.drag)
             && self.palette.iter().all(|g| {
-                g.name.len() <= 256
+                (0.0..=5.).contains(&g.friction)
+                    && g.name.len() <= 256
                     && g.surface.validate().is_ok()
                     && g.color.iter().all(|v| (0.0..=1.).contains(v))
             })
             && self.cells.iter().all(|c| {
-                c.ground < 19
+                c.ground != 19
+                    && (c.ground as usize) < self.palette.len()
                     && c.height.abs() <= 500.
                     && (0.0..=1000.).contains(&c.depth)
-                    && (0.0..=10.).contains(&c.source)
+                    && (-10.0..=10.).contains(&c.source)
             })
             && (0.0..=2.).contains(&self.amplitude)
             && (0.5..=50.).contains(&self.wavelength)
@@ -147,11 +216,11 @@ impl Terrain {
         self.occupied.clear();
     }
     pub fn spacing(&self) -> f32 {
-        32. / grid_number(self.size)
+        self.span / grid_number(self.size)
     }
     /// World coordinate of a grid line on either horizontal axis.
     pub fn cell_edge(&self, index: usize) -> f32 {
-        grid_number(index) * self.spacing() - 16.
+        grid_number(index) * self.spacing() - self.span * 0.5
     }
     /// Map a world coordinate onto a grid axis, clamping outside the field.
     #[expect(
@@ -160,10 +229,12 @@ impl Terrain {
         reason = "floor to a nonnegative cell number after clamping to the terrain bounds"
     )]
     pub fn cell_axis(&self, value: f32) -> usize {
-        (((value + 16.).clamp(0., 32.) / self.spacing()).floor() as usize).min(self.size - 1)
+        (((value + self.span * 0.5).clamp(0., self.span) / self.spacing()).floor() as usize)
+            .min(self.size - 1)
     }
     pub fn index(&self, x: f32, z: f32) -> Option<usize> {
-        if !(-16.0..16.).contains(&x) || !(-16.0..16.).contains(&z) {
+        let half = self.span * 0.5;
+        if !(-half..half).contains(&x) || !(-half..half).contains(&z) {
             return None;
         }
         let axis = |v: f32| self.cell_axis(v);
@@ -193,8 +264,8 @@ impl Terrain {
         sum
     }
     pub fn surface(&self, i: usize) -> f32 {
-        let x = (grid_number(i % self.size) + 0.5) * self.spacing() - 16.;
-        let z = (grid_number(i / self.size) + 0.5) * self.spacing() - 16.;
+        let x = (grid_number(i % self.size) + 0.5) * self.spacing() - self.span * 0.5;
+        let z = (grid_number(i / self.size) + 0.5) * self.spacing() - self.span * 0.5;
         // Invert horizontal displacement to sample the crest at a fixed world point.
         let mut d = glam::Vec3::ZERO;
         for _ in 0..3 {
@@ -226,8 +297,8 @@ impl Terrain {
             if impact < 0.45 || self.cells[i].depth < 0.02 {
                 continue;
             }
-            let x = (grid_number(i % self.size) + 0.5) * self.spacing() - 16.;
-            let z = (grid_number(i / self.size) + 0.5) * self.spacing() - 16.;
+            let x = (grid_number(i % self.size) + 0.5) * self.spacing() - self.span * 0.5;
+            let z = (grid_number(i / self.size) + 0.5) * self.spacing() - self.span * 0.5;
             let speed = impact.min(6.);
             let count = 1 + [1., 2., 3.].partition_point(|threshold| *threshold <= speed * 0.6);
             for j in 0..count.min(512 - particles.len()) {
@@ -274,7 +345,7 @@ impl Terrain {
         let mut change = vec![0.; self.cells.len()];
         let dx = self.spacing();
         for (i, c) in self.cells.iter().enumerate() {
-            change[i] += c.source * dt;
+            change[i] += c.source.max(0.) * dt;
             for (axis, j) in [i + 1, i + self.size].into_iter().enumerate() {
                 if j >= self.cells.len() || (axis == 0 && j.is_multiple_of(self.size)) {
                     continue;
@@ -294,8 +365,80 @@ impl Terrain {
             }
         }
         for (c, d) in self.cells.iter_mut().zip(change) {
-            c.depth = (c.depth + d).clamp(0., 1000.);
+            c.depth = (c.depth + d + c.source.min(0.) * dt).clamp(0., 1000.);
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegionEdit {
+    x: f32,
+    z: f32,
+    #[serde(default)]
+    radius: f32,
+    height: Option<f32>,
+    raise: Option<f32>,
+    material: Option<String>,
+    replace: Option<String>,
+    depth: Option<f32>,
+    source: Option<f32>,
+    density: Option<f32>,
+    drag: Option<f32>,
+}
+impl Terrain {
+    // The caller owns a private transaction copy until scene validation succeeds.
+    pub(crate) fn edit_region(&mut self, value: &serde_json::Value) -> Result<(), String> {
+        let edit: RegionEdit = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let index = self
+            .index(edit.x, edit.z)
+            .ok_or("terrain location outside field")?;
+        if !(0.0..=self.span * 2.).contains(&edit.radius) {
+            return Err("invalid terrain radius".into());
+        }
+        let resolve = |name: &String| {
+            self.palette
+                .iter()
+                .position(|g| g.name == *name)
+                .filter(|i| *i != WATER)
+                .and_then(|i| u32::try_from(i).ok())
+                .ok_or_else(|| format!("unknown ground material {name}"))
+        };
+        let layer = edit.material.as_ref().map(resolve).transpose()?;
+        let filter = edit.replace.as_ref().map(resolve).transpose()?;
+        if filter.is_some() && layer.is_none() {
+            return Err("replace requires a material".into());
+        }
+        let dx = self.spacing();
+        self.density = edit.density.unwrap_or(self.density);
+        self.drag = edit.drag.unwrap_or(self.drag);
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            let x = (grid_number(i % self.size) + 0.5) * dx - self.span * 0.5;
+            let z = (grid_number(i / self.size) + 0.5) * dx - self.span * 0.5;
+            if (i != index && (x - edit.x).hypot(z - edit.z) > edit.radius)
+                || filter.is_some_and(|f| c.ground != f)
+            {
+                continue;
+            }
+            c.height = edit.height.unwrap_or(c.height) + edit.raise.unwrap_or_default();
+            c.ground = layer.unwrap_or(c.ground);
+            c.depth = edit.depth.unwrap_or(c.depth);
+            c.source = edit.source.unwrap_or(c.source);
+        }
+        Ok(())
+    }
+    pub(crate) fn sample_region(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let edit: RegionEdit = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let i = self
+            .index(edit.x, edit.z)
+            .ok_or("terrain location outside field")?;
+        let c = self.cells[i];
+        Ok(
+            serde_json::json!({"height":c.height,"material":self.palette[c.ground as usize].name,"depth":c.depth,"source":c.source,"velocity":self.current(i).to_array(),"density":self.density,"drag":self.drag}),
+        )
     }
 }
 #[cfg(test)]
@@ -335,5 +478,52 @@ mod wave_tests {
         t.spray = false;
         t.advance(1. / 240., displaced);
         assert!(t.particles.is_empty());
+    }
+}
+
+fn is_unit(v: &f32) -> bool {
+    v.to_bits() == unit().to_bits()
+}
+
+fn is_legacy_span(v: &f32) -> bool {
+    v.to_bits() == legacy_span().to_bits()
+}
+
+fn is_default_drag(v: &f32) -> bool {
+    v.to_bits() == default_drag().to_bits()
+}
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    #[test]
+    fn terrain_legacy_defaults_and_large_palette_round_trip() {
+        let mut t = Terrain::default();
+        t.palette.truncate(20);
+        for g in &mut t.palette {
+            g.friction = 1.;
+        }
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(!json.contains("friction") && !json.contains("span"));
+        assert_eq!(serde_json::from_str::<Terrain>(&json).unwrap(), t);
+        t.span = 512.;
+        t.palette.resize(300, t.palette[0].clone());
+        t.cells[0].ground = 299;
+        assert!(t.valid());
+        assert_eq!(t.index(-256., -256.), Some(0));
+        assert_eq!(t.index(256., 0.), None);
+        assert_eq!(
+            serde_json::from_str::<Terrain>(&serde_json::to_string(&t).unwrap()).unwrap(),
+            t
+        );
+    }
+    #[test]
+    fn terrain_drains_never_create_negative_depth() {
+        let mut t = Terrain::default();
+        for c in &mut t.cells {
+            c.depth = 0.01;
+            c.source = -1.;
+        }
+        t.advance(0.02, vec![0.; 1024]);
+        assert!(t.valid() && t.cells.iter().all(|c| c.depth <= f32::EPSILON));
     }
 }

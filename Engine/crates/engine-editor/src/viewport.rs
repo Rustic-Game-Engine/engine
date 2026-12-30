@@ -174,7 +174,7 @@ pub fn pick_meshes(ray: WorldRay, meshes: &[PickMesh]) -> Option<EntityId> {
     picked
 }
 
-fn ray_triangle(ray: WorldRay, point_a: Vec3, point_b: Vec3, point_c: Vec3) -> Option<f32> {
+pub fn ray_triangle(ray: WorldRay, point_a: Vec3, point_b: Vec3, point_c: Vec3) -> Option<f32> {
     let edge1 = point_b - point_a;
     let edge2 = point_c - point_a;
     let cross_direction_edge = ray.direction.cross(edge2);

@@ -56,7 +56,7 @@ pub fn append_terrain(terrain: &Terrain, out: &mut Vec<ViewportMesh>) {
             continue;
         }
         for (i, c) in terrain.cells.iter().enumerate() {
-            let batch = &mut batches[usize::from(c.ground)];
+            let batch = &mut batches[c.ground as usize];
             let batch = std::sync::Arc::make_mut(&mut batch.geometry);
             let base = vertex_index(batch.vertices.len());
             for (a, b) in [(0, 0), (0, 1), (1, 1), (1, 0)] {
@@ -160,8 +160,8 @@ fn build_water(terrain: &Terrain, levels: &[f32], bed: &[f32], mesh: &mut Viewpo
                     };
                     let y = interpolate(levels);
                     let depth = (y - interpolate(bed)).max(0.);
-                    let px = (x as f32 + u) * terrain.spacing() - 16.;
-                    let pz = (z as f32 + v) * terrain.spacing() - 16.;
+                    let px = (x as f32 + u) * terrain.spacing() - terrain.span * 0.5;
+                    let pz = (z as f32 + v) * terrain.spacing() - terrain.span * 0.5;
                     let position = Vec3::new(px, y, pz) + terrain.wave(px, pz, depth);
                     ids[index] = vertex_index(mesh.vertices.len());
                     // Planar UVs are generated in the shader. Carry phase and optical depth.
@@ -263,7 +263,7 @@ fn terrain_batches(terrain: &Terrain) -> Vec<ViewportMesh> {
         .map(|(i, g)| {
             let key = u64::MAX - 100 - i as u64;
             let mut textures = g.surface.clone();
-            textures.terrain_layer = u8::try_from(i + 1).unwrap_or_default();
+            textures.terrain_layer = u8::try_from(i + 1).unwrap_or(1);
             ViewportMesh {
                 mesh_key: key,
                 instance_key: key,

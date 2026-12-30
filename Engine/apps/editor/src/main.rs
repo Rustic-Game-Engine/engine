@@ -170,6 +170,7 @@ struct EditorApp {
     preview_dirty: bool,
     camera: EditorCamera,
     viewport_extent: [u32; 2],
+    terrain: terrain::Workspace,
     gizmo: GizmoSettings,
     gizmo_drag: Option<GizmoDrag>,
     gizmo_widget: transform_widget::TransformWidget,
@@ -328,6 +329,7 @@ impl EditorApp {
             preview_dirty: false,
             camera: EditorCamera::default(),
             viewport_extent: [640, 480],
+            terrain: Default::default(),
             gizmo: GizmoSettings::default(),
             gizmo_drag: None,
             gizmo_widget: transform_widget::TransformWidget::default(),
@@ -413,6 +415,7 @@ impl EditorApp {
         self.effect_preview
             .update(&self.document, self.camera.position());
         let mut scene = viewport_scene(
+            self.terrain.pending.as_ref(),
             &self.document,
             self.camera,
             self.viewport_extent,
@@ -1349,6 +1352,11 @@ impl EditorApp {
         reason = "the compact native menu bar keeps its closely related command wiring together"
     )]
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        self.finish_terrain_input(ui);
+        if self.terrain.active {
+            egui::MenuBar::new().ui(ui, |ui| self.terrain.toolbar(ui));
+            return;
+        }
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui.button("Build Project…").clicked() {
@@ -1506,6 +1514,28 @@ impl EditorApp {
                 if transform_mode_button(ui, self.gizmo.operation, operation, label).clicked() {
                     self.gizmo.operation = operation;
                 }
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    self.play.is_none() && !self.document.is_read_only(),
+                    Icon::Mountain.button("Terrain"),
+                )
+                .on_hover_text("Edit terrain in the 3D viewport")
+                .clicked()
+            {
+                self.terrain.enter();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    self.play.is_none() && self.document.world().environment().terrain.is_some(),
+                    Icon::Activity.button("Terrain Test"),
+                )
+                .on_hover_text("Run the current scene with terrain physics")
+                .clicked()
+            {
+                self.start_play(PlayMode::Play);
             }
             ui.separator();
             ui.label(
@@ -1753,6 +1783,17 @@ impl eframe::App for EditorApp {
             self.update_close_requested = false;
         }
         egui::Panel::top("editor-toolbar").show(ui, |ui| self.top_bar(ui));
+        if std::mem::take(&mut self.terrain.focus) {
+            for tab in [EditorTab::Viewport3d, EditorTab::Inspector] {
+                let pane = self.dock.tiles.iter().find_map(|(id, tile)| {
+                    matches!(tile,egui_tiles::Tile::Pane(pane) if *pane==tab).then_some(*id)
+                });
+                if let Some(id) = pane {
+                    self.dock.set_visible(id, true);
+                    self.dock.make_active(|key, _| key == id);
+                }
+            }
+        }
         if self.detach_inspector {
             let selection = match self.document.selected() {
                 Some(id) => format!("Selected {id}"),
@@ -1796,6 +1837,7 @@ impl eframe::App for EditorApp {
             play_keys: BTreeSet::new(),
             camera: &mut self.camera,
             viewport_extent: &mut self.viewport_extent,
+            terrain: &mut self.terrain,
             gizmo: &mut self.gizmo,
             gizmo_drag: &mut self.gizmo_drag,
             gizmo_widget: &mut self.gizmo_widget,
@@ -1846,6 +1888,7 @@ struct EditorViewer<'a> {
     play_keys: BTreeSet<String>,
     camera: &'a mut EditorCamera,
     viewport_extent: &'a mut [u32; 2],
+    terrain: &'a mut terrain::Workspace,
     gizmo: &'a mut GizmoSettings,
     gizmo_drag: &'a mut Option<GizmoDrag>,
     gizmo_widget: &'a mut transform_widget::TransformWidget,
@@ -1959,7 +2002,7 @@ impl EditorViewer<'_> {
             if self.playing {
                 ui.label("Game view · Active scene camera");
             }
-            if !is_2d && !self.playing {
+            if !is_2d && !self.playing && !self.terrain.active {
                 ui.selectable_value(&mut self.gizmo.space, GizmoSpace::World, "World");
                 ui.selectable_value(&mut self.gizmo.space, GizmoSpace::Local, "Local");
                 ui.checkbox(&mut self.gizmo.snapping, "Snap");
@@ -2057,10 +2100,15 @@ impl EditorViewer<'_> {
             }
             self.play_viewport_input(ui, &response);
         } else if !is_2d {
-            let had_gizmo_press = self.gizmo_widget.owns_primary_press();
-            self.gizmo_overlay(ui, &response);
-            if !had_gizmo_press && !self.gizmo_widget.owns_primary_press() {
+            if self.terrain.active {
                 self.viewport_input(ui, &response);
+                self.terrain_input(ui, &response);
+            } else {
+                let had_gizmo_press = self.gizmo_widget.owns_primary_press();
+                self.gizmo_overlay(ui, &response);
+                if !had_gizmo_press && !self.gizmo_widget.owns_primary_press() {
+                    self.viewport_input(ui, &response);
+                }
             }
         }
         if !is_2d
@@ -2360,7 +2408,7 @@ impl EditorViewer<'_> {
         }
         let look_drag = viewport_pointer::dragged(response, egui::PointerButton::Secondary);
         let primary_drag = viewport_pointer::dragged(response, egui::PointerButton::Primary);
-        if look_drag || (primary_drag && self.gizmo_drag.is_none()) {
+        if look_drag || (primary_drag && !self.terrain.active && self.gizmo_drag.is_none()) {
             self.camera
                 .look(Vec2::new(pointer_delta.x, pointer_delta.y));
             self.request_preview = true;
@@ -2400,7 +2448,8 @@ impl EditorViewer<'_> {
                 ui.ctx().request_repaint();
             }
         }
-        if response.clicked_by(egui::PointerButton::Primary)
+        if !self.terrain.active
+            && response.clicked_by(egui::PointerButton::Primary)
             && let Some(position) = response.interact_pointer_pos()
         {
             let pixel = Vec2::new(
@@ -2568,6 +2617,19 @@ impl EditorViewer<'_> {
         reason = "scene tree toolbar and recursive hierarchy share the current selection"
     )]
     fn scene_tree(&mut self, ui: &mut egui::Ui) {
+        if self.document.world().environment().terrain.is_some()
+            && ui
+                .add_enabled(
+                    !self.playing && !self.document.is_read_only(),
+                    Icon::Mountain
+                        .button("Terrain")
+                        .selected(self.terrain.active),
+                )
+                .on_hover_text("Open terrain tools")
+                .clicked()
+        {
+            self.terrain.enter();
+        }
         let snapshots = self.document.entity_snapshots();
         let entity_count = snapshots.as_ref().map_or(0, Vec::len);
         let selected_folder = selected_scene_folder(self.document);
@@ -3201,6 +3263,10 @@ impl EditorViewer<'_> {
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
+        if self.terrain.active {
+            egui::ScrollArea::vertical().show(ui, |ui| self.terrain_editor(ui));
+            return;
+        }
         if self.ui_designer.properties_active {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 self.ui_designer
@@ -3552,9 +3618,6 @@ impl EditorViewer<'_> {
         ui.heading(entry.name());
         ui.add_enabled_ui(!self.document.is_read_only(), |ui| match entry {
             EnvironmentEntry::Environment => {
-                ui.collapsing("Terrain editor", |ui| {
-                    self.terrain_editor(ui, &mut env.terrain);
-                });
                 Self::environment_settings(ui, &mut env);
             }
             EnvironmentEntry::Sky => self.sky_inspector(ui, &mut env),
@@ -4308,6 +4371,7 @@ fn panel_visibility_menu(
     reason = "extract primitive and imported geometry under one authored camera and material contract"
 )]
 fn viewport_scene(
+    preview_terrain: Option<&engine_world::terrain::Terrain>,
     document: &AuthoringDocument,
     camera: EditorCamera,
     extent: [u32; 2],
@@ -4388,7 +4452,7 @@ fn viewport_scene(
             });
         }
     }
-    if let Some(t) = &document.world().environment().terrain {
+    if let Some(t) = preview_terrain.or(document.world().environment().terrain.as_ref()) {
         renderer_wgpu::append_terrain(t, &mut meshes);
     }
     geometry_cache.finish_frame();
@@ -6832,6 +6896,7 @@ mod explorer_tests {
             play_keys: BTreeSet::new(),
             camera: &mut EditorCamera::default(),
             viewport_extent: &mut [640, 480],
+            terrain: &mut terrain::Workspace::default(),
             gizmo: &mut GizmoSettings::default(),
             gizmo_drag: &mut None,
             gizmo_widget: &mut transform_widget::TransformWidget::default(),
@@ -7011,6 +7076,7 @@ mod explorer_tests {
             play_keys: BTreeSet::new(),
             camera: &mut EditorCamera::default(),
             viewport_extent: &mut [640, 480],
+            terrain: &mut terrain::Workspace::default(),
             gizmo: &mut GizmoSettings::default(),
             gizmo_drag: &mut None,
             gizmo_widget: &mut transform_widget::TransformWidget::default(),
@@ -7113,6 +7179,7 @@ mod explorer_tests {
             play_keys: BTreeSet::new(),
             camera: &mut EditorCamera::default(),
             viewport_extent: &mut [640, 480],
+            terrain: &mut terrain::Workspace::default(),
             gizmo: &mut GizmoSettings::default(),
             gizmo_drag: &mut None,
             gizmo_widget: &mut transform_widget::TransformWidget::default(),
@@ -7456,6 +7523,7 @@ mod explorer_tests {
                 play_keys: BTreeSet::new(),
                 camera: &mut EditorCamera::default(),
                 viewport_extent: &mut [640, 480],
+                terrain: &mut terrain::Workspace::default(),
                 gizmo: &mut GizmoSettings::default(),
                 gizmo_drag: &mut None,
                 gizmo_widget: &mut transform_widget::TransformWidget::default(),

@@ -2,14 +2,33 @@
 
 ## Make a lake
 
-1. Stop Play in a writable 3D scene. In **Scene Explorer**, select **Environment**. Open **Properties → Terrain editor → Create terrain**. The square covers 32 metres centered at the world origin. It works independently of **Enable custom environment**.
-2. Choose **Lower**, radius 7 m and amount 2 m. Click the center of the map. The ground slopes down into a basin. The map runs left to right along +X and top to bottom along +Z. Hover for height, depth and inflow.
-3. Choose **Water**, radius 5 m and amount 1 m. Click the same center. The amount sets depth above each cell's ground. Choose **Source**, radius 1 m and inflow 0.2 m/s. Click near the rim. Press **Play** with a camera looking at the basin. The inflow travels downhill and accumulates in low spots. Stop Play to restore the authored depths.
-4. Use **Source** with zero inflow to switch off a spring while keeping the water. **Drain** clears depth and inflow together. **Flatten** sets an absolute elevation. **Raise** and **Lower** use a soft circular brush. Save the scene to keep edits. Each click can be undone.
+1. Stop Play in a writable 3D scene. Choose **Terrain** beside Scale. The toolbar switches to terrain tools. On narrow screens open **Tools**. The Inspector contains the brush, materials and settings. Drag its tab to dock it elsewhere. Select a tool again to reopen its brush controls.
+2. Choose **Subtract**, set radius to 7 m and strength to 0.2. Click near the origin in the 3D viewport to lower the ground. The first stroke creates a square field centered at the origin. If the brush is missing, point the camera down toward the origin. Right-drag to look, middle-drag to orbit and scroll to zoom.
+3. Choose **Water**, set radius to 5 m and depth to 1 m. Paint the basin. Choose **Source**, radius 1 m and rate 0.2 m/s. Click near the rim. Choose **Exit**, then **Terrain Test** to play the scene with a camera looking at the basin. Water flows downhill. Stop Play to return to the authored depths.
+4. Reopen **Terrain**. Paint a zero-rate source to stop inflow. **Drain** continuously removes water at the chosen rate in Play. **Remove water** clears depth and rate immediately. Water density scales lift and water drag controls how fast objects follow the current.
 
-Under **Surface**, choose one of 19 ground types or Water. **Paint** changes the ground under the water. **Edit surface** changes that entry everywhere. Rename it, change its tint, roughness or tile scale, or browse for a base image, normal map and roughness map. The built-in surfaces use procedural patterns and tints. For photographic detail, supply seamless images. Imported images are copied into project assets as needed.
+Hold the primary button to repeat a brush. Brackets resize it. Hold Shift to smooth, Ctrl to reverse raising or lowering and Alt to sample ground material and elevation. Escape cancels a stroke or exits. Ctrl+Z and Ctrl+Y undo and redo completed strokes. Exit and save the scene to keep edits.
 
-**Fidelity** resamples the whole grid between 16² and 128² cells. Set this before detailed painting because lowering it loses detail and can change the volume of small ponds. High resolution costs more CPU and GPU time. **Water waves** controls amplitude, wavelength and travel speed. Set amplitude to zero to isolate disturbances from objects. For short waves, increase fidelity so several cells cover one wavelength.
+## Generate and paint
+
+Choose **Select** and drag a rectangle to restrict editing. Use **Generate** to set seed, frequency, amplitude and elevation. Select a ground material, then click **Generate** in the Inspector. This resets water and ground in the rectangle or across the entire field without a selection. **Clear region** restores flat dry grass. Clear the selection to resume unrestricted editing.
+
+**Paint** changes ground without changing height. **Replace** affects only the source material chosen in the Inspector. New fields include 24 ground materials with embedded 512 px Poly Haven CC0 color, normal and roughness maps, plus Water. Existing fields retain their saved palettes. **Duplicate material** creates a scene-local copy. In **Material Editor**, adjust friction, tint or tile scale and use **Browse** to import a texture. Changes affect all cells sharing the entry.
+
+**Settings** changes span and fidelity. Span stretches the grid from 1 to 4,096 metres. Fidelity resamples it between 16² and 128² cells. Set these before painting because resizing can change pond volume and lose detail. The field supports one ground height per location. Caves, overhangs and stacked water layers are unsupported.
+
+## Change a region during Play
+
+Attach a JavaScript scene startup script. Run the following inside its Start callback. Look at the origin in Play. The call creates a sandy pool and returns the center cell.
+
+```js
+const result = Game.scene.setEnvironment({
+  terrain_edit: {x: 0, z: 0, radius: 3, height: -1, material: "Sand", depth: 1, source: 0.1}
+});
+print(result.terrain_sample.material);
+```
+
+Use world X and Z in metres. An omitted radius targets one cell. Use `raise` for relative height changes, `replace` to restrict changes to a named ground material and negative `source` for a drain. Optional `density` and `drag` affect all water. Passing only coordinates samples height, material, water depth, source rate and velocity. This creates a default field if none exists. An out-of-bounds center or an unknown ground name rejects the update. Changes in Play end when you stop.
 
 ## Tune the water surface
 

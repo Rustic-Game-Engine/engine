@@ -1345,10 +1345,7 @@ impl GameplayHost for RuntimeHost {
                     .apply_commands(&[WorldCommand::SetEnvironment(environment)])
                     .map_err(|e| e.to_string())?;
             }
-            return world
-                .environment()
-                .settings_json()
-                .map_err(|e| e.to_string());
+            return world.environment().settings_after_edit(&query["settings"]);
         }
         if op == "operation_state" {
             let context = self.gameplay.lock().map_err(|_| "gameplay lock poisoned")?;

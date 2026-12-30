@@ -17,6 +17,7 @@ mod webgl_compat;
 pub use probe_capture::ReflectionProbeReadback;
 mod sky;
 mod terrain;
+pub mod terrain_maps;
 pub use terrain::append_terrain;
 mod sprites;
 mod surface;

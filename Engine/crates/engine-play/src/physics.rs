@@ -497,6 +497,7 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
         let mut moment = Vec3::ZERO;
         let mut current = Vec3::ZERO;
         let mut floor = f32::NEG_INFINITY;
+        let mut friction = 1.;
         for z in axis(lo.z)..=axis(hi.z) {
             for x in axis(lo.x)..=axis(hi.x) {
                 let i = z * t.size + x;
@@ -510,7 +511,10 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
                     continue;
                 }
                 let c = t.cells[i];
-                floor = floor.max(c.height);
+                if c.height > floor {
+                    floor = c.height;
+                    friction = t.palette[c.ground as usize].friction;
+                }
                 if c.depth <= 0.0001 {
                     continue;
                 }
@@ -531,17 +535,18 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
         if b.solid && floor > lo.y {
             b.center.y = floor + half.y;
             b.velocity.y = b.velocity.y.max(-GRAVITY * dt);
-            let drag = (b.friction * dt * 9.81).min(1.);
+            let drag = (b.friction * friction * dt * 9.81).min(1.);
             b.velocity.x *= 1. - drag;
             b.velocity.z *= 1. - drag;
         }
         // One mass unit is the mass of a cubic metre of water.
-        let lift = (-GRAVITY * b.buoyancy / b.weight).min(10000.);
+        let lift = (-GRAVITY * t.density * b.buoyancy / b.weight).min(10000.);
         let fraction = (volume / (8. * half.x * half.y * half.z).max(1e-6)).min(1.);
         b.velocity.y += (lift * volume).min(500.) * dt;
-        b.velocity = b
-            .velocity
-            .lerp(current / volume.max(1e-6), 1. - (-3. * fraction * dt).exp());
+        b.velocity = b.velocity.lerp(
+            current / volume.max(1e-6),
+            1. - (-t.drag * fraction * dt).exp(),
+        );
         let torque = moment.cross(Vec3::Y * lift);
         b.spin = ((b.spin + torque * dt * 3. / half.length_squared().max(0.01))
             * (-dt * (0.5 + 4. * fraction)).exp())
