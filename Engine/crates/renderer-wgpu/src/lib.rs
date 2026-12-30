@@ -349,7 +349,7 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     var color = uniforms.color;
     let terrain_dx=dpdx(input.world_position);
     let terrain_dy=dpdy(input.world_position);
-    if surface.mask.y>0u && surface.mask.y!=20u && has_map(0u) {
+    if surface.mask.y>0u && surface.mask.y!=20u && surface.factors.z>0.5 && has_map(0u) {
         color*=surface.base_color * terrain_color(input.world_position,geometric,terrain_dx,terrain_dy);
     } else if surface.mask.y>0u || uniforms.effect.z>0.5 {
         color*=surface.base_color * sample_map(0u, input.uv, vec4<f32>(1.0));

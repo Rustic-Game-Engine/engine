@@ -225,7 +225,7 @@ fn upload(
             height: size[1],
             depth_or_array_layers: (32 - mask.leading_zeros()).max(2),
         },
-        mip_level_count: if material.terrain_layer != 0 {
+        mip_level_count: if material.terrain_layer != 0 && material.pbr {
             size[0].max(size[1]).ilog2() + 1
         } else {
             1
@@ -280,7 +280,11 @@ fn upload(
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        anisotropy_clamp: if material.terrain_layer != 0 { 4 } else { 1 },
+        anisotropy_clamp: if material.terrain_layer != 0 && material.pbr {
+            4
+        } else {
+            1
+        },
         ..Default::default()
     });
     let (roughness, metallic) = presets::factors(material.preset);
