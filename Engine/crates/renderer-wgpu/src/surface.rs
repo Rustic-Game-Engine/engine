@@ -1,5 +1,6 @@
 //! Persistent half-float texture arrays. Color maps decode to linear light;
 //! scalar and normal maps retain their raw channels. HDR keeps values above one.
+mod ground;
 mod presets;
 use super::*;
 use engine_world::{SurfaceTextures, TextureMap};
@@ -185,7 +186,15 @@ fn upload(
         256 | 512 | 1024 | 2048 => u32::from(material.terrain_resolution),
         _ => 1024,
     };
+    let bundled = ground::bundled(material);
     for (i, kind) in TextureMap::ALL.iter().enumerate() {
+        if bundled {
+            if material.maps.contains_key(kind) {
+                mask |= 1 << i;
+            }
+            size = [cap, cap];
+            continue;
+        }
         let image = if let Some(path) = material.maps.get(kind) {
             let high;
             let path = if cap > 512
@@ -246,10 +255,17 @@ fn upload(
         },
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
+        format: if bundled {
+            wgpu::TextureFormat::Rgba8Unorm
+        } else {
+            wgpu::TextureFormat::Rgba16Float
+        },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    if bundled {
+        ground::upload(queue, &texture, material)?;
+    }
     for (i, image) in images {
         upload_image(queue, &texture, &image, size, u32::try_from(i).unwrap_or(0));
     }
