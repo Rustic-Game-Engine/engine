@@ -309,10 +309,11 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     let geometric = normalize(input.normal);
     let face_direction = select(-1.0, 1.0, front_facing);
     var n = mapped_normal(input.uv, geometric, input.world_position, 1u) * face_direction;
+    let base_sample = sample_map(0u, input.uv, vec4<f32>(1.0));
     if surface.mask.y==0u && has_map(0u) && uniforms.effect.z<0.5 {
-        // Legacy color patterns now provide relief without tinting the object.
+        // Both custom images and generated patterns supply relief.
         let step=1./vec2<f32>(textureDimensions(maps));
-        let h=sample_map(0u,input.uv,vec4<f32>(0)).rgb;
+        let h=base_sample.rgb;
         let dhx=sample_map(0u,input.uv+vec2<f32>(step.x,0),vec4<f32>(0)).rgb-h;
         let dhy=sample_map(0u,input.uv+vec2<f32>(0,step.y),vec4<f32>(0)).rgb-h;
         let tangent=normalize(cross(n,select(vec3<f32>(0,1,0),vec3<f32>(1,0,0),abs(n.y)>0.95)));
@@ -326,10 +327,12 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     }
     let coat_n = mapped_normal(input.uv, geometric, input.world_position, 9u) * face_direction;
     if uniforms.lighting.y > 0.5 { return vec4<f32>(display_radiance(uniforms.color.rgb),uniforms.color.a); }
-    // Preserve object albedo. Terrain and visual effects author their own pigment.
+    // Only generated patterns modulate object color. Imported RGB stays relief-only.
     var color = uniforms.color;
     if surface.mask.y>0u || uniforms.effect.z>0.5 {
-        color*=surface.base_color * sample_map(0u, input.uv, vec4<f32>(1.0));
+        color*=surface.base_color * base_sample;
+    } else if surface.mask.z != 0u {
+        color = vec4<f32>(color.rgb * base_sample.r, color.a);
     }
     if surface.overlay_color.a > 0.0 {
         let overlay = textureSampleLevel(image_texture, map_sampler, input.overlay_uv, 0.0);

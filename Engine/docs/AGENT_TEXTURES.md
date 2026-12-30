@@ -6,7 +6,7 @@ Use the editor's **+ Add → Texture** for a single image with tint, transparenc
 
 ## Choose a built-in texture
 
-For a built-in texture, call `texture_update` with just `{"entity_id":"<mesh-or-primitive-id>","preset":"Brick"}`. Use the exact preset name from the tool schema. Check `resolved_textures.preset` with `texture_inspect`, then call `scene_save`. Use `Plastic` to restore the default. Base Color maps and opaque Texture images can hide the pattern.
+For a built-in texture, call `texture_update` with just `{"entity_id":"<mesh-or-primitive-id>","preset":"Brick"}`. Use the exact preset name from the tool schema. Check `resolved_textures.preset` with `texture_inspect`, then call `scene_save`. Use `Plastic` to restore the default. All 20 presets generate a pattern tinted by the parent object color and a matching roughness map. Change the parent color to recolor the pattern. Generated maps have no file paths in `maps`. Base Color maps and opaque Texture images can hide the pattern. Check for a Roughness map, packed ORM or scalar roughness override if the preset finish is missing.
 
 ## Setup
 
