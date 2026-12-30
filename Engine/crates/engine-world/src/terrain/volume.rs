@@ -169,6 +169,19 @@ impl Volume {
     }
     /// Stamp a bounded brush. Evaluate neighbours against a single pre-stroke snapshot.
     pub fn stamp(&mut self, center: Vec3, radius: f32, cube: bool, op: Operation) {
+        self.stamp_filtered(center, radius, op, |delta| {
+            cube || delta.length() <= radius.max(0.87)
+        });
+    }
+
+    /// Apply a user-defined shape inside a bounded box. Coordinates are relative to its center.
+    pub fn stamp_filtered(
+        &mut self,
+        center: Vec3,
+        radius: f32,
+        op: Operation,
+        contains: impl Fn(Vec3) -> bool,
+    ) {
         if !center.is_finite()
             || center.abs().max_element() > 799_900.
             || !(0.0..=32.).contains(&radius)
@@ -184,12 +197,7 @@ impl Volume {
                 for x in lo.x..=hi.x {
                     let point = IVec3::new(x, y, z);
                     let delta = point.as_vec3() + 0.5 - center;
-                    if (if cube {
-                        delta.abs().max_element()
-                    } else {
-                        delta.length()
-                    }) > radius
-                    {
+                    if delta.abs().max_element() > radius || !contains(delta) {
                         continue;
                     }
                     let value = self.edited(point, op);

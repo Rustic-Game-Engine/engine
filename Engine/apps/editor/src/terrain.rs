@@ -1,3 +1,5 @@
+mod library;
+mod shape;
 use super::{EditorApp, EditorViewer, Icon, Severity, Vec2, Vec3, WorldRay, egui};
 use Tool::{
     Add, Drain, Erode, Fill, Flatten, Generate, Grow, Hollow, Lower, Noise, Paint, Raise, Remove,
@@ -135,6 +137,8 @@ struct Brush {
     volume: bool,
     offset: f32,
     square: bool,
+    solid: shape::Stamp,
+    spacing: f32,
     seed: u16,
     frequency: f32,
     octaves: u8,
@@ -155,6 +159,8 @@ impl Default for Brush {
             volume: false,
             offset: 0.,
             square: false,
+            solid: shape::Stamp::default(),
+            spacing: 0.5,
             seed: 42,
             frequency: 0.25,
             octaves: 4,
@@ -178,7 +184,7 @@ pub(super) struct Workspace {
     region: Option<[Vec3; 2]>,
     clipboard: Option<Clipboard>,
     placement: Option<bool>,
-    search: String,
+    browser: library::Browser,
     materials: bool,
     settings: bool,
     panel: bool,
@@ -206,7 +212,7 @@ impl Workspace {
         let b = &self.brush;
         let start = self.last.unwrap_or(p);
         let delta = p - start;
-        let steps = (delta.length() / (radius * 0.5))
+        let steps = (delta.length() / (radius * b.spacing))
             .ceil()
             .to_u16()
             .unwrap_or(1)
@@ -214,9 +220,16 @@ impl Workspace {
         for j in 1..=steps {
             let location = start.lerp(p, f32::from(j) / f32::from(steps));
             if let Some(op) = b.volume_operation(tool) {
-                if inside(location, self.region) {
-                    t.volume.stamp(location, radius, b.square, op);
-                }
+                let origin = b.solid.center(location);
+                let inverse = b.solid.transform(radius).inverse();
+                t.volume
+                    .stamp_filtered(origin, radius * std::f32::consts::SQRT_2, op, |delta| {
+                        let v = inverse * delta;
+                        inside(origin + delta, self.region)
+                            && b.solid
+                                .profile(v.x, v.z)
+                                .is_some_and(|(lo, hi)| v.y >= lo && v.y <= hi)
+                    });
             } else {
                 b.stamp(t, location, tool, self.region);
             }
@@ -404,10 +417,10 @@ impl Brush {
         } else {
             super::ray_ground_intersection(ray)?
         };
-        Some(p + Vec3::Y * self.offset)
+        Some(self.solid.center(p + Vec3::Y * self.offset))
     }
     fn effective_tool(&self, mods: egui::Modifiers) -> Tool {
-        if mods.shift {
+        if mods.shift && !matches!(self.tool, Generate | Select) {
             Smooth
         } else if mods.ctrl {
             match self.tool {
@@ -442,38 +455,28 @@ impl Brush {
             _ => ui.visuals().selection.bg_fill,
         };
 
-        let points = (0..48_u16)
-            .map(|j| {
-                let (s, c) = (f32::from(j) * std::f32::consts::TAU / 48.).sin_cos();
-                let scale = if self.square {
-                    s.abs().max(c.abs())
-                } else {
-                    1.
-                };
-                project(p + Vec3::new(s, 0., c) * radius / scale)
-            })
-            .collect();
         let painter = ui.painter_at(rect);
-        painter.add(egui::Shape::convex_polygon(
-            points,
-            color.gamma_multiply(0.22),
-            egui::Stroke::new(2., color),
-        ));
         if self.volume_operation(tool).is_some() {
-            for axis in [Vec3::X, Vec3::Z] {
-                let path = (0..48_u16)
-                    .map(|j| {
-                        let (s, c) = (f32::from(j) * std::f32::consts::TAU / 48.).sin_cos();
-                        let scale = if self.square {
-                            s.abs().max(c.abs())
-                        } else {
-                            1.
-                        };
-                        project(p + (axis * s + Vec3::Y * c) * radius / scale)
-                    })
-                    .collect();
-                painter.add(egui::Shape::closed_line(path, egui::Stroke::new(1., color)));
-            }
+            self.solid
+                .preview(&painter, |offset| project(p + offset), color, radius);
+        } else {
+            let points = (0..48_u16)
+                .map(|j| {
+                    let (s, c) = (f32::from(j) * std::f32::consts::TAU / 48.).sin_cos();
+                    let scale = if self.square {
+                        s.abs().max(c.abs())
+                    } else {
+                        1.
+                    };
+                    project(p + Vec3::new(s, 0., c) * radius / scale)
+                })
+                .collect();
+
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                color.gamma_multiply(0.22),
+                egui::Stroke::new(2., color),
+            ));
         }
         if let Some([a, d]) = region {
             painter.add(egui::Shape::closed_line(
@@ -776,15 +779,14 @@ impl EditorViewer<'_> {
         if solid {
             ui.selectable_value(&mut b.tool, Hollow, "Hollow");
             ui.add(egui::Slider::new(&mut b.offset, -32.0..=32.).text("Height offset"));
+            b.solid.controls(ui);
+        } else {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut b.square, false, "Circle");
+                ui.selectable_value(&mut b.square, true, "Square");
+            });
         }
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut b.square,
-                false,
-                if solid { "Sphere" } else { "Circle" },
-            );
-            ui.selectable_value(&mut b.square, true, if solid { "Cube" } else { "Square" });
-        });
+        ui.add(egui::Slider::new(&mut b.spacing, 0.1..=1.).text("Stroke spacing"));
         ui.add(
             egui::Slider::new(&mut b.radius, if solid { 0.87..=16. } else { 0.25..=256. })
                 .logarithmic(true)
@@ -924,7 +926,7 @@ impl EditorViewer<'_> {
             });
         }
         if w.materials {
-            let index = Self::library(w, ui, terrain);
+            let index = Self::library(w, ui, terrain, self.project_root);
             self.material_controls(ui, terrain, index);
         }
         if self.terrain.pending.is_none()
@@ -939,27 +941,19 @@ impl EditorViewer<'_> {
         }
     }
 
-    fn library(w: &mut Workspace, ui: &mut egui::Ui, terrain: &mut Terrain) -> usize {
+    fn library(
+        w: &mut Workspace,
+        ui: &mut egui::Ui,
+        terrain: &mut Terrain,
+        root: &std::path::Path,
+    ) -> usize {
         let b = &mut w.brush;
         ui.heading("Terrain Materials");
-        ui.add(egui::TextEdit::singleline(&mut w.search).hint_text("Search materials…"));
+        w.browser.filters(ui);
         ui.horizontal_wrapped(|ui| {
-            for (i, g) in terrain.palette.iter().enumerate() {
-                if !g.name.to_lowercase().contains(&w.search.to_lowercase()) {
-                    continue;
-                }
-                let image = g
-                    .surface
-                    .maps
-                    .get(&TextureMap::BaseColor)
-                    .and_then(|path| {
-                        renderer_wgpu::terrain_maps::embedded(path)
-                            .map(|bytes| egui::Image::from_bytes(format!("bytes://{path}"), bytes))
-                    })
-                    .map_or_else(
-                        || Icon::Droplet.image(ui.visuals().text_color(), 40.),
-                        |im| im.fit_to_exact_size(egui::Vec2::splat(44.)),
-                    );
+            for i in w.browser.entries(terrain) {
+                let g = &terrain.palette[i];
+                let image = w.browser.thumbnail(ui, root, g, i);
                 if ui
                     .add(
                         egui::Button::image_and_text(image, &g.name).selected(if i == WATER {
@@ -970,6 +964,7 @@ impl EditorViewer<'_> {
                     )
                     .clicked()
                 {
+                    w.browser.record(i);
                     if i == WATER {
                         b.tool = Water;
                         w.panel = true;
@@ -992,6 +987,16 @@ impl EditorViewer<'_> {
             copy.name = format!("{} copy", copy.name.chars().take(58).collect::<String>());
             b.layer = terrain.palette.len();
             terrain.palette.push(copy);
+            w.browser.record(b.layer);
+            return b.layer;
+        }
+        if let Some(next) = w.browser.actions(ui, root, terrain, index) {
+            b.layer = next;
+            if index == WATER {
+                b.tool = Paint;
+            }
+            w.browser.record(next);
+            return next;
         }
         index
     }

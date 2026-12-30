@@ -14,7 +14,7 @@ kuchikiki = "0.8.9-speedreader"
 egui_tiles.workspace = true
 egui-snarl.workspace = true
 transform-gizmo-egui.workspace = true
-egui_extras.workspace = true
+egui_extras = { workspace = true, features = ["file"] }
 eframe.workspace = true
 engine-assets = { path = "../../crates/engine-assets", version = "0.1.0" }
 engine-core = { path = "../../crates/engine-core", version = "0.1.0" }
