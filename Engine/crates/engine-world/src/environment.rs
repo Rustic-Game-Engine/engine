@@ -666,6 +666,9 @@ mod terrain_api_tests {
             lake.patched_settings(&json!({"terrain_edit":{"x":0,"z":0,"depth":-1}}))
                 .is_err()
         );
-        assert_eq!(lake.terrain.unwrap().cells[0], Default::default());
+        assert_eq!(
+            lake.terrain.unwrap().cells[0],
+            crate::terrain::Cell::default()
+        );
     }
 }

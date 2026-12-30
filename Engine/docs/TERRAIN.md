@@ -11,7 +11,9 @@ Hold the primary button to repeat a brush. Brackets resize it. Hold Shift to smo
 
 ## Generate and paint
 
-Choose **Select** and drag a rectangle to restrict editing. Use **Generate** to set seed, frequency, amplitude and elevation. Select a ground material, then click **Generate** in the Inspector. This resets water and ground in the rectangle or across the entire field without a selection. **Clear region** restores flat dry grass. Clear the selection to resume unrestricted editing.
+Choose **Select** and drag a rectangle to restrict editing. Choose **Move**, then click a destination in the viewport. To retain the original region, choose **Copy**, then **Paste** and click the new center. These operations include ground, water depth and source or drain rates. The editor keeps the rectangle inside the field. Copy again after changing resolution or material names.
+
+Use **Generate** to set seed, frequency, amplitude and elevation. **Random seed** changes the noise pattern. Octaves control the number of detail layers and roughness scales each successive layer. Enable **Fill below sea level** to add water to low areas. Select a ground material, then click **Generate** in the Inspector. This resets water and ground in the rectangle or across the entire field without a selection. **Clear region** restores flat dry grass. Clear the selection to resume unrestricted editing.
 
 **Paint** changes ground without changing height. **Replace** affects only the source material chosen in the Inspector. New fields include 24 ground materials with embedded 512 px Poly Haven CC0 color, normal and roughness maps, plus Water. Existing fields retain their saved palettes. **Duplicate material** creates a scene-local copy. In **Material Editor**, adjust friction, tint or tile scale and use **Browse** to import a texture. Changes affect all cells sharing the entry.
 

@@ -329,7 +329,7 @@ impl EditorApp {
             preview_dirty: false,
             camera: EditorCamera::default(),
             viewport_extent: [640, 480],
-            terrain: Default::default(),
+            terrain: terrain::Workspace::default(),
             gizmo: GizmoSettings::default(),
             gizmo_drag: None,
             gizmo_widget: transform_widget::TransformWidget::default(),
@@ -1347,6 +1347,20 @@ impl EditorApp {
         }
     }
 
+    fn show_toolbar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("editor-toolbar").show(ui, |ui| self.top_bar(ui));
+        if std::mem::take(&mut self.terrain.focus) {
+            for tab in [EditorTab::Viewport3d, EditorTab::Inspector] {
+                let pane = self.dock.tiles.iter().find_map(|(id, tile)| {
+                    matches!(tile,egui_tiles::Tile::Pane(pane) if *pane==tab).then_some(*id)
+                });
+                if let Some(id) = pane {
+                    self.dock.set_visible(id, true);
+                    self.dock.make_active(|key, _| key == id);
+                }
+            }
+        }
+    }
     #[allow(
         clippy::too_many_lines,
         reason = "the compact native menu bar keeps its closely related command wiring together"
@@ -1782,18 +1796,7 @@ impl eframe::App for EditorApp {
         if self.updates.take_cancellation() {
             self.update_close_requested = false;
         }
-        egui::Panel::top("editor-toolbar").show(ui, |ui| self.top_bar(ui));
-        if std::mem::take(&mut self.terrain.focus) {
-            for tab in [EditorTab::Viewport3d, EditorTab::Inspector] {
-                let pane = self.dock.tiles.iter().find_map(|(id, tile)| {
-                    matches!(tile,egui_tiles::Tile::Pane(pane) if *pane==tab).then_some(*id)
-                });
-                if let Some(id) = pane {
-                    self.dock.set_visible(id, true);
-                    self.dock.make_active(|key, _| key == id);
-                }
-            }
-        }
+        self.show_toolbar(ui);
         if self.detach_inspector {
             let selection = match self.document.selected() {
                 Some(id) => format!("Selected {id}"),

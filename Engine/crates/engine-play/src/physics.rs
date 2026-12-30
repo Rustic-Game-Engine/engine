@@ -541,15 +541,15 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
         }
         // One mass unit is the mass of a cubic metre of water.
         let lift = (-GRAVITY * t.density * b.buoyancy / b.weight).min(10000.);
-        let fraction = (volume / (8. * half.x * half.y * half.z).max(1e-6)).min(1.);
+        let submerged = (volume / (8. * half.x * half.y * half.z).max(1e-6)).min(1.);
         b.velocity.y += (lift * volume).min(500.) * dt;
         b.velocity = b.velocity.lerp(
             current / volume.max(1e-6),
-            1. - (-t.drag * fraction * dt).exp(),
+            1. - (-t.drag * submerged * dt).exp(),
         );
         let torque = moment.cross(Vec3::Y * lift);
         b.spin = ((b.spin + torque * dt * 3. / half.length_squared().max(0.01))
-            * (-dt * (0.5 + 4. * fraction)).exp())
+            * (-dt * (0.5 + 4. * submerged)).exp())
         .clamp_length_max(8.);
     }
     t.advance(dt, occupied);
@@ -858,6 +858,37 @@ mod tests {
         for _ in 0..count {
             physics.step(world, 1.0 / 60.0).unwrap();
         }
+    }
+
+    #[test]
+    fn terrain_density_controls_whether_the_same_cube_floats_or_sinks() {
+        let height = |density| {
+            let mut world = SceneWorld::new();
+            let mut terrain = engine_world::terrain::Terrain::default();
+            terrain.density = density;
+            terrain.amplitude = 0.;
+            for c in &mut terrain.cells {
+                c.depth = 2.;
+            }
+            world
+                .apply_commands(&[WorldCommand::SetEnvironment(
+                    engine_world::SceneEnvironment {
+                        terrain: Some(terrain),
+                        ..Default::default()
+                    },
+                )])
+                .unwrap();
+            let id = cube(&mut world, Vec3::Y * 1.5, false);
+            let mut value = world.part_attributes(id).unwrap();
+            value.weight = 1.;
+            world
+                .apply_commands(&[WorldCommand::SetPartAttributes { entity: id, value }])
+                .unwrap();
+            tick(&mut PhysicsWorld::default(), &mut world, 90);
+            world.local_transform(id).unwrap().translation.y
+        };
+        assert!(height(0.25) < 0.6);
+        assert!(height(2.) > 1.5);
     }
 
     #[test]

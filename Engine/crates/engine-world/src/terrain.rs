@@ -59,93 +59,96 @@ fn default_drag() -> f32 {
     3.
 }
 pub const WATER: usize = 19;
+fn default_palette() -> Vec<Ground> {
+    use crate::TextureMap::{BaseColor, Normal, Roughness};
+    // Keep water at the legacy shader slot. Old projects retain their serialized palette.
+    let mut names = [
+        "Grass",
+        "Leafy Grass",
+        "Mud",
+        "Dirt",
+        "Water",
+        "Sand",
+        "Rock",
+        "Slate",
+        "Granite",
+        "Limestone",
+        "Sandstone",
+        "Basalt",
+        "Gravel",
+        "Pebbles",
+        "Snow",
+        "Ice",
+        "Glacier",
+        "Clay",
+        "Moss",
+        "Cracked Lava",
+        "Asphalt",
+        "Concrete",
+        "Forest Floor",
+        "Dry Grass",
+        "Wet Sand",
+    ];
+    names.swap(4, WATER);
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(slot, name)| {
+            let i = match slot {
+                4 => WATER,
+                WATER => 4,
+                _ => slot,
+            };
+            let mut surface = crate::SurfaceTextures {
+                pbr: true,
+                emissive_strength: 0.,
+                uv_scale: [0.25; 2],
+                ..Default::default()
+            };
+            if slot == WATER {
+                surface.roughness = Some(0.08);
+            } else {
+                for (kind, suffix) in [
+                    (BaseColor, "diff"),
+                    (Normal, "nor_gl"),
+                    (Roughness, "rough"),
+                ] {
+                    surface
+                        .maps
+                        .insert(kind, format!("builtin/terrain/{i}_{suffix}.jpg"));
+                }
+                if i == 19 {
+                    surface.maps.insert(
+                        crate::TextureMap::Emissive,
+                        "builtin/terrain/19_emit.png".into(),
+                    );
+                    surface.emissive_strength = 5.;
+                }
+                surface.roughness = Some(match i {
+                    2 | 24 => 0.38,
+                    15 | 16 => 0.16,
+                    _ => 1.,
+                });
+            }
+            Ground {
+                name: name.into(),
+                friction: [
+                    1., 0.91, 0.42, 0.97, 0., 1.12, 1.2, 0.74, 0.82, 0.95, 1.09, 1.18, 1.05, 0.79,
+                    0.55, 0.04, 0.1, 0.68, 0.84, 1.24, 1.32, 1.21, 1.03, 0.98, 0.88,
+                ][i],
+                color: if slot == WATER {
+                    [0.015, 0.2, 0.28]
+                } else {
+                    [1.; 3]
+                },
+                surface,
+            }
+        })
+        .collect()
+}
 impl Default for Terrain {
     fn default() -> Self {
-        use crate::TextureMap::{BaseColor, Normal, Roughness};
-        // Keep water at the legacy shader slot. Old projects retain their serialized palette.
-        let mut names = [
-            "Grass",
-            "Leafy Grass",
-            "Mud",
-            "Dirt",
-            "Water",
-            "Sand",
-            "Rock",
-            "Slate",
-            "Granite",
-            "Limestone",
-            "Sandstone",
-            "Basalt",
-            "Gravel",
-            "Pebbles",
-            "Snow",
-            "Ice",
-            "Glacier",
-            "Clay",
-            "Moss",
-            "Cracked Lava",
-            "Asphalt",
-            "Concrete",
-            "Forest Floor",
-            "Dry Grass",
-            "Wet Sand",
-        ];
-        names.swap(4, WATER);
-        let palette = names
-            .into_iter()
-            .enumerate()
-            .map(|(slot, name)| {
-                let i = match slot {
-                    4 => WATER,
-                    WATER => 4,
-                    _ => slot,
-                };
-                let mut surface = crate::SurfaceTextures {
-                    pbr: true,
-                    emissive_strength: 0.,
-                    uv_scale: [0.25; 2],
-                    ..Default::default()
-                };
-                if slot != WATER {
-                    for (kind, suffix) in [
-                        (BaseColor, "diff"),
-                        (Normal, "nor_gl"),
-                        (Roughness, "rough"),
-                    ] {
-                        surface
-                            .maps
-                            .insert(kind, format!("builtin/terrain/{i}_{suffix}.jpg"));
-                    }
-                    if i == 19 {
-                        surface.maps.insert(
-                            crate::TextureMap::Emissive,
-                            "builtin/terrain/19_emit.png".into(),
-                        );
-                        surface.emissive_strength = 5.;
-                    }
-                    surface.roughness = Some(match i {
-                        2 | 24 => 0.38,
-                        15 | 16 => 0.16,
-                        _ => 1.,
-                    });
-                } else {
-                    surface.roughness = Some(0.08);
-                }
-                Ground {
-                    name: name.into(),
-                    friction: [
-                        1., 0.91, 0.42, 0.97, 0., 1.12, 1.2, 0.74, 0.82, 0.95, 1.09, 1.18, 1.05,
-                        0.79, 0.55, 0.04, 0.1, 0.68, 0.84, 1.24, 1.32, 1.21, 1.03, 0.98, 0.88,
-                    ][i],
-                    color: if slot == WATER {
-                        [0.015, 0.2, 0.28]
-                    } else {
-                        [1.; 3]
-                    },
-                    surface,
-                }
-            })
-            .collect();
+        let palette = default_palette();
         Self {
             span: 32.,
             density: 1.,
@@ -481,14 +484,26 @@ mod wave_tests {
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip predicates receive a reference"
+)]
 fn is_unit(v: &f32) -> bool {
     v.to_bits() == unit().to_bits()
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip predicates receive a reference"
+)]
 fn is_legacy_span(v: &f32) -> bool {
     v.to_bits() == legacy_span().to_bits()
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip predicates receive a reference"
+)]
 fn is_default_drag(v: &f32) -> bool {
     v.to_bits() == default_drag().to_bits()
 }

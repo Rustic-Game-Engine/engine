@@ -1,5 +1,8 @@
 use super::{EditorApp, EditorViewer, Icon, Severity, Vec2, Vec3, WorldRay, egui};
-use Tool::*;
+use Tool::{
+    Add, Drain, Erode, Fill, Flatten, Generate, Grow, Lower, Noise, Paint, Raise, Remove, Replace,
+    Select, Smooth, Source, Subtract, Water,
+};
 use engine_world::{
     TextureMap,
     terrain::{Terrain, WATER},
@@ -42,6 +45,84 @@ const TOOLS: [(Tool, Icon); 11] = [
     (Water, Icon::Droplet),
 ];
 
+/// Compact row-major cells. A move snapshots the source before clearing so
+/// overlapping pastes are safe. Reject stale indices after palette changes.
+struct Clipboard {
+    cells: Vec<engine_world::terrain::Cell>,
+    width: usize,
+    origin: usize,
+    size: usize,
+    palette: Vec<String>,
+}
+impl Clipboard {
+    fn copy(terrain: &Terrain, [start, end]: [Vec3; 2]) -> Self {
+        let lo = start.min(end);
+        let hi = start.max(end);
+        let left = terrain.cell_axis(lo.x);
+        let right = terrain.cell_axis(hi.x);
+        let top = terrain.cell_axis(lo.z);
+        let bottom = terrain.cell_axis(hi.z);
+        let mut cells = Vec::new();
+        for row in top..=bottom {
+            cells.extend_from_slice(
+                &terrain.cells[row * terrain.size + left..=row * terrain.size + right],
+            );
+        }
+        Self {
+            cells,
+            width: right - left + 1,
+            origin: top * terrain.size + left,
+            size: terrain.size,
+            palette: terrain.palette.iter().map(|g| g.name.clone()).collect(),
+        }
+    }
+    fn paste(
+        &self,
+        terrain: &mut Terrain,
+        at: Vec3,
+        moving: bool,
+    ) -> Result<[Vec3; 2], &'static str> {
+        if terrain.size != self.size
+            || !self
+                .palette
+                .iter()
+                .eq(terrain.palette.iter().map(|g| &g.name))
+        {
+            return Err("Resolution or palette changed. Copy the selection again.");
+        }
+        let height = self.cells.len() / self.width;
+        let x = terrain
+            .cell_axis(at.x)
+            .saturating_sub(self.width / 2)
+            .min(self.size - self.width);
+        let z = terrain
+            .cell_axis(at.z)
+            .saturating_sub(height / 2)
+            .min(self.size - height);
+        let target = z * self.size + x;
+        if moving {
+            for (row, source) in self.cells.chunks_exact(self.width).enumerate() {
+                let i = self.origin + row * self.size;
+                if &terrain.cells[i..i + self.width] != source {
+                    return Err("The source changed. Select the terrain again.");
+                }
+            }
+            for row in 0..height {
+                let i = self.origin + row * self.size;
+                terrain.cells[i..i + self.width].fill(engine_world::terrain::Cell::default());
+            }
+        }
+        for (row, source) in self.cells.chunks_exact(self.width).enumerate() {
+            let i = target + row * self.size;
+            terrain.cells[i..i + self.width].copy_from_slice(source);
+        }
+        Ok([
+            center(terrain, target),
+            center(terrain, target + (height - 1) * self.size + self.width - 1),
+        ])
+    }
+}
+
 struct Brush {
     tool: Tool,
     layer: usize,
@@ -53,6 +134,10 @@ struct Brush {
     square: bool,
     seed: u16,
     frequency: f32,
+    octaves: u8,
+    roughness: f32,
+    flood: bool,
+    sea_level: f32,
 }
 impl Default for Brush {
     fn default() -> Self {
@@ -67,10 +152,18 @@ impl Default for Brush {
             square: false,
             seed: 42,
             frequency: 0.25,
+            octaves: 4,
+            roughness: 0.5,
+            flood: false,
+            sea_level: 0.,
         }
     }
 }
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independently visible Inspector sections and dock focus request"
+)]
 pub(super) struct Workspace {
     pub active: bool,
     pub focus: bool,
@@ -78,6 +171,8 @@ pub(super) struct Workspace {
     brush: Brush,
     last: Option<Vec3>,
     region: Option<[Vec3; 2]>,
+    clipboard: Option<Clipboard>,
+    placement: Option<bool>,
     search: String,
     materials: bool,
     settings: bool,
@@ -91,12 +186,35 @@ impl Workspace {
         self.materials = true;
     }
     fn choose(&mut self, tool: Tool) {
+        self.placement = None;
         self.brush.tool = tool;
         self.focus = true;
         self.panel = true;
         if matches!(tool, Paint | Replace | Add | Generate) {
             self.materials = true;
         }
+    }
+    fn stroke(&mut self, p: Vec3, tool: Tool, radius: f32) {
+        let Some(t) = self.pending.as_mut() else {
+            return;
+        };
+        let b = &self.brush;
+        let start = self.last.unwrap_or(p);
+        let delta = p - start;
+        let steps = (delta.x.hypot(delta.z) / (radius * 0.5))
+            .ceil()
+            .to_u16()
+            .unwrap_or(1)
+            .max(1);
+        for j in 1..=steps {
+            b.stamp(
+                t,
+                start.lerp(p, f32::from(j) / f32::from(steps)),
+                tool,
+                self.region,
+            );
+        }
+        self.last = Some(p);
     }
     fn tools(&mut self, ui: &mut egui::Ui, list: &[(Tool, Icon)]) {
         for &(tool, icon) in list {
@@ -155,7 +273,7 @@ impl EditorApp {
             return;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.terrain.pending.take().is_none() {
+            if self.terrain.pending.take().is_none() && self.terrain.placement.take().is_none() {
                 self.terrain.active = false;
             }
             self.terrain.last = None;
@@ -236,96 +354,203 @@ fn inside(p: Vec3, r: Option<[Vec3; 2]>) -> bool {
     })
 }
 impl Brush {
-    fn generate(&self, t: &mut Terrain, r: Option<[Vec3; 2]>, clear: bool) {
-        for i in 0..t.cells.len() {
-            let p = center(t, i);
-            if !inside(p, r) {
+    fn effective_tool(&self, mods: egui::Modifiers) -> Tool {
+        if mods.shift {
+            Smooth
+        } else if mods.ctrl {
+            match self.tool {
+                Add | Raise | Grow => Subtract,
+                Subtract | Lower | Erode => Add,
+                Water | Source => Remove,
+                Remove | Drain => Water,
+                other => other,
+            }
+        } else {
+            self.tool
+        }
+    }
+    fn preview(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        vp: glam::Mat4,
+        p: Vec3,
+        (tool, radius): (Tool, f32),
+        region: Option<[Vec3; 2]>,
+    ) {
+        let extent = Vec2::new(rect.width(), rect.height());
+        let project = |v: Vec3| {
+            let q = vp.project_point3(v);
+            rect.center() + egui::vec2(q.x * extent.x, -q.y * extent.y) * 0.5
+        };
+        let color = match tool {
+            Subtract | Lower | Remove | Drain => ui.visuals().error_fg_color,
+            Paint | Replace => ui.visuals().warn_fg_color,
+            Smooth => ui.visuals().strong_text_color(),
+            _ => ui.visuals().selection.bg_fill,
+        };
+
+        let points = (0..48_u16)
+            .map(|j| {
+                let (s, c) = (f32::from(j) * std::f32::consts::TAU / 48.).sin_cos();
+                let scale = if self.square {
+                    s.abs().max(c.abs())
+                } else {
+                    1.
+                };
+                project(p + Vec3::new(s, 0., c) * radius / scale)
+            })
+            .collect();
+        let painter = ui.painter_at(rect);
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            color.gamma_multiply(0.22),
+            egui::Stroke::new(2., color),
+        ));
+        if let Some([a, d]) = region {
+            painter.add(egui::Shape::closed_line(
+                [a, Vec3::new(a.x, a.y, d.z), d, Vec3::new(d.x, a.y, a.z)]
+                    .map(project)
+                    .to_vec(),
+                egui::Stroke::new(2., ui.visuals().warn_fg_color),
+            ));
+        }
+    }
+    fn generation_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        terrain: &mut Terrain,
+        region: Option<[Vec3; 2]>,
+    ) -> bool {
+        ui.horizontal(|ui| {
+            if ui.button("Random seed").clicked() {
+                let time = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                let [low, high, _, _] = time.subsec_nanos().to_le_bytes();
+                self.seed = u16::from_le_bytes([low, high]);
+            }
+        });
+        ui.add(egui::Slider::new(&mut self.octaves, 1..=8).text("Octaves"));
+        ui.add(egui::Slider::new(&mut self.roughness, 0.0..=1.).text("Roughness"));
+        ui.checkbox(&mut self.flood, "Fill below sea level");
+        if self.flood {
+            ui.add(egui::Slider::new(&mut self.sea_level, -500.0..=500.).text("Sea level"));
+        }
+        ui.add(egui::Slider::new(&mut self.seed, 0..=65535).text("Seed"));
+        ui.add(egui::Slider::new(&mut self.frequency, 0.01..=2.).text("Frequency"));
+        ui.add(egui::Slider::new(&mut self.amount, 0.0..=10.).text("Amplitude"));
+        ui.add(egui::Slider::new(&mut self.height, -500.0..=500.).text("Elevation"));
+        let run = ui.button("Generate").clicked();
+        let clear = ui.button("Clear region").clicked();
+        if run || clear {
+            self.generate(terrain, region, clear);
+        }
+        run || clear
+    }
+    fn generate(&self, terrain: &mut Terrain, region: Option<[Vec3; 2]>, clear: bool) {
+        for i in 0..terrain.cells.len() {
+            let point = center(terrain, i);
+            if !inside(point, region) {
                 continue;
             }
-            let c = &mut t.cells[i];
-            *c = Default::default();
+            let cell = &mut terrain.cells[i];
+            *cell = engine_world::terrain::Cell::default();
             if clear {
                 continue;
             }
             let phase = f32::from(self.seed) * 0.137;
             let mut height = self.height;
-            for f in [1., 2., 4., 8.] {
-                let x = p.x * self.frequency * f + phase * f;
-                let z = p.z * self.frequency * f - phase;
-                height += self.amount * (x + z.sin()).sin() * (z + x.cos()).cos() / f;
+            let mut frequency = 1.;
+            let mut amplitude = self.amount;
+            for _ in 0..self.octaves {
+                let x = point.x * self.frequency * frequency + phase * frequency;
+                let z = point.z * self.frequency * frequency - phase;
+                height += amplitude * (x + z.sin()).sin() * (z + x.cos()).cos();
+                frequency *= 2.;
+                amplitude *= self.roughness;
             }
-            c.height = height.clamp(-500., 500.);
-            c.ground = self.layer.to_u32().unwrap_or_default();
+            cell.height = height.clamp(-500., 500.);
+            if self.flood {
+                cell.depth = (self.sea_level - cell.height).max(0.);
+            }
+            cell.ground = self.layer.to_u32().unwrap_or_default();
         }
     }
-    fn stamp(&self, t: &mut Terrain, p: Vec3, tool: Tool, r: Option<[Vec3; 2]>) {
-        let old = matches!(tool, Smooth | Erode | Grow).then(|| t.cells.clone());
-        let n = t.size;
-        let radius = self.radius.max(t.spacing() * 0.71);
-        for z in t.cell_axis(p.z - radius)..=t.cell_axis(p.z + radius) {
-            for x in t.cell_axis(p.x - radius)..=t.cell_axis(p.x + radius) {
-                let i = z * n + x;
-                let q = center(t, i);
-                if !inside(q, r) {
+    fn stamp(&self, terrain: &mut Terrain, origin: Vec3, tool: Tool, region: Option<[Vec3; 2]>) {
+        let old = matches!(tool, Smooth | Erode | Grow).then(|| terrain.cells.clone());
+        let size = terrain.size;
+        let radius = self.radius.max(terrain.spacing() * 0.71);
+        for z in terrain.cell_axis(origin.z - radius)..=terrain.cell_axis(origin.z + radius) {
+            for x in terrain.cell_axis(origin.x - radius)..=terrain.cell_axis(origin.x + radius) {
+                let i = z * size + x;
+                let point = center(terrain, i);
+                if !inside(point, region) {
                     continue;
                 }
-                let d = (p - q).abs();
+                let offset = (origin - point).abs();
                 let dist = if self.square {
-                    d.x.max(d.z)
+                    offset.x.max(offset.z)
                 } else {
-                    d.x.hypot(d.z)
+                    offset.x.hypot(offset.z)
                 };
                 if dist > radius {
                     continue;
                 }
-                let w = ((1. - dist / radius) / (1. - self.hardness).max(0.001)).clamp(0., 1.);
-                let a = self.amount * w;
+                let weight = ((1. - dist / radius) / (1. - self.hardness).max(0.001)).clamp(0., 1.);
+                let amount = self.amount * weight;
                 let layer = self.layer.to_u32().unwrap_or_default();
-                let c = &mut t.cells[i];
+                let cell = &mut terrain.cells[i];
                 match tool {
                     Add | Raise => {
-                        c.height += a;
+                        cell.height += amount;
                         if tool == Add {
-                            c.ground = layer;
+                            cell.ground = layer;
                         }
                     }
-                    Subtract | Lower => c.height -= a,
-                    Paint => c.ground = layer,
-                    Replace if c.ground as usize == self.from => c.ground = layer,
+                    Subtract | Lower => cell.height -= amount,
+                    Paint => cell.ground = layer,
+                    Replace if cell.ground as usize == self.from => cell.ground = layer,
                     Fill => {
-                        c.height = self.height;
-                        c.ground = layer;
+                        cell.height = self.height;
+                        cell.ground = layer;
                     }
-                    Flatten => c.height += (self.height - c.height) * a.min(1.),
-                    Water => c.depth = self.amount,
-                    Source => c.source = self.amount,
-                    Drain => c.source = -self.amount,
+                    Flatten => cell.height += (self.height - cell.height) * amount.min(1.),
+                    Water => cell.depth = self.amount,
+                    Source => cell.source = self.amount,
+                    Drain => cell.source = -self.amount,
                     Remove => {
-                        c.depth = 0.;
-                        c.source = 0.;
+                        cell.depth = 0.;
+                        cell.source = 0.;
                     }
-                    Noise => c.height += a * (q.x * 13.1 + q.z * 37.7 + f32::from(self.seed)).sin(),
+                    Noise => {
+                        cell.height +=
+                            amount * (point.x * 13.1 + point.z * 37.7 + f32::from(self.seed)).sin();
+                    }
                     Smooth | Erode | Grow => {
                         if let Some(old) = &old {
-                            let h = [
-                                z * n + x.saturating_sub(1),
-                                z * n + (x + 1).min(n - 1),
-                                z.saturating_sub(1) * n + x,
-                                (z + 1).min(n - 1) * n + x,
+                            let neighbors = [
+                                z * size + x.saturating_sub(1),
+                                z * size + (x + 1).min(size - 1),
+                                z.saturating_sub(1) * size + x,
+                                (z + 1).min(size - 1) * size + x,
                             ]
                             .map(|j| old[j].height);
-                            let delta = h.iter().sum::<f32>() * 0.25 - c.height;
-                            c.height += a.min(1.)
+                            let delta = neighbors.iter().sum::<f32>() * 0.25 - cell.height;
+                            cell.height += amount.min(1.)
                                 * match tool {
                                     Erode => delta.min(0.),
-                                    Grow => h.into_iter().fold(c.height, f32::max) - c.height,
+                                    Grow => {
+                                        neighbors.into_iter().fold(cell.height, f32::max)
+                                            - cell.height
+                                    }
                                     _ => delta,
                                 };
                         }
                     }
                     _ => {}
                 }
-                c.height = c.height.clamp(-500., 500.);
+                cell.height = cell.height.clamp(-500., 500.);
             }
         }
     }
@@ -343,7 +568,7 @@ impl EditorViewer<'_> {
         ) else {
             return;
         };
-        let w = &mut self.terrain;
+        let w = &mut *self.terrain;
         let t = w
             .pending
             .as_ref()
@@ -366,56 +591,21 @@ impl EditorViewer<'_> {
             )
         });
         b.radius = (b.radius + delta * 0.5).clamp(0.25, 256.);
-        let tool = if mods.shift {
-            Smooth
-        } else if mods.ctrl {
-            match b.tool {
-                Add | Raise | Grow => Subtract,
-                Subtract | Lower | Erode => Add,
-                Water | Source => Remove,
-                Remove | Drain => Water,
-                other => other,
-            }
-        } else {
-            b.tool
-        };
-        let vp = self.camera.view_projection(extent.x / extent.y);
-        let project = |v: Vec3| {
-            let q = vp.project_point3(v);
-            rect.center() + egui::vec2(q.x * extent.x, -q.y * extent.y) * 0.5
-        };
-        let color = match tool {
-            Subtract | Lower | Remove | Drain => ui.visuals().error_fg_color,
-            Paint | Replace => ui.visuals().warn_fg_color,
-            Smooth => ui.visuals().strong_text_color(),
-            _ => ui.visuals().selection.bg_fill,
-        };
-        let radius = t
-            .map_or(1., Terrain::spacing)
-            .mul_add(0.71, 0.)
-            .max(b.radius);
-        let points = (0..48_u16)
-            .map(|j| {
-                let (s, c) = (f32::from(j) * std::f32::consts::TAU / 48.).sin_cos();
-                let scale = if b.square { s.abs().max(c.abs()) } else { 1. };
-                project(p + Vec3::new(s, 0., c) * radius / scale)
-            })
-            .collect();
-        let painter = ui.painter_at(rect);
-        painter.add(egui::Shape::convex_polygon(
-            points,
-            color.gamma_multiply(0.22),
-            egui::Stroke::new(2., color),
-        ));
-        if let Some([a, d]) = w.region {
-            painter.add(egui::Shape::closed_line(
-                [a, Vec3::new(a.x, a.y, d.z), d, Vec3::new(d.x, a.y, a.z)]
-                    .map(project)
-                    .to_vec(),
-                egui::Stroke::new(2., ui.visuals().warn_fg_color),
-            ));
-        }
-        if !(pressed || down && response.is_pointer_button_down_on()) {
+        let tool = b.effective_tool(mods);
+        let radius = (t.map_or(1., Terrain::spacing) * 0.71).max(b.radius);
+        b.preview(
+            ui,
+            rect,
+            self.camera.view_projection(extent.x / extent.y),
+            p,
+            (tool, radius),
+            w.region,
+        );
+        if !(pressed
+            || down
+                && response.is_pointer_button_down_on()
+                && (w.pending.is_some() || tool == Select))
+        {
             return;
         }
         if mods.alt {
@@ -428,12 +618,7 @@ impl EditorViewer<'_> {
             return;
         }
         if tool == Select {
-            if pressed {
-                w.region = Some([p, p]);
-            }
-            if let Some(r) = &mut w.region {
-                r[1] = p;
-            }
+            self.place_region(p, pressed);
             return;
         }
         if tool == Generate {
@@ -450,31 +635,61 @@ impl EditorViewer<'_> {
         if b.layer >= t.palette.len() {
             b.layer = 0;
         }
-        let start = w.last.unwrap_or(p);
-        let delta = p - start;
-        let steps = (delta.x.hypot(delta.z) / (radius * 0.5))
-            .ceil()
-            .to_u16()
-            .unwrap_or(1)
-            .max(1);
-        for j in 1..=steps {
-            b.stamp(
-                t,
-                start.lerp(p, f32::from(j) / f32::from(steps)),
-                tool,
-                w.region,
-            );
-        }
-        w.last = Some(p);
+        w.stroke(p, tool, radius);
         self.request_preview = true;
         ui.ctx().request_repaint();
     }
 
-    pub(super) fn terrain_editor(&mut self, ui: &mut egui::Ui) {
-        let mut env = self.document.world().environment().clone();
-        let mut draft = env.terrain.clone().unwrap_or_default();
-        let terrain = &mut draft;
-        let w = &mut self.terrain;
+    fn place_region(&mut self, p: Vec3, pressed: bool) {
+        let w = &mut *self.terrain;
+        if pressed && let Some(moving) = w.placement.take() {
+            if let (Some(clipboard), Some(mut target)) = (
+                &w.clipboard,
+                self.document.world().environment().terrain.clone(),
+            ) {
+                match clipboard.paste(&mut target, p, moving) {
+                    Ok(region) => {
+                        w.region = Some(region);
+                        w.pending = Some(target);
+                        self.request_preview = true;
+                    }
+                    Err(message) => self.console.push(super::simple_console(
+                        Severity::Error,
+                        "terrain",
+                        message.to_owned(),
+                    )),
+                }
+            }
+            return;
+        }
+        if w.pending.is_none() {
+            if pressed {
+                w.region = Some([p, p]);
+            }
+            if let Some(r) = &mut w.region {
+                r[1] = p;
+            }
+        }
+    }
+    fn selection_panel(w: &mut Workspace, ui: &mut egui::Ui, terrain: &Terrain) {
+        ui.label("Drag in the viewport to limit edits and generation to a rectangle.");
+        if let Some(region) = w.region {
+            if ui.button("Copy").clicked() {
+                w.clipboard = Some(Clipboard::copy(terrain, region));
+            }
+            if ui.button("Move").clicked() {
+                w.clipboard = Some(Clipboard::copy(terrain, region));
+                w.placement = Some(true);
+            }
+        }
+        if w.clipboard.is_some() && ui.button("Paste").clicked() {
+            w.placement = Some(false);
+        }
+        if w.placement.is_some() {
+            ui.label("Click the new center in the viewport.");
+        }
+    }
+    fn brush_settings(w: &mut Workspace, ui: &mut egui::Ui, terrain: &mut Terrain) -> bool {
         let b = &mut w.brush;
         if b.layer >= terrain.palette.len() {
             b.layer = 0;
@@ -497,19 +712,10 @@ impl EditorViewer<'_> {
             }
             match b.tool {
                 Select => {
-                    ui.label("Drag in the viewport to limit edits and generation to a rectangle.");
+                    Self::selection_panel(w, ui, terrain);
                 }
                 Generate => {
-                    ui.add(egui::Slider::new(&mut b.seed, 0..=65535).text("Seed"));
-                    ui.add(egui::Slider::new(&mut b.frequency, 0.01..=2.).text("Frequency"));
-                    ui.add(egui::Slider::new(&mut b.amount, 0.0..=10.).text("Amplitude"));
-                    ui.add(egui::Slider::new(&mut b.height, -500.0..=500.).text("Elevation"));
-                    let run = ui.button("Generate").clicked();
-                    let clear = ui.button("Clear region").clicked();
-                    if run || clear {
-                        b.generate(terrain, w.region, clear);
-                        create = true;
-                    }
+                    create = b.generation_panel(ui, terrain, w.region);
                 }
                 _ => {
                     ui.horizontal_wrapped(|ui| {
@@ -567,6 +773,15 @@ impl EditorViewer<'_> {
                 }
             }
         }
+        create
+    }
+    pub(super) fn terrain_editor(&mut self, ui: &mut egui::Ui) {
+        let mut env = self.document.world().environment().clone();
+        let mut draft = env.terrain.clone().unwrap_or_default();
+        let terrain = &mut draft;
+        let w = &mut *self.terrain;
+        let create = Self::brush_settings(w, ui, terrain);
+        let b = &mut w.brush;
         if w.settings {
             ui.heading("Terrain Properties");
             ui.add(
@@ -615,117 +830,8 @@ impl EditorViewer<'_> {
             });
         }
         if w.materials {
-            ui.heading("Terrain Materials");
-            ui.add(egui::TextEdit::singleline(&mut w.search).hint_text("Search materials…"));
-            ui.horizontal_wrapped(|ui| {
-                for (i, g) in terrain.palette.iter().enumerate() {
-                    if !g.name.to_lowercase().contains(&w.search.to_lowercase()) {
-                        continue;
-                    }
-                    let image = g
-                        .surface
-                        .maps
-                        .get(&TextureMap::BaseColor)
-                        .and_then(|path| {
-                            renderer_wgpu::terrain_maps::embedded(path).map(|bytes| {
-                                egui::Image::from_bytes(format!("bytes://{path}"), bytes)
-                            })
-                        })
-                        .map_or_else(
-                            || Icon::Droplet.image(ui.visuals().text_color(), 40.),
-                            |im| im.fit_to_exact_size(egui::Vec2::splat(44.)),
-                        );
-                    if ui
-                        .add(
-                            egui::Button::image_and_text(image, &g.name).selected(if i == WATER {
-                                b.tool == Water
-                            } else {
-                                b.layer == i && b.tool != Water
-                            }),
-                        )
-                        .clicked()
-                    {
-                        if i == WATER {
-                            b.tool = Water;
-                            w.panel = true;
-                        } else {
-                            b.layer = i;
-                            if matches!(b.tool, Water | Drain | Remove | Source) {
-                                b.tool = Paint;
-                            }
-                        }
-                    }
-                }
-            });
-            let index = if matches!(b.tool, Water | Drain | Source | Remove) {
-                WATER
-            } else {
-                b.layer
-            };
-            if index != WATER && ui.button("Duplicate material").clicked() {
-                let mut copy = terrain.palette[index].clone();
-                copy.name = format!("{} copy", copy.name.chars().take(58).collect::<String>());
-                b.layer = terrain.palette.len();
-                terrain.palette.push(copy);
-            }
-            let g = &mut terrain.palette[index];
-            ui.collapsing("Material Editor", |ui| {
-                if index != WATER {
-                    ui.add(egui::Slider::new(&mut g.friction, 0.0..=5.).text("Friction"));
-                }
-                ui.horizontal(|ui| {
-                    ui.color_edit_button_rgb(&mut g.color);
-                    ui.add(egui::TextEdit::singleline(&mut g.name).char_limit(64));
-                });
-                ui.add(
-                    egui::Slider::new(g.surface.roughness.get_or_insert(0.5), 0.04..=1.)
-                        .text("Roughness"),
-                );
-                if ui
-                    .add(
-                        egui::Slider::new(&mut g.surface.uv_scale[0], 0.05..=8.).text("Tile scale"),
-                    )
-                    .changed()
-                {
-                    g.surface.uv_scale[1] = g.surface.uv_scale[0];
-                }
-                ui.add(
-                    egui::Slider::new(&mut g.surface.normal_scale, 0.0..=10.)
-                        .text("Normal strength"),
-                );
-                ui.add(
-                    egui::Slider::new(&mut g.surface.emissive_strength, 0.0..=10.).text("Emission"),
-                );
-                for kind in TextureMap::ALL {
-                    ui.push_id(kind, |ui| {
-                        ui.label(kind.label());
-                        if let Some(path) = g.surface.maps.get(&kind) {
-                            ui.small(path);
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button("Browse…").clicked()
-                                && let Some(path) = rfd::FileDialog::new()
-                                    .set_directory(self.project_root)
-                                    .pick_file()
-                            {
-                                match super::textures::import_texture(self.project_root, &path) {
-                                    Ok(path) => {
-                                        g.surface.maps.insert(kind, path);
-                                    }
-                                    Err(e) => self.console.push(super::simple_console(
-                                        super::Severity::Error,
-                                        "terrain",
-                                        e,
-                                    )),
-                                }
-                            }
-                            if ui.button("Clear").clicked() {
-                                g.surface.maps.remove(&kind);
-                            }
-                        });
-                    });
-                }
-            });
+            let index = Self::library(w, ui, terrain);
+            self.material_controls(ui, terrain, index);
         }
         if self.terrain.pending.is_none()
             && (create
@@ -738,39 +844,168 @@ impl EditorViewer<'_> {
             self.apply_environment(env);
         }
     }
+
+    fn library(w: &mut Workspace, ui: &mut egui::Ui, terrain: &mut Terrain) -> usize {
+        let b = &mut w.brush;
+        ui.heading("Terrain Materials");
+        ui.add(egui::TextEdit::singleline(&mut w.search).hint_text("Search materials…"));
+        ui.horizontal_wrapped(|ui| {
+            for (i, g) in terrain.palette.iter().enumerate() {
+                if !g.name.to_lowercase().contains(&w.search.to_lowercase()) {
+                    continue;
+                }
+                let image = g
+                    .surface
+                    .maps
+                    .get(&TextureMap::BaseColor)
+                    .and_then(|path| {
+                        renderer_wgpu::terrain_maps::embedded(path)
+                            .map(|bytes| egui::Image::from_bytes(format!("bytes://{path}"), bytes))
+                    })
+                    .map_or_else(
+                        || Icon::Droplet.image(ui.visuals().text_color(), 40.),
+                        |im| im.fit_to_exact_size(egui::Vec2::splat(44.)),
+                    );
+                if ui
+                    .add(
+                        egui::Button::image_and_text(image, &g.name).selected(if i == WATER {
+                            b.tool == Water
+                        } else {
+                            b.layer == i && b.tool != Water
+                        }),
+                    )
+                    .clicked()
+                {
+                    if i == WATER {
+                        b.tool = Water;
+                        w.panel = true;
+                    } else {
+                        b.layer = i;
+                        if matches!(b.tool, Water | Drain | Remove | Source) {
+                            b.tool = Paint;
+                        }
+                    }
+                }
+            }
+        });
+        let index = if matches!(b.tool, Water | Drain | Source | Remove) {
+            WATER
+        } else {
+            b.layer
+        };
+        if index != WATER && ui.button("Duplicate material").clicked() {
+            let mut copy = terrain.palette[index].clone();
+            copy.name = format!("{} copy", copy.name.chars().take(58).collect::<String>());
+            b.layer = terrain.palette.len();
+            terrain.palette.push(copy);
+        }
+        index
+    }
+    fn material_controls(&mut self, ui: &mut egui::Ui, terrain: &mut Terrain, index: usize) {
+        let g = &mut terrain.palette[index];
+        ui.collapsing("Material Editor", |ui| {
+            if index != WATER {
+                ui.add(egui::Slider::new(&mut g.friction, 0.0..=5.).text("Friction"));
+            }
+            ui.horizontal(|ui| {
+                ui.color_edit_button_rgb(&mut g.color);
+                ui.add(egui::TextEdit::singleline(&mut g.name).char_limit(64));
+            });
+            ui.add(
+                egui::Slider::new(g.surface.roughness.get_or_insert(0.5), 0.04..=1.)
+                    .text("Roughness"),
+            );
+            if ui
+                .add(egui::Slider::new(&mut g.surface.uv_scale[0], 0.05..=8.).text("Tile scale"))
+                .changed()
+            {
+                g.surface.uv_scale[1] = g.surface.uv_scale[0];
+            }
+            ui.add(
+                egui::Slider::new(&mut g.surface.normal_scale, 0.0..=10.).text("Normal strength"),
+            );
+            ui.add(egui::Slider::new(&mut g.surface.emissive_strength, 0.0..=10.).text("Emission"));
+            for kind in TextureMap::ALL {
+                ui.push_id(kind, |ui| {
+                    ui.label(kind.label());
+                    if let Some(path) = g.surface.maps.get(&kind) {
+                        ui.small(path);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Browse…").clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .set_directory(self.project_root)
+                                .pick_file()
+                        {
+                            match super::textures::import_texture(self.project_root, &path) {
+                                Ok(path) => {
+                                    g.surface.maps.insert(kind, path);
+                                }
+                                Err(e) => self.console.push(super::simple_console(
+                                    super::Severity::Error,
+                                    "terrain",
+                                    e,
+                                )),
+                            }
+                        }
+                        if ui.button("Clear").clicked() {
+                            g.surface.maps.remove(&kind);
+                        }
+                    });
+                });
+            }
+        });
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn terrain_overlap_move_preserves_sources_and_layers() {
+        let mut terrain = Terrain::default();
+        terrain.cells[0].depth = 2.;
+        terrain.cells[0].source = 0.5;
+        terrain.cells[1].ground = 24;
+        let data = Clipboard::copy(&terrain, [center(&terrain, 0), center(&terrain, 1)]);
+        let destination = center(&terrain, 2);
+        data.paste(&mut terrain, destination, true).unwrap();
+        assert_eq!(terrain.cells[0], engine_world::terrain::Cell::default());
+        assert_eq!(terrain.cells[1].depth.to_bits(), 2_f32.to_bits());
+        assert_eq!(terrain.cells[1].source.to_bits(), 0.5_f32.to_bits());
+        assert_eq!(terrain.cells[2].ground, 24);
+    }
+    #[test]
     fn terrain_region_generation_and_ray_paint() {
-        let mut t = Terrain::default();
-        let b = Brush {
+        let mut terrain = Terrain::default();
+        let brush = Brush {
             layer: 24,
             ..Default::default()
         };
         let region = Some([Vec3::splat(-3.), Vec3::splat(3.)]);
-        b.generate(&mut t, region, false);
-        let copy = t.clone();
-        b.generate(&mut t, region, false);
-        assert_eq!(copy, t);
-        assert_eq!(t.cells[0], Default::default());
-        let p = hit(
-            &t,
+        brush.generate(&mut terrain, region, false);
+        let copy = terrain.clone();
+        brush.generate(&mut terrain, region, false);
+        assert_eq!(copy, terrain);
+        assert_eq!(terrain.cells[0], engine_world::terrain::Cell::default());
+        let point = hit(
+            &terrain,
             WorldRay {
                 origin: Vec3::new(0.5, 20., 0.5),
                 direction: Vec3::NEG_Y,
             },
         )
         .unwrap();
-        let i = t.index(p.x, p.z).unwrap();
-        assert_eq!(t.cells[i].ground, 24);
-        let h = t.cells[i].height;
-        Brush::default().stamp(&mut t, p, Paint, None);
-        assert_eq!(t.cells[i].ground, 0);
-        assert_eq!(t.cells[i].height.to_bits(), h.to_bits());
-        b.stamp(&mut t, p, Subtract, None);
-        assert!(t.cells[i].height < h);
-        assert!(t.valid());
+        let index = terrain.index(point.x, point.z).unwrap();
+        assert_eq!(terrain.cells[index].ground, 24);
+        let initial_height = terrain.cells[index].height;
+        Brush::default().stamp(&mut terrain, point, Paint, None);
+        assert_eq!(terrain.cells[index].ground, 0);
+        assert_eq!(
+            terrain.cells[index].height.to_bits(),
+            initial_height.to_bits()
+        );
+        brush.stamp(&mut terrain, point, Subtract, None);
+        assert!(terrain.cells[index].height < initial_height);
+        assert!(terrain.valid());
     }
 }
