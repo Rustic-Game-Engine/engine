@@ -95,7 +95,7 @@ fn append_volume(terrain: &Terrain, batches: &mut [ViewportMesh]) {
         let batch = std::sync::Arc::make_mut(&mut batches[face.material as usize].geometry);
         let start = vertex_index(batch.vertices.len());
         let normal = face.normal.abs();
-        for point in face.points {
+        for (point, smooth) in face.points.into_iter().zip(face.normals) {
             let uv = if normal.y >= normal.x.max(normal.z) {
                 [point.x, point.z]
             } else if normal.x >= normal.z {
@@ -105,21 +105,22 @@ fn append_volume(terrain: &Terrain, batches: &mut [ViewportMesh]) {
             };
             batch.vertices.push(ViewportVertex {
                 position: point.to_array(),
-                normal: face.normal.to_array(),
+                normal: smooth.to_array(),
                 uv,
             });
         }
         batch
             .indices
-            .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+            // ViewportPass::Solid uses clockwise front faces.
+            .extend([start, start + 2, start + 1, start, start + 3, start + 2]);
     }
 }
 
 fn append_spray(terrain: &Terrain, batches: &mut Vec<ViewportMesh>) {
     if !terrain.particles.is_empty() {
         let mut spray = batches[19].clone();
-        spray.mesh_key -= 1;
-        spray.instance_key -= 1;
+        spray.mesh_key = u64::MAX - 99;
+        spray.instance_key = spray.mesh_key;
         spray.color = [0.85, 0.95, 1., 0.78];
         spray.textures = engine_world::SurfaceTextures::default();
         spray.double_sided = true;
@@ -330,6 +331,13 @@ mod tests {
             .find(|m| m.textures.terrain_layer == 7)
             .unwrap();
         assert!(!rock.geometry.indices.is_empty());
+        for triangle in rock.geometry.indices.as_chunks::<3>().0 {
+            let point = |slot: usize| {
+                Vec3::from_array(rock.geometry.vertices[triangle[slot] as usize].position)
+            };
+            let cross = (point(1) - point(0)).cross(point(2) - point(0));
+            assert!(cross.dot(point(0) - position) < 0., "inward-facing volume");
+        }
         assert!(
             rock.geometry
                 .vertices

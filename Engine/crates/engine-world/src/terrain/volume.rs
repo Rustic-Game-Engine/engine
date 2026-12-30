@@ -16,6 +16,7 @@ const AXES: [IVec3; 3] = [IVec3::X, IVec3::Y, IVec3::Z];
 pub struct Face {
     pub points: [Vec3; 4],
     pub normal: Vec3,
+    pub normals: [Vec3; 4],
     pub material: u32,
 }
 #[derive(Debug)]
@@ -223,7 +224,8 @@ impl Volume {
         }
     }
     // Dual vertex at the centroid of sign-changing lattice edges.
-    fn vertex(&self, base: IVec3) -> Vec3 {
+    fn vertex(&self, base: IVec3) -> (Vec3, Vec3) {
+        let mut gradient = Vec3::ZERO;
         let mut sum = Vec3::ZERO;
         let mut count = 0_u8;
         for (i, axis) in AXES.into_iter().enumerate() {
@@ -231,13 +233,22 @@ impl Volume {
             let second = AXES[(i + 2) % 3];
             for offset in [IVec3::ZERO, first, second, first + second] {
                 let start = base + offset;
-                if (self.layer(start) != 0) != (self.layer(start + axis) != 0) {
+                let inside = self.layer(start) != 0;
+                if inside != (self.layer(start + axis) != 0) {
+                    gradient += if inside {
+                        axis.as_vec3()
+                    } else {
+                        -axis.as_vec3()
+                    };
                     sum += offset.as_vec3() + axis.as_vec3() * 0.5;
                     count += 1;
                 }
             }
         }
-        base.as_vec3() + 0.5 + sum / f32::from(count.max(1))
+        (
+            base.as_vec3() + 0.5 + sum / f32::from(count.max(1)),
+            gradient.normalize_or_zero(),
+        )
     }
     fn extract(&self, key: Key, chunk: &Chunk) -> Vec<Face> {
         let mut result = Vec::new();
@@ -257,21 +268,23 @@ impl Volume {
                     let base = if direction > 0 { point } else { point - axis };
                     let first = AXES[(i + 1) % 3];
                     let second = AXES[(i + 2) % 3];
-                    let mut points = [base, base - first, base - first - second, base - second]
+                    let mut corners = [base, base - first, base - first - second, base - second]
                         .map(|p| {
                             *vertices
                                 .entry(p.to_array())
                                 .or_insert_with(|| self.vertex(p))
                         });
                     if direction < 0 {
-                        points.swap(1, 3);
+                        corners.swap(1, 3);
                     }
+                    let points = corners.map(|corner| corner.0);
                     let normal = (points[2] - points[0])
                         .cross(points[3] - points[1])
                         .normalize_or_zero();
                     result.push(Face {
                         points,
                         normal,
+                        normals: corners.map(|(_, n)| if n.dot(normal) > 0. { n } else { normal }),
                         material,
                     });
                 }
