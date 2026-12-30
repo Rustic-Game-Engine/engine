@@ -1,6 +1,6 @@
 # Terrain maps
 
-Poly Haven [CC0](https://polyhaven.com/license) diffuse, OpenGL normal and roughness maps reduced to 512 px. Ice, glacier and lava are recolored derivatives.
+Poly Haven [CC0](https://polyhaven.com/license) diffuse, OpenGL normal, roughness, ambient occlusion and displacement maps. The high directory contains 2048 × 2048 JPEG conversions from the original 2K sources. The parent directory contains 512 px versions. Ice, glacier and lava are recolored derivatives.
 
 - 0 [grass_ground](https://polyhaven.com/a/grass_ground)
 - 1 [leafy_grass](https://polyhaven.com/a/leafy_grass)
@@ -27,4 +27,4 @@ Poly Haven [CC0](https://polyhaven.com/license) diffuse, OpenGL normal and rough
 - 23 [withered_grass](https://polyhaven.com/a/withered_grass)
 - 24 [damp_sand](https://polyhaven.com/a/damp_sand)
 
-The procedural lava emission mask is original work distributed under the engine license.
+The 512 px procedural lava emission mask is original work distributed under the engine license. The 2K emission mask derives from the CC0 burned_ground_01 height map.
