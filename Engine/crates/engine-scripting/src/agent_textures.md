@@ -13,7 +13,7 @@ Select the parent and use **+ Add → Material** for PBR properties and shadow f
 
 For a single image over an object's surface, use the editor's **+ Add → Texture**. Its **Image** row accepts local files and direct HTTP(S) image URLs. It has independent tint, transparency and UV controls. **Import from URL** also appears on each Material map row. The tools below edit Material maps from project files; `texture_inspect` also reports Texture images and settings under `image_texture`.
 
-For a built-in texture, call `texture_update` with just `{"entity_id":"<mesh-or-primitive-id>","preset":"Brick"}`. Use the exact preset name from the tool schema. Keep targeting the mesh or primitive for presets after adding a Material child. Adding or editing child maps preserves the parent preset. Check `resolved_textures.preset` with `texture_inspect`, then call `scene_save`. Use `Plastic` to restore the default. Base Color maps and opaque Texture images can hide the pattern.
+For a built-in texture, call `texture_update` with just `{"entity_id":"<mesh-or-primitive-id>","preset":"Brick"}`. Use the exact preset name from the tool schema. Keep targeting the mesh or primitive for presets after adding a Material child. Adding or editing child maps preserves the parent preset. Check `resolved_textures.preset` with `texture_inspect`, then call `scene_save`. Use `Plastic` to restore the default. All 20 presets generate a pattern tinted by the parent object color and a matching roughness map. Change the parent color to recolor the pattern. Generated maps have no file paths in `maps`. Base Color maps and opaque Texture images can hide the pattern. Check for a Roughness map, packed ORM or scalar roughness override if the preset finish is missing.
 
 ## Workflow
 

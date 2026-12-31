@@ -328,10 +328,11 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     let geometric = normalize(input.normal);
     let face_direction = select(-1.0, 1.0, front_facing);
     var n = mapped_normal(input.uv, geometric, input.world_position, 1u) * face_direction;
+    let base_sample = sample_map(0u, input.uv, vec4<f32>(1.0));
     if surface.mask.y==0u && has_map(0u) && uniforms.effect.z<0.5 {
-        // Legacy color patterns now provide relief without tinting the object.
+        // Both custom images and generated patterns supply relief.
         let step=1./vec2<f32>(textureDimensions(maps));
-        let h=sample_map(0u,input.uv,vec4<f32>(0)).rgb;
+        let h=base_sample.rgb;
         let dhx=sample_map(0u,input.uv+vec2<f32>(step.x,0),vec4<f32>(0)).rgb-h;
         let dhy=sample_map(0u,input.uv+vec2<f32>(0,step.y),vec4<f32>(0)).rgb-h;
         let tangent=normalize(cross(n,select(vec3<f32>(0,1,0),vec3<f32>(1,0,0),abs(n.y)>0.95)));
@@ -345,7 +346,7 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     }
     let coat_n = mapped_normal(input.uv, geometric, input.world_position, 9u) * face_direction;
     if uniforms.lighting.y > 0.5 { return vec4<f32>(display_radiance(uniforms.color.rgb),uniforms.color.a); }
-    // Preserve object albedo. Terrain and visual effects author their own pigment.
+    // Only generated patterns modulate object color. Imported RGB stays relief-only.
     var color = uniforms.color;
     let terrain_dx=dpdx(input.world_position);
     let terrain_dy=dpdy(input.world_position);
@@ -377,7 +378,7 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     let ambient = frame_lighting.ambient.rgb * frame_lighting.ambient.w;
     var radiance = color.rgb * ambient * ao * (1. - strength);
     // Keep the legacy diffuse response continuous at the slider's zero endpoint.
-    let pbr_weight = select(strength, 1., surface.mask.x != 0u || surface.factors.z>0.5 || uniforms.effect.z>0.5);
+    let pbr_weight = select(strength, 1., surface.mask.w != 0u || surface.factors.z>0.5 || uniforms.effect.z>0.5);
     if frame_lighting.medium.z>0. {
         let rough=roughness(input.uv);
         let metal=metalness(input.uv);

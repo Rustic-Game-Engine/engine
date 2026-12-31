@@ -207,12 +207,15 @@ fn upload(
                 path
             };
             load_color(root, path, kind.is_color())?
-        } else if *kind == TextureMap::BaseColor
-            && material.preset != engine_world::TexturePreset::Plastic
-        {
-            presets::albedo(material.preset)
         } else {
-            continue;
+            let Some(generated) = (match kind {
+                TextureMap::BaseColor => pattern.take(),
+                TextureMap::Roughness => finish.take(),
+                _ => None,
+            }) else {
+                continue;
+            };
+            generated
         };
         // Bound GPU residency per material; authoring retains the original files.
         size[0] = size[0].max(image.width().min(cap));
@@ -334,7 +337,12 @@ fn upload(
     ]);
     bytes.extend_from_slice(&mask.to_le_bytes());
     bytes.extend_from_slice(&u32::from(material.terrain_layer).to_le_bytes());
-    bytes.extend_from_slice(&[0; 8]);
+    bytes.extend_from_slice(&u32::from(use_pattern).to_le_bytes());
+    // Generated Plastic maps keep the default reflection slider's diffuse endpoint.
+    let mapped_lighting = material.preset != engine_world::TexturePreset::Plastic
+        || !material.maps.is_empty()
+        || material.orm_map.is_some();
+    bytes.extend_from_slice(&u32::from(mapped_lighting).to_le_bytes());
     bytes.extend(f32_bytes(&material.base_color));
     bytes.extend(f32_bytes(&[
         material.emissive_color[0],
@@ -547,6 +555,19 @@ mod tests {
         for vertex in &mut std::sync::Arc::make_mut(&mut scene.meshes[0].geometry).vertices {
             vertex.uv = [0.25, 0.5];
         }
+        // A single cached preset follows instance color at both light and dark texels.
+        scene.meshes[0].textures.preset = engine_world::TexturePreset::Checkerboard;
+        scene.meshes[0].textures.uv_offset = [0.0625, 0.0625];
+        for (color, channel, other) in [([1., 0., 0., 1.], 0, 2), ([0., 0., 1., 1.], 2, 0)] {
+            scene.meshes[0].color = color;
+            scene.meshes[0].textures.uv_offset[0] = 0.0625;
+            let bright = center(&renderer.render(33, 33, &scene).unwrap().unwrap());
+            scene.meshes[0].textures.uv_offset[0] += 0.125;
+            let dark = center(&renderer.render(33, 33, &scene).unwrap().unwrap());
+            assert!(bright[channel] > dark[channel] + 50 && bright[other] < 8);
+        }
+        scene.meshes[0].color = [1.; 4];
+        scene.meshes[0].textures = SurfaceTextures::default();
         scene.meshes[0]
             .textures
             .maps

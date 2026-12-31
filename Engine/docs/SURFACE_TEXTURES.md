@@ -4,7 +4,7 @@ Surface maps work on built-in primitives and imported mesh objects in the 3D edi
 
 ## Keep object color independent
 
-Set **Color** on the parent primitive or imported mesh. Material color factors and imported material tints no longer replace or multiply this color. The old Base Color map and preset patterns provide relief. Use a **Texture** child for a colored image. Existing projects relying on material tints need to set the parent color or add an image overlay. Lighting, emission and reflections still affect the final pixels.
+Set **Color** on the parent primitive or imported mesh. Material color factors and imported material tints no longer replace or multiply this color. Built-in patterns shade the selected color and add relief. A custom Base Color image supplies relief only. Use a **Texture** child for a colored image. Existing projects relying on material tints need to set the parent color or add an image overlay. Lighting, emission and reflections still affect the final pixels.
 
 Select a Material child and open **PBR material**. Enable **PBR lighting for scalar overrides**, enable the Roughness and Metallic overrides, and compare roughness 0.15 and 0.85 under a bright light. A low value gives tighter highlights.
 
@@ -16,7 +16,11 @@ Select the parent, click **Properties → Add Displacement Map**, then browse fo
 
 Select a primitive or imported mesh in **Scene Explorer**. In **Properties → Texture preset**, choose **Brick** to see staggered brickwork on the object. Save the scene to keep the choice. Undo and redo work in edit mode. Each object has its own setting, including separate instances of the same asset.
 
-The 20 options are Plastic, Wood, Brick, Concrete, Marble, Granite, Slate, Sand, Grass, Snow, Asphalt, Metal, Gold, Copper, Rust, Rubber, Leather, Fabric, Tile and Checkerboard. **Plastic** is the neutral default for new objects and older scenes. No image files are required.
+The 20 options are Plastic, Wood, Brick, Concrete, Marble, Granite, Slate, Sand, Grass, Snow, Asphalt, Metal, Gold, Copper, Rust, Rubber, Leather, Fabric, Tile and Checkerboard. **Plastic** is the default for new objects and older scenes and has a fine grain.
+
+All 20 presets generate a repeating grayscale pattern and a matching roughness map in the 3D editor and native Play. No image files are required. Try changing **Color** from red to blue on a **Brick** cube. The bricks and darker mortar change color together. Rotate the cube under a light to see the highlights vary across the surface. Color changes leave the roughness pattern in place.
+
+A Roughness map, the green channel of a packed ORM map or a Roughness override takes priority over the generated finish. Clear those inputs to restore it. A custom Base Color image replaces only the preset pattern.
 
 The preset stays on the mesh or primitive when you add a Material child. Select the parent to change the preset, even after adding maps. Choosing a preset preserves custom maps and Texture children. A Base Color map replaces the pattern, and an opaque Texture image can cover it. To see the pattern, clear the Base Color map and increase the Texture child's transparency. Use angled lighting to reveal relief. Imported meshes need usable UVs to show the pattern. Stop Play and open a writable scene if the dropdown is disabled.
 
