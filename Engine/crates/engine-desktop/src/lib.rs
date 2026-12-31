@@ -6,6 +6,68 @@ use eframe::egui::{self, Align, Layout, Sense, ViewportCommand};
 use engine_platform::{DesktopUpdate, DesktopUpdateClient};
 use std::time::{Duration, Instant};
 
+/// Show a short, centered status window for installed desktop builds.
+///
+/// # Errors
+/// Returns a diagnostic if the worker or its window cannot start.
+pub fn check_for_updates_on_startup(icon: fn() -> egui::IconData) -> Result<(), String> {
+    let Some(ready) = engine_platform::start_desktop_updater().map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    let options = eframe::NativeOptions {
+        centered: true,
+        persist_window: false,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Rustic Game Engine")
+            .with_icon(icon())
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_inner_size([300.0, 164.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "org.rusticengine.update-check",
+        options,
+        Box::new(move |_| {
+            Ok(Box::new(UpdateSplash {
+                ready,
+                started: Instant::now(),
+            }))
+        }),
+    )
+    .map_err(|e| e.to_string())
+}
+
+struct UpdateSplash {
+    ready: std::sync::mpsc::Receiver<()>,
+    started: Instant,
+}
+
+impl eframe::App for UpdateSplash {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(22.0);
+            ui.heading("Rustic Game Engine");
+            ui.add_space(12.0);
+            ui.add(egui::Spinner::new().size(28.0));
+            ui.add_space(10.0);
+            ui.label("Checking for updates…");
+        });
+        let elapsed = self.started.elapsed();
+        if elapsed >= Duration::from_secs(4)
+            || (elapsed >= Duration::from_millis(800)
+                && !matches!(
+                    self.ready.try_recv(),
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                ))
+        {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+    }
+}
+
 /// Keeps an update available after its single notification has been dismissed.
 pub struct DesktopUpdates {
     client: Option<DesktopUpdateClient>,

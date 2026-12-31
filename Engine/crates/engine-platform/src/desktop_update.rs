@@ -198,28 +198,30 @@ fn valid_tag(tag: &str) -> bool {
 }
 
 /// Checks for releases in the background when running an installed Windows build.
-/// Source builds and other platforms do not start an updater.
+/// The receiver signals when the initial lookup ends, before any download.
+/// Source builds and other platforms return `None` without starting a worker.
 ///
 /// # Errors
 /// Returns an error if the packaged updater cannot be launched.
-pub fn start_desktop_updater() -> std::io::Result<()> {
+pub fn start_desktop_updater() -> io::Result<Option<std::sync::mpsc::Receiver<()>>> {
     #[cfg(windows)]
     {
+        use std::io::Read as _;
         use std::os::windows::process::CommandExt as _;
         use std::process::{Command, Stdio};
 
         let executable = std::env::current_exe()?;
         let Some(directory) = executable.parent() else {
-            return Ok(());
+            return Ok(None);
         };
         let script = directory.join("tools/update-desktop.ps1");
         if !script.is_file() || !directory.join("build-commit.txt").is_file() {
-            return Ok(());
+            return Ok(None);
         }
         let windows = std::env::var_os("SystemRoot").ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "SystemRoot is unavailable")
         })?;
-        Command::new(
+        let mut worker = Command::new(
             std::path::PathBuf::from(windows)
                 .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
         )
@@ -239,14 +241,27 @@ pub fn start_desktop_updater() -> std::io::Result<()> {
                 .ok_or_else(|| io::Error::other("Could not discover the installed updater"))?
                 .directory,
         )
+        .arg("-SignalStartup")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: survive the desktop exit.
         .creation_flags(0x0800_0200)
         .spawn()?;
+        let mut output = worker
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("Missing updater pipe"))?;
+        let (done, ready) = std::sync::mpsc::channel();
+        // EOF also releases the splash when another window owns the updater lock.
+        std::thread::Builder::new().spawn(move || {
+            let _ = output.read_exact(&mut [0]);
+            let _ = done.send(());
+        })?;
+        Ok(Some(ready))
     }
-    Ok(())
+    #[cfg(not(windows))]
+    Ok(None)
 }
 
 #[cfg(test)]

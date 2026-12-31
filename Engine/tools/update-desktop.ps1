@@ -2,6 +2,7 @@
 param(
     [string]$InstallDirectory = (Split-Path -Parent $PSScriptRoot),
     [string]$StateDirectory,
+    [switch]$SignalStartup,
     [switch]$FunctionsOnly
 )
 
@@ -10,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 # even though this worker has no visible console.
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
-$script:UpdateCheckIntervalSeconds = 120
+$script:UpdateCheckIntervalSeconds = 420
 $script:Repository = 'Rustic-Game-Engine/engine'
 $script:Headers = @{ 'User-Agent' = 'Rustic-Desktop-Updater'; Accept = 'application/vnd.github+json' }
 
@@ -220,7 +221,15 @@ function Restart-DesktopSessions([string]$Directory, [string]$CacheDirectory, [s
 function Invoke-DesktopUpdateCheck([string]$Directory, [string]$CacheDirectory) {
     $commitFile = Join-Path $Directory 'build-commit.txt'
     $commit = (Get-Content -LiteralPath $commitFile -Raw).Trim()
-    $asset = Select-DesktopUpdate @(Get-PublishedReleases) $commit
+    try {
+        $asset = Select-DesktopUpdate @(Get-PublishedReleases) $commit
+    } finally {
+        # Signal once, even offline. Downloads and Setup must never hold up startup.
+        if ($script:SignalStartup) {
+            $script:SignalStartup = $false
+            try { [Console]::Out.WriteLine('checked') } catch { } # Window already closed
+        }
+    }
     if (-not $asset) { return $null }
     Write-UpdateLog "Preparing $($asset.name)."
     Remove-Item -LiteralPath (Join-Path $CacheDirectory 'pending-update.txt') -Force -ErrorAction SilentlyContinue
@@ -292,7 +301,7 @@ function Invoke-DesktopUpdater([string]$Directory) {
                     return
                 }
             } catch { Write-UpdateLog $_.Exception.Message }
-            # Retry release checks and failures every two minutes while Rustic is open.
+            # Retry release checks and failures every seven minutes while Rustic is open.
             if (-not (Wait-NextDesktopUpdateCheck $Directory)) { return }
         } while ($true)
     } finally { if ($lock) { $lock.Dispose() } }

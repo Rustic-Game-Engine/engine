@@ -198,6 +198,22 @@ try {
     # Exercise the download -> wait -> install path without starting any executable.
     Set-Content -LiteralPath (Join-Path $temp 'build-commit.txt') -Value $commit
     Set-Content -LiteralPath (Join-Path $temp 'install-scope.txt') -Value 'currentuser'
+    # A failed startup lookup must release the window once, without swallowing the error.
+    $originalOut = [Console]::Out
+    $capture = [IO.StringWriter]::new()
+    try {
+        [Console]::SetOut($capture)
+        $script:SignalStartup = $true
+        function Get-PublishedReleases { throw 'offline' }
+        foreach ($attempt in 1..2) {
+            try { Invoke-DesktopUpdateCheck $temp $temp; throw 'Expected lookup failure' }
+            catch { Assert-Equal $_.Exception.Message 'offline' 'Propagate update failure' }
+        }
+        Assert-Equal $capture.ToString().Trim() 'checked' 'Signal startup only once'
+    } finally {
+        [Console]::SetOut($originalOut)
+        $capture.Dispose()
+    }
     function Get-PublishedReleases { $releases }
     function Invoke-WebRequest {
         param($Uri, $Headers, $OutFile, $TimeoutSec, [switch]$UseBasicParsing)
@@ -243,10 +259,10 @@ try {
     function Test-RusticRunning { param($Directory); return $true }
     function Start-Sleep { param($Seconds); $script:CheckSeconds += $Seconds }
     Assert-Equal (Wait-NextDesktopUpdateCheck $temp) $true 'Keep polling while Rustic runs'
-    Assert-Equal $script:CheckSeconds 120 'Check again after two minutes, including after failures'
+    Assert-Equal $script:CheckSeconds 420 'Check again after seven minutes, including after failures'
     function Test-RusticRunning { param($Directory); return $false }
     Assert-Equal (Wait-NextDesktopUpdateCheck $temp) $false 'Stop worker when no Rustic process remains'
-    Assert-Equal $script:CheckSeconds 120 'Do not sleep after Rustic exits'
+    Assert-Equal $script:CheckSeconds 420 'Do not sleep after Rustic exits'
     function Start-Sleep { param($Seconds); $script:Waits++ }
 
     # A desktop left open must discover releases newer than its dismissed update.
@@ -255,7 +271,7 @@ try {
     function Test-RusticRunning { param($Directory); return $true }
     $refresh = Invoke-DesktopUpdateCheck $temp $temp
     Assert-Equal $refresh.Refresh $true 'Return to release discovery while a verified update waits'
-    Assert-Equal $script:Waits 120 'Refresh pending releases every two minutes without busy polling'
+    Assert-Equal $script:Waits 420 'Refresh pending releases every seven minutes without busy polling'
     Assert-Equal $script:Launches 0 'Refreshing must not start Setup while Rustic is open'
     Assert-Equal (Get-Content -LiteralPath (Join-Path $temp 'pending-update.txt'))[1] $next.tag_name 'Keep verified update visible during refresh'
     $newest = New-Release 'v1.1-Pre-Alpha' ('c' * 40)
@@ -266,12 +282,12 @@ try {
 
     # A remaining game/worker cannot keep closed desktop windows unavailable.
     $script:Waits = 0
-    function Test-RusticRunning { param($Directory); return $script:Waits -lt 122 }
+    function Test-RusticRunning { param($Directory); return $script:Waits -lt 422 }
     $script:DeferredRestores = 0
     function Start-Process {
         param($FilePath, $ArgumentList, $WorkingDirectory)
         Assert-Equal $FilePath (Join-Path $temp 'rustic-project-manager.exe') 'Deferral restores the installed desktop, never Setup'
-        Assert-Equal ($script:Waits -ge 119) $true 'Allow graceful closure before deferring'
+        Assert-Equal ($script:Waits -eq 119) $true 'Allow graceful closure before deferring'
         $script:DeferredRestores++
     }
     Set-Content -LiteralPath (Join-Path $temp 'install-request.txt') -Value "$($next.tag_name)`n$([guid]::NewGuid())"

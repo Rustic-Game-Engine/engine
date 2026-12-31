@@ -39,7 +39,7 @@ fn run() -> Result<(), String> {
     {
         return Ok(());
     }
-    if let Err(error) = engine_platform::start_desktop_updater() {
+    if let Err(error) = engine_desktop::check_for_updates_on_startup(app_icon) {
         eprintln!("Could not start automatic updates: {error}");
     }
     let platform_paths = NativePlatformPaths::discover()
