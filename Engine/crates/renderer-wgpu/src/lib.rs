@@ -357,7 +357,7 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     let ambient = frame_lighting.ambient.rgb * frame_lighting.ambient.w;
     var radiance = color.rgb * ambient * ao * (1. - strength);
     // Keep the legacy diffuse response continuous at the slider's zero endpoint.
-    let pbr_weight = select(strength, 1., surface.mask.x != 0u || surface.factors.z>0.5 || uniforms.effect.z>0.5);
+    let pbr_weight = select(strength, 1., surface.mask.w != 0u || surface.factors.z>0.5 || uniforms.effect.z>0.5);
     if frame_lighting.medium.z>0. {
         let rough=roughness(input.uv);
         let metal=metalness(input.uv);

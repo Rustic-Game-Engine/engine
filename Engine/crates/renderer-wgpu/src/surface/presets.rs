@@ -193,7 +193,7 @@ mod tests {
                 );
                 for pixel in map.pixels() {
                     let [r, g, b, a] = pixel.0;
-                    assert_eq!([r, r, 1.0], [g, b, a]);
+                    assert_eq!([r, r, 1.0].map(f32::to_bits), [g, b, a].map(f32::to_bits));
                     assert!((0.0..=1.0).contains(&r), "{preset:?}");
                 }
             }

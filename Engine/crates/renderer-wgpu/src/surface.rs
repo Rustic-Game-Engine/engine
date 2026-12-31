@@ -295,7 +295,11 @@ fn upload(
     bytes.extend_from_slice(&mask.to_le_bytes());
     bytes.extend_from_slice(&u32::from(material.terrain_layer).to_le_bytes());
     bytes.extend_from_slice(&u32::from(use_pattern).to_le_bytes());
-    bytes.extend_from_slice(&[0; 4]);
+    // Generated Plastic maps keep the default reflection slider's diffuse endpoint.
+    let mapped_lighting = material.preset != engine_world::TexturePreset::Plastic
+        || !material.maps.is_empty()
+        || material.orm_map.is_some();
+    bytes.extend_from_slice(&u32::from(mapped_lighting).to_le_bytes());
     bytes.extend(f32_bytes(&material.base_color));
     bytes.extend(f32_bytes(&[
         material.emissive_color[0],
