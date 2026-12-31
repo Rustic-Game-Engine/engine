@@ -17,9 +17,27 @@ pub enum EditorTab {
     ContentBrowser,
     Console,
     Settings,
+    TerrainBrush,
+    TerrainMaterials,
+    TerrainMaterialEditor,
+    TerrainWater,
+    TerrainSelection,
+    TerrainGeneration,
+    TerrainProperties,
+    TerrainRendering,
 }
 
 impl EditorTab {
+    pub const TERRAIN: [Self; 8] = [
+        Self::TerrainBrush,
+        Self::TerrainMaterials,
+        Self::TerrainMaterialEditor,
+        Self::TerrainWater,
+        Self::TerrainSelection,
+        Self::TerrainGeneration,
+        Self::TerrainProperties,
+        Self::TerrainRendering,
+    ];
     pub const ALL: [Self; 6] = [
         Self::Viewport3d,
         Self::Viewport2d,
@@ -40,6 +58,14 @@ impl EditorTab {
             Self::ContentBrowser => "Explorer",
             Self::Console => "Terminal",
             Self::Settings => "Settings",
+            Self::TerrainBrush => "Brush Settings",
+            Self::TerrainMaterials => "Terrain Materials",
+            Self::TerrainMaterialEditor => "Material Editor",
+            Self::TerrainWater => "Water Editor",
+            Self::TerrainSelection => "Terrain Selection",
+            Self::TerrainGeneration => "Terrain Generation",
+            Self::TerrainProperties => "Terrain Properties",
+            Self::TerrainRendering => "Terrain Rendering Settings",
         }
     }
 }

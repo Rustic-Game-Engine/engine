@@ -307,6 +307,20 @@ impl SceneEnvironment {
         Ok(settings)
     }
 
+    /// Returns the edited cell alongside ordinary settings when requested.
+    /// # Errors
+    /// Returns an error for an invalid coordinate or serialization failure.
+    pub fn settings_after_edit(
+        &self,
+        patch: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let mut settings = self.settings_json().map_err(|e| e.to_string())?;
+        if let (Some(value), Some(t)) = (patch.get("terrain_edit"), &self.terrain) {
+            settings["terrain_sample"] = t.sample_region(value)?;
+        }
+        Ok(settings)
+    }
+
     /// Validate a partial update without changing the live or authored scene.
     ///
     /// # Errors
@@ -318,6 +332,9 @@ impl SceneEnvironment {
             .ok_or("environment settings must be an object")?;
         let mut value = self.settings_json().map_err(|e| e.to_string())?;
         for (name, setting) in fields {
+            if name == "terrain_edit" {
+                continue;
+            }
             if name == "wind" && setting.is_null() {
                 value["wind"] = serde_json::Value::Null;
             } else if matches!(name.as_str(), "time" | "wind") {
@@ -344,6 +361,12 @@ impl SceneEnvironment {
         let mut environment: Self = serde_json::from_value(value)
             .map_err(|e| format!("invalid environment settings: {e}"))?;
         environment.terrain.clone_from(&self.terrain);
+        if let Some(edit) = fields.get("terrain_edit") {
+            environment
+                .terrain
+                .get_or_insert_default()
+                .edit_region(edit)?;
+        }
         environment.clouds_added =
             self.clouds_added || (self.has_clouds() && !environment.has_clouds());
         if !environment.is_valid() {
@@ -623,5 +646,66 @@ mod tests {
             assert!(!world.contains(id));
             assert_eq!(world.environment(), &SceneEnvironment::default());
         }
+    }
+}
+
+#[cfg(test)]
+mod terrain_api_tests {
+    use super::SceneEnvironment;
+    use serde_json::json;
+    #[test]
+    fn terrain_volume_water_script_roundtrip() {
+        let patch =
+            json!({"terrain_edit":{"x":1,"y":2,"z":1,"depth":0.5,"source":0.25,"budget":2}});
+        let scene = SceneEnvironment::default()
+            .patched_settings(&patch)
+            .unwrap();
+        let sample = scene.settings_after_edit(&patch).unwrap();
+        assert_eq!(sample["terrain_sample"]["depth"], 0.5);
+        assert_eq!(sample["terrain_sample"]["remaining"], 2.);
+        let invalid = json!({"terrain_edit":{"x":1,"y":2,"z":1,"depth":1.5}});
+        assert!(scene.patched_settings(&invalid).is_err());
+    }
+
+    #[test]
+    fn volume_patch_supports_runtime_excavation_and_sampling() {
+        let env = SceneEnvironment::default();
+        let patch = json!({"terrain_edit":{"x":80,"y":8,"z":0,"action":"add","radius":3,"material":"Rock"}});
+        let rock = env.patched_settings(&patch).unwrap();
+        assert_eq!(
+            rock.settings_after_edit(&patch).unwrap()["terrain_sample"]["material"],
+            "Rock"
+        );
+        let cut = json!({"terrain_edit":{"x":80,"y":8,"z":0,"action":"subtract","radius":1}});
+        let cavity = rock.patched_settings(&cut).unwrap();
+        assert_eq!(
+            cavity.settings_after_edit(&cut).unwrap()["terrain_sample"]["solid"],
+            false
+        );
+        assert_eq!(
+            rock.settings_after_edit(&cut).unwrap()["terrain_sample"]["solid"],
+            true
+        );
+        let restored: SceneEnvironment = ron::from_str(&ron::to_string(&cavity).unwrap()).unwrap();
+        assert_eq!(restored, cavity);
+    }
+
+    #[test]
+    fn terrain_region_updates_are_atomic_and_sampled() {
+        let env = SceneEnvironment::default();
+        let patch = json!({"terrain_edit":{"x":0,"z":0,"radius":3,"height":-2,"material":"Wet Sand","source":0.25,"depth":1}});
+        let lake = env.patched_settings(&patch).unwrap();
+        let settings = lake.settings_after_edit(&patch).unwrap();
+        assert_eq!(settings["terrain_sample"]["material"], "Wet Sand");
+        assert_eq!(settings["terrain_sample"]["height"], -2.);
+        assert!(env.terrain.is_none());
+        assert!(
+            lake.patched_settings(&json!({"terrain_edit":{"x":0,"z":0,"depth":-1}}))
+                .is_err()
+        );
+        assert_eq!(
+            lake.terrain.unwrap().cells[0],
+            crate::terrain::Cell::default()
+        );
     }
 }

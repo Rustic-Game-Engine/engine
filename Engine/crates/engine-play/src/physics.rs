@@ -291,6 +291,9 @@ impl PhysicsWorld {
                         apply_air_drag(body, air_velocity, dt);
                     }
                     body.center += body.velocity * dt;
+                    if let Some(t) = &world.environment().terrain {
+                        volume_contacts(body, t, dt);
+                    }
                 }
             }
             // Sweep before resolving overlaps so fast falls cannot cross thin floors.
@@ -485,7 +488,52 @@ fn apply_air_drag(body: &mut Body, air: Vec3, dt: f32) {
 }
 // Integrate pressure over the footprint of each oriented box's world bounds.
 // Occupied columns raise the hydraulic head even for stationary anchored bodies.
+/// Sweep the same world-aligned proxy used by the liquid solver along each axis.
+/// Testing crossed faces lets a body pass under a roof without snapping to its top.
+fn volume_contacts(body: &mut Body, t: &engine_world::terrain::Terrain, dt: f32) {
+    if !body.solid || t.volume.is_empty() {
+        return;
+    }
+    let half = Vec3::new(
+        radius(body, Vec3::X),
+        radius(body, Vec3::Y),
+        radius(body, Vec3::Z),
+    );
+    let destination = body.center;
+    body.center = body.start;
+    for axis in [1, 0, 2] {
+        let mut next = body.center;
+        next[axis] = destination[axis];
+        let mut friction = 0.;
+        let mut limit = next[axis];
+        t.volume.visit(
+            body.center.min(next) - half,
+            body.center.max(next) + half,
+            |point, material| {
+                let lower = point[axis] - half[axis];
+                let upper = point[axis] + 1. + half[axis];
+                if body.center[axis] <= lower && limit > lower {
+                    limit = lower;
+                } else if body.center[axis] >= upper && limit < upper {
+                    limit = upper;
+                    friction = t.palette[material as usize].friction;
+                }
+            },
+        );
+        if limit.to_bits() != next[axis].to_bits() {
+            body.velocity[axis] = 0.;
+            if axis == 1 {
+                let damping = (1. - body.friction * friction * dt * 9.81).max(0.);
+                body.velocity.x *= damping;
+                body.velocity.z *= damping;
+            }
+        }
+        body.center[axis] = limit;
+    }
+}
+
 fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f32) {
+    let mut volume_obstacles = BTreeMap::new();
     let mut occupied = vec![0.; t.cells.len()];
     let dx = t.spacing();
     for b in bodies {
@@ -497,6 +545,7 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
         let mut moment = Vec3::ZERO;
         let mut current = Vec3::ZERO;
         let mut floor = f32::NEG_INFINITY;
+        let mut friction = 1.;
         for z in axis(lo.z)..=axis(hi.z) {
             for x in axis(lo.x)..=axis(hi.x) {
                 let i = z * t.size + x;
@@ -510,7 +559,10 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
                     continue;
                 }
                 let c = t.cells[i];
-                floor = floor.max(c.height);
+                if c.height > floor {
+                    floor = c.height;
+                    friction = t.palette[c.ground as usize].friction;
+                }
                 if c.depth <= 0.0001 {
                     continue;
                 }
@@ -525,28 +577,53 @@ fn water_step(t: &mut engine_world::terrain::Terrain, bodies: &mut [Body], dt: f
                     * displaced;
             }
         }
+        for (cell, fluid) in t.water.cells() {
+            let base = cell.as_vec3();
+            if fluid.amount <= 0.
+                || base.cmpge(hi).any()
+                || (base + 1.).cmple(lo).any()
+                || t.blocks_water(cell)
+            {
+                continue;
+            }
+            let bottom = base.max(lo);
+            let mut surface = fluid.amount.min(1.);
+            if t.water.get(cell + glam::IVec3::Y).amount <= 0. {
+                surface += t.wave(base.x + 0.5, base.z + 0.5, surface).y;
+            }
+            let top = (base + Vec3::new(1., surface, 1.)).min(hi);
+            let sizes = (top - bottom).max(Vec3::ZERO);
+            let displaced = sizes.x * sizes.y * sizes.z;
+            volume += displaced;
+            *volume_obstacles.entry(cell.to_array()).or_insert(0.) += displaced;
+            current += fluid.velocity * displaced;
+            moment += ((bottom + top) * 0.5 - b.center - b.turn * b.com) * displaced;
+        }
         if !b.dynamic {
             continue;
         }
         if b.solid && floor > lo.y {
+            t.disturb(b.center.with_y(lo.y), b.velocity);
             b.center.y = floor + half.y;
             b.velocity.y = b.velocity.y.max(-GRAVITY * dt);
-            let drag = (b.friction * dt * 9.81).min(1.);
+            let drag = (b.friction * friction * dt * 9.81).min(1.);
             b.velocity.x *= 1. - drag;
             b.velocity.z *= 1. - drag;
         }
         // One mass unit is the mass of a cubic metre of water.
-        let lift = (-GRAVITY * b.buoyancy / b.weight).min(10000.);
-        let fraction = (volume / (8. * half.x * half.y * half.z).max(1e-6)).min(1.);
+        let lift = (-GRAVITY * t.density * b.buoyancy / b.weight).min(10000.);
+        let submerged = (volume / (8. * half.x * half.y * half.z).max(1e-6)).min(1.);
         b.velocity.y += (lift * volume).min(500.) * dt;
-        b.velocity = b
-            .velocity
-            .lerp(current / volume.max(1e-6), 1. - (-3. * fraction * dt).exp());
+        b.velocity = b.velocity.lerp(
+            current / volume.max(1e-6),
+            1. - (-t.drag * submerged * dt).exp(),
+        );
         let torque = moment.cross(Vec3::Y * lift);
         b.spin = ((b.spin + torque * dt * 3. / half.length_squared().max(0.01))
-            * (-dt * (0.5 + 4. * fraction)).exp())
+            * (-dt * (0.5 + 4. * submerged)).exp())
         .clamp_length_max(8.);
     }
+    t.water.displacement(&volume_obstacles);
     t.advance(dt, occupied);
 }
 
@@ -855,6 +932,102 @@ mod tests {
         }
     }
 
+    #[test]
+    fn terrain_volume_buoyancy_distinguishes_weight() {
+        use engine_world::terrain::{Terrain, fluid::WaterEdit, volume::Operation};
+        let height = |weight| {
+            let mut world = SceneWorld::new();
+            let mut t = Terrain::default();
+            t.amplitude = 0.;
+            let center = Vec3::new(0., 2., 0.);
+            t.volume.stamp(center, 3., true, Operation::Add(6));
+            t.volume.stamp(center, 2., true, Operation::Subtract);
+            t.stamp_water(
+                center,
+                2.,
+                WaterEdit {
+                    amount: Some(1.),
+                    ..Default::default()
+                },
+                |v| v.y < 0. && v.abs().max_element() < 2.,
+            );
+            let mass = t.water.volume();
+            world
+                .apply_commands(&[WorldCommand::SetEnvironment(
+                    engine_world::SceneEnvironment {
+                        terrain: Some(t),
+                        ..Default::default()
+                    },
+                )])
+                .unwrap();
+            let id = cube(&mut world, Vec3::Y * 1.4, false);
+            let mut value = world.part_attributes(id).unwrap();
+            value.weight = weight;
+            world
+                .apply_commands(&[WorldCommand::SetPartAttributes { entity: id, value }])
+                .unwrap();
+            tick(&mut PhysicsWorld::default(), &mut world, 24);
+            let water = &world.environment().terrain.as_ref().unwrap().water;
+            assert!((water.volume() - mass).abs() < 0.001);
+            world.local_transform(id).unwrap().translation.y
+        };
+        assert!(height(0.4) > height(2.) + 0.25);
+    }
+
+    #[test]
+    fn terrain_density_controls_whether_the_same_cube_floats_or_sinks() {
+        let height = |density| {
+            let mut world = SceneWorld::new();
+            let mut terrain = engine_world::terrain::Terrain::default();
+            terrain.density = density;
+            terrain.amplitude = 0.;
+            for c in &mut terrain.cells {
+                c.depth = 2.;
+            }
+            world
+                .apply_commands(&[WorldCommand::SetEnvironment(
+                    engine_world::SceneEnvironment {
+                        terrain: Some(terrain),
+                        ..Default::default()
+                    },
+                )])
+                .unwrap();
+            let id = cube(&mut world, Vec3::Y * 1.5, false);
+            let mut value = world.part_attributes(id).unwrap();
+            value.weight = 1.;
+            world
+                .apply_commands(&[WorldCommand::SetPartAttributes { entity: id, value }])
+                .unwrap();
+            tick(&mut PhysicsWorld::default(), &mut world, 90);
+            world.local_transform(id).unwrap().translation.y
+        };
+        assert!(height(0.25) < 0.6);
+        assert!(height(2.) > 1.5);
+    }
+
+    #[test]
+    fn volume_supports_a_cube_above_the_ground_field() {
+        let mut terrain = engine_world::terrain::Terrain::default();
+        terrain.volume.stamp(
+            Vec3::new(40., 4., 40.),
+            2.,
+            true,
+            engine_world::terrain::volume::Operation::Add(1),
+        );
+        let mut world = SceneWorld::new();
+        world
+            .apply_commands(&[WorldCommand::SetEnvironment(
+                engine_world::SceneEnvironment {
+                    terrain: Some(terrain),
+                    ..Default::default()
+                },
+            )])
+            .unwrap();
+        let id = cube(&mut world, Vec3::new(40., 8., 40.), false);
+        tick(&mut PhysicsWorld::default(), &mut world, 90);
+        let y = world.local_transform(id).unwrap().translation.y;
+        assert!((y - 6.5).abs() < 0.01, "actual height {y}");
+    }
     #[test]
     fn floating_body_disturbs_water_and_conserves_volume() {
         let mut world = SceneWorld::new();

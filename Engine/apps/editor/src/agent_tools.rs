@@ -1513,7 +1513,7 @@ fn edit_environment(document: &mut AuthoringDocument, args: &Value) -> Result<Va
             *panorama = super::textures::import_texture(root, &source)?;
         }
     }
-    let environment = after.settings_json().map_err(|e| e.to_string())?;
+    let environment = after.settings_after_edit(settings)?;
     document.set_environment(after).map_err(|e| e.to_string())?;
     Ok(json!({"environment":environment,"saved":false}))
 }

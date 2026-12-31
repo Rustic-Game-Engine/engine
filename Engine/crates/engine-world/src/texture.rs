@@ -204,6 +204,8 @@ impl TexturePreset {
 pub struct SurfaceTextures {
     #[serde(skip)]
     pub terrain_layer: u8,
+    #[serde(skip)]
+    pub terrain_resolution: u16,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub displacement_only: bool,
     pub preset: TexturePreset,
@@ -242,6 +244,7 @@ impl Default for SurfaceTextures {
     fn default() -> Self {
         Self {
             terrain_layer: 0,
+            terrain_resolution: 0,
             displacement_only: false,
             preset: TexturePreset::default(),
             effect_source: None,

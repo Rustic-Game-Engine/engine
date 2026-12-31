@@ -17,7 +17,8 @@ mod webgl_compat;
 pub use probe_capture::ReflectionProbeReadback;
 mod sky;
 mod terrain;
-pub use terrain::append_terrain;
+pub mod terrain_maps;
+pub use terrain::{append_terrain, append_terrain_at};
 mod sprites;
 mod surface;
 
@@ -128,6 +129,24 @@ fn has_map(layer: u32) -> bool { return (surface.mask.x & (1u << layer)) != 0u; 
 fn sample_map(layer: u32, uv: vec2<f32>, fallback: vec4<f32>) -> vec4<f32> {
     if !has_map(layer) { return fallback; }
     return textureSampleLevel(maps, map_sampler, uv, i32(layer), 0.0);
+}
+// Sample at world-space derivatives so steep faces get the same mip footprint
+// on both sides of a chunk edge. Ignore projections with negligible weight.
+fn terrain_color(position:vec3<f32>, normal:vec3<f32>, dx:vec3<f32>, dy:vec3<f32>) -> vec4<f32> {
+    let w = pow(abs(normal),vec3<f32>(4.0));
+    let scale = surface.uv.xy;
+    let offset = surface.uv.zw;
+    var result=vec4<f32>(0.);
+    if w.x>0.001 {
+        result+=w.x*textureSampleGrad(maps,map_sampler,position.zy*scale+offset,0,dx.zy*scale,dy.zy*scale);
+    }
+    if w.y>0.001 {
+        result+=w.y*textureSampleGrad(maps,map_sampler,position.xz*scale+offset,0,dx.xz*scale,dy.xz*scale);
+    }
+    if w.z>0.001 {
+        result+=w.z*textureSampleGrad(maps,map_sampler,position.xy*scale+offset,0,dx.xy*scale,dy.xy*scale);
+    }
+    return result/(w.x+w.y+w.z);
 }
 fn effect_texcoord(animated:vec2<f32>,base:vec2<f32>)->vec2<f32>{let mask=select(1.,textureSampleLevel(effect_maps,map_sampler,base,1,0.).r,uniforms.effect_options.y>0.5);var uv=animated;if uniforms.effect_misc.x<0.5{uv=mix(base,animated,mask);}if uniforms.effect_options.z>0.5{uv+=(textureSampleLevel(effect_maps,map_sampler,uv+vec2<f32>(uniforms.effect_misc.y),2,0.).rg*2.-vec2<f32>(1.))*uniforms.effect_options.w*mask;}return uv;}
 struct VertexInput {
@@ -328,7 +347,11 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
     if uniforms.lighting.y > 0.5 { return vec4<f32>(display_radiance(uniforms.color.rgb),uniforms.color.a); }
     // Preserve object albedo. Terrain and visual effects author their own pigment.
     var color = uniforms.color;
-    if surface.mask.y>0u || uniforms.effect.z>0.5 {
+    let terrain_dx=dpdx(input.world_position);
+    let terrain_dy=dpdy(input.world_position);
+    if surface.mask.y>0u && surface.mask.y!=20u && surface.factors.z>0.5 && has_map(0u) {
+        color*=surface.base_color * terrain_color(input.world_position,geometric,terrain_dx,terrain_dy);
+    } else if surface.mask.y>0u || uniforms.effect.z>0.5 {
         color*=surface.base_color * sample_map(0u, input.uv, vec4<f32>(1.0));
     }
     if surface.overlay_color.a > 0.0 {
@@ -385,7 +408,9 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
         if pbr_weight > 0. { response = mix(response,brdf(n,coat_n,v,direction,input.uv,color.rgb),pbr_weight); }
         radiance += light.color_intensity.rgb*light.color_intensity.w*attenuation*response*select(1.,sample_shadow(i,input.world_position,dot(n,direction)),uniforms.lighting.z>0.5);
     }
-    radiance += sample_map(6u,input.uv,vec4<f32>(select(0.,1.,surface.factors.z>0.5))).rgb*surface.emissive_color.rgb*surface.strength.y;
+    let heat=uniforms.wind.w;
+    let hot_uv=input.uv+vec2<f32>(sin(input.world_position.z*17.+heat),cos(input.world_position.x*21.+heat))*heat*0.002;
+    radiance += (1.+0.35*heat)*sample_map(6u,hot_uv,vec4<f32>(select(0.,1.,surface.factors.z>0.5))).rgb*surface.emissive_color.rgb*surface.strength.y;
     radiance += color.rgb * uniforms.effect.w * influence;
     if uniforms.effect.x > 0.0 && dissolve_noise < uniforms.effect.x + uniforms.effect.y { radiance += uniforms.edge.rgb * uniforms.edge.w; }
     var probe_weight = 0.;
@@ -2014,7 +2039,7 @@ impl SceneViewportRenderer {
             )?;
         }
         self.write_lighting(scene);
-        self.ensure_grid(&scene.grid_vertices)?;
+        self.ensure_grid(scene, width, height)?;
         for guide in &scene.guides {
             self.ensure_guide(guide)?;
             self.ensure_instance((guide.key, 0));
@@ -2158,7 +2183,11 @@ impl SceneViewportRenderer {
             if let Some(grid) = &self.grid {
                 let key = (u64::MAX, 0);
                 if let Some(instance) = self.instances.get(&key) {
-                    pass.set_pipeline(&self.line_pipeline);
+                    pass.set_pipeline(if self.grid_ribbons() {
+                        &self.double_sided_pipeline
+                    } else {
+                        &self.line_pipeline
+                    });
                     pass.set_bind_group(0, &instance.bind_group, &[]);
                     pass.set_vertex_buffer(0, grid.vertices.slice(..));
                     pass.set_index_buffer(grid.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -2423,12 +2452,62 @@ impl SceneViewportRenderer {
         Ok(())
     }
 
-    fn ensure_grid(&mut self, positions: &[[f32; 3]]) -> Result<(), RendererError> {
+    // Mesa software Vulkan can rasterize clipped long lines as screen-filling
+    // triangles. Use explicit narrow world-space ribbons on that backend.
+    fn grid_ribbons(&self) -> bool {
+        let d = &self.context.diagnostics;
+        d.backend == RendererBackend::Vulkan && d.adapter_name.to_lowercase().contains("llvmpipe")
+    }
+
+    fn ensure_grid(
+        &mut self,
+        scene: &ViewportScene,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RendererError> {
+        let positions = scene.grid_vertices.as_slice();
         if positions.is_empty() {
             self.grid = None;
             self.ensure_instance((u64::MAX, 0));
             return Ok(());
         }
+        let ribbons;
+        let positions = if self.grid_ribbons() {
+            // Software Vulkan can leave streaks rasterizing long grid lines.
+            // Keep the ribbon camera-facing and a constant width in pixels.
+            let vp = glam::Mat4::from_cols_array(&scene.view_projection);
+            let inverse = vp.inverse();
+            let viewport_pixels = glam::UVec2::new(width, height).as_vec2();
+            ribbons = positions
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|line| {
+                    let [a, b] = line.map(|p| vp * glam::Vec3::from_array(p).extend(1.0));
+                    // Avoid dividing by w at the eye plane. GPU clipping still
+                    // handles segments that straddle the near plane.
+                    let delta = (b * a.w - a * b.w).truncate().truncate() * viewport_pixels;
+                    let side = (delta.perp().normalize_or_zero() * 1.25 / viewport_pixels)
+                        .extend(0.0)
+                        .extend(0.0);
+                    [
+                        a - side * a.w,
+                        b - side * b.w,
+                        b + side * b.w,
+                        a - side * a.w,
+                        b + side * b.w,
+                        a + side * a.w,
+                    ]
+                    .map(|p| {
+                        let q = inverse * p;
+                        (q.truncate() / q.w).to_array()
+                    })
+                })
+                .collect::<Vec<_>>();
+            ribbons.as_slice()
+        } else {
+            positions
+        };
         let vertices: Vec<_> = positions
             .iter()
             .map(|position| ViewportVertex {
@@ -2782,7 +2861,16 @@ impl SceneViewportRenderer {
             ) * mesh.textures.wind_response.unwrap_or(0.)
         });
         values.extend(wind.to_array());
-        values.push(0.);
+        let pulse = mesh
+            .and_then(|m| m.textures.terrain_layer.checked_sub(1))
+            .and_then(|slot| {
+                scene.environment.terrain.as_ref().and_then(|t| {
+                    t.palette
+                        .get(usize::from(slot))
+                        .map(|g| g.behavior.heat * (1.25 + (t.time * 3.).sin()))
+                })
+            });
+        values.push(pulse.unwrap_or(0.));
         if let Some(decal) = decal {
             let direction = decal
                 .transform
@@ -5577,13 +5665,13 @@ fn base_game_scene(
         });
     scene.default_sky = !is_2d;
     scene.environment = world.environment().clone();
-    if let Some(t) = &scene.environment.terrain {
-        append_terrain(t, &mut scene.meshes);
-    }
     scene.camera_position = glam::Mat4::from_cols_array(&camera.transform)
         .w_axis
         .truncate()
         .to_array();
+    if let Some(t) = &scene.environment.terrain {
+        append_terrain_at(t, &mut scene.meshes, Some(scene.camera_position.into()));
+    }
     scene.view_projection = camera.view_projection(aspect).to_cols_array();
     for primitive in extracted.primitives {
         let Some((mesh_key, geometry)) = cache.primitive(&primitive.primitive) else {
