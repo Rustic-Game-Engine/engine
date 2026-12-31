@@ -1,5 +1,6 @@
 //! Persistent half-float texture arrays. Color maps decode to linear light;
 //! scalar and normal maps retain their raw channels. HDR keeps values above one.
+mod ground;
 mod presets;
 use super::*;
 use engine_world::{SurfaceTextures, TextureMap};
@@ -118,6 +119,11 @@ impl SurfaceCache {
 }
 pub(super) fn load(root: &Path, relative: &str) -> Result<image::Rgba32FImage, RendererError> {
     let fail = |e| RendererError::InvalidMesh(format!("Texture {relative}: {e}"));
+    if let Some(bytes) = crate::terrain_maps::embedded(relative) {
+        return image::load_from_memory(bytes)
+            .map(|im| im.to_rgba32f())
+            .map_err(|e| fail(e.to_string()));
+    }
     let root = root.canonicalize().map_err(|e| fail(e.to_string()))?;
     let path = root
         .join(relative)
@@ -176,10 +182,30 @@ fn upload(
     let mut size = [1, 1];
     let mut mask = 0u32;
     let overlay = material.image_texture.as_ref();
-    let (mut pattern, mut finish) = presets::generated(material);
-    let use_pattern = pattern.is_some();
+    let cap = match material.terrain_resolution {
+        256 | 512 | 1024 | 2048 => u32::from(material.terrain_resolution),
+        _ => 1024,
+    };
+    let bundled = ground::bundled(material);
     for (i, kind) in TextureMap::ALL.iter().enumerate() {
+        if bundled {
+            if material.maps.contains_key(kind) {
+                mask |= 1 << i;
+            }
+            size = [cap, cap];
+            continue;
+        }
         let image = if let Some(path) = material.maps.get(kind) {
+            let high;
+            let path = if cap > 512
+                && material.terrain_resolution > 512
+                && path.starts_with("builtin/terrain/")
+            {
+                high = path.replacen("terrain/", "terrain/high/", 1);
+                &high
+            } else {
+                path
+            };
             load_color(root, path, kind.is_color())?
         } else {
             let Some(generated) = (match kind {
@@ -192,8 +218,8 @@ fn upload(
             generated
         };
         // Bound GPU residency per material; authoring retains the original files.
-        size[0] = size[0].max(image.width().min(1024));
-        size[1] = size[1].max(image.height().min(1024));
+        size[0] = size[0].max(image.width().min(cap));
+        size[1] = size[1].max(image.height().min(cap));
         mask |= 1 << i;
         images.push((i, image));
     }
@@ -212,8 +238,8 @@ fn upload(
                 .position(|value| *value == kind)
                 .unwrap_or(0);
             let image = split_orm_channel(&packed, channel);
-            size[0] = size[0].max(image.width().min(1024));
-            size[1] = size[1].max(image.height().min(1024));
+            size[0] = size[0].max(image.width().min(cap));
+            size[1] = size[1].max(image.height().min(cap));
             mask |= 1 << layer;
             images.push((layer, image));
         }
@@ -223,15 +249,26 @@ fn upload(
         size: wgpu::Extent3d {
             width: size[0],
             height: size[1],
-            depth_or_array_layers: 17,
+            depth_or_array_layers: (32 - mask.leading_zeros()).max(2),
         },
-        mip_level_count: 1,
+        mip_level_count: if material.terrain_layer != 0 && material.pbr {
+            size[0].max(size[1]).ilog2() + 1
+        } else {
+            1
+        },
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
+        format: if bundled {
+            wgpu::TextureFormat::Rgba8Unorm
+        } else {
+            wgpu::TextureFormat::Rgba16Float
+        },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    if bundled {
+        ground::upload(queue, &texture, material)?;
+    }
     for (i, image) in images {
         upload_image(queue, &texture, &image, size, u32::try_from(i).unwrap_or(0));
     }
@@ -275,6 +312,12 @@ fn upload(
         address_mode_v: wgpu::AddressMode::Repeat,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: if material.terrain_layer != 0 && material.pbr {
+            4
+        } else {
+            1
+        },
         ..Default::default()
     });
     let (roughness, metallic) = presets::factors(material.preset);
@@ -369,47 +412,59 @@ fn upload_image(
     size: [u32; 2],
     layer: u32,
 ) {
-    let image = image::imageops::resize(
+    let mut image = image::imageops::resize(
         image,
         size[0],
         size[1],
         image::imageops::FilterType::Triangle,
     );
-    let bytes: Vec<_> = image
-        .as_raw()
-        .iter()
-        .flat_map(|v| {
-            half::f16::from_f32(if v.is_finite() {
-                v.clamp(-65504.0, 65504.0)
-            } else {
-                0.0
+    let mut size = size;
+    for mip_level in 0..texture.mip_level_count() {
+        if mip_level > 0 {
+            size = size.map(|v| (v / 2).max(1));
+            image = image::imageops::resize(
+                &image,
+                size[0],
+                size[1],
+                image::imageops::FilterType::Triangle,
+            );
+        }
+        let bytes: Vec<_> = image
+            .as_raw()
+            .iter()
+            .flat_map(|v| {
+                half::f16::from_f32(if v.is_finite() {
+                    v.clamp(-65504.0, 65504.0)
+                } else {
+                    0.0
+                })
+                .to_le_bytes()
             })
-            .to_le_bytes()
-        })
-        .collect();
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: 0,
-                y: 0,
-                z: layer,
+            .collect();
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
             },
-            aspect: wgpu::TextureAspect::All,
-        },
-        &bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(size[0] * 8),
-            rows_per_image: Some(size[1]),
-        },
-        wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-    );
+            &bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size[0] * 8),
+                rows_per_image: Some(size[1]),
+            },
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+    }
 }
 
 #[cfg(test)]

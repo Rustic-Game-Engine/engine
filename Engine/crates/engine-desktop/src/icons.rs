@@ -11,6 +11,7 @@ pub fn install_loaders(context: &egui::Context) {
 #[derive(Clone, Copy)]
 pub enum Icon {
     Move3d,
+    Mountain,
     Rotate3d,
     Scaling,
     Folder,
@@ -84,6 +85,7 @@ impl Icon {
     pub fn source(self) -> egui::ImageSource<'static> {
         match self {
             Self::Move3d => egui::include_image!("../../../assets/icons/lucide/move-3d.svg"),
+            Self::Mountain => egui::include_image!("../../../assets/icons/lucide/mountain.svg"),
             Self::Rotate3d => egui::include_image!("../../../assets/icons/lucide/rotate-3d.svg"),
             Self::Scaling => egui::include_image!("../../../assets/icons/lucide/scaling.svg"),
             Self::Folder => egui::include_image!("../../../assets/icons/lucide/folder.svg"),

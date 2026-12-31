@@ -701,6 +701,7 @@ mod tests {
             play_keys: BTreeSet::new(),
             camera: &mut EditorCamera::default(),
             viewport_extent: &mut [640, 480],
+            terrain: &mut crate::terrain::Workspace::default(),
             gizmo: &mut GizmoSettings::default(),
             gizmo_drag: &mut None,
             gizmo_widget: &mut transform_widget::TransformWidget::default(),
