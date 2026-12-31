@@ -187,6 +187,8 @@ fn upload(
         _ => 1024,
     };
     let bundled = ground::bundled(material);
+    let (mut pattern, mut finish) = presets::generated(material);
+    let use_pattern = pattern.is_some();
     for (i, kind) in TextureMap::ALL.iter().enumerate() {
         if bundled {
             if material.maps.contains_key(kind) {
