@@ -2039,7 +2039,7 @@ impl SceneViewportRenderer {
             )?;
         }
         self.write_lighting(scene);
-        self.ensure_grid(&scene.grid_vertices)?;
+        self.ensure_grid(scene, width, height)?;
         for guide in &scene.guides {
             self.ensure_guide(guide)?;
             self.ensure_instance((guide.key, 0));
@@ -2459,7 +2459,13 @@ impl SceneViewportRenderer {
         d.backend == RendererBackend::Vulkan && d.adapter_name.to_lowercase().contains("llvmpipe")
     }
 
-    fn ensure_grid(&mut self, positions: &[[f32; 3]]) -> Result<(), RendererError> {
+    fn ensure_grid(
+        &mut self,
+        scene: &ViewportScene,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RendererError> {
+        let positions = scene.grid_vertices.as_slice();
         if positions.is_empty() {
             self.grid = None;
             self.ensure_instance((u64::MAX, 0));
@@ -2467,16 +2473,35 @@ impl SceneViewportRenderer {
         }
         let ribbons;
         let positions = if self.grid_ribbons() {
+            // Software Vulkan can leave streaks rasterizing long grid lines.
+            // Keep the ribbon camera-facing and a constant width in pixels.
+            let vp = glam::Mat4::from_cols_array(&scene.view_projection);
+            let inverse = vp.inverse();
+            let viewport_pixels = glam::UVec2::new(width, height).as_vec2();
             ribbons = positions
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .flat_map(|line| {
-                    let a = glam::Vec3::from_array(line[0]);
-                    let b = glam::Vec3::from_array(line[1]);
-                    let side = (b - a).cross(glam::Vec3::Y).normalize_or_zero() * 0.012;
-                    [a - side, b - side, b + side, a - side, b + side, a + side]
-                        .map(|p| p.to_array())
+                    let [a, b] = line.map(|p| vp * glam::Vec3::from_array(p).extend(1.0));
+                    // Avoid dividing by w at the eye plane. GPU clipping still
+                    // handles segments that straddle the near plane.
+                    let delta = (b * a.w - a * b.w).truncate().truncate() * viewport_pixels;
+                    let side = (delta.perp().normalize_or_zero() * 1.25 / viewport_pixels)
+                        .extend(0.0)
+                        .extend(0.0);
+                    [
+                        a - side * a.w,
+                        b - side * b.w,
+                        b + side * b.w,
+                        a - side * a.w,
+                        b + side * b.w,
+                        a + side * a.w,
+                    ]
+                    .map(|p| {
+                        let q = inverse * p;
+                        (q.truncate() / q.w).to_array()
+                    })
                 })
                 .collect::<Vec<_>>();
             ribbons.as_slice()

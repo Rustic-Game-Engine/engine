@@ -71,8 +71,10 @@ def main():
         llvm = Path(environment.get('ProgramFiles', 'C:/Program Files')) / 'LLVM' / 'bin'
         if (llvm / 'libclang.dll').is_file():
             environment['LIBCLANG_PATH'] = str(llvm)
+    # Static data (including the embedded terrain sets) and stack already
+    # occupy ~115 MiB before the browser runtime makes its first allocation.
     options = [
-        '-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=67108864', '-sSTACK_SIZE=8388608',
+        '-sALLOW_MEMORY_GROWTH=1', '-sINITIAL_MEMORY=201326592', '-sSTACK_SIZE=8388608',
         '-sENVIRONMENT=web', '-sEXIT_RUNTIME=0', '-sFORCE_FILESYSTEM=1',
         '-sMIN_WEBGL_VERSION=2', '-sMAX_WEBGL_VERSION=2', '-sFULL_ES3=1',
         '-sEXPORTED_FUNCTIONS=["_main","_rustic_tick"]',

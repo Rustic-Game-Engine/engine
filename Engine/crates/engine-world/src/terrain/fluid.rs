@@ -168,7 +168,10 @@ impl Terrain {
             let below = neighbor.amount + neighbor.occupied;
             send(IVec3::NEG_Y, (1. - below).min(9.81 * dt), &mut left);
             let head = left + cell.occupied;
-            let lateral = (dt * 3.).min(0.249);
+            // A falling column has no horizontal pressure until it is backed
+            // by terrain or a nearly full cell. Keep free falls coherent.
+            let supported = below >= 0.995 || self.blocks_water(p - IVec3::Y);
+            let lateral = if supported { (dt * 3.).min(0.249) } else { 0. };
             for dir in SIDES {
                 let adj = self.water.get(p + dir);
                 let other = adj.amount + adj.occupied;
@@ -183,8 +186,10 @@ impl Terrain {
                 IVec3::Y,
                 if blocked {
                     left
-                } else {
+                } else if supported {
                     (left + cell.occupied - 1.).max(0.)
+                } else {
+                    0.
                 },
                 &mut left,
             );
@@ -201,6 +206,29 @@ impl Terrain {
 mod tests {
     use super::super::volume::Operation;
     use super::*;
+    #[test]
+    fn terrain_waterfall_does_not_form_suspended_sheets() {
+        let mut t = Terrain::default();
+        t.stamp_water(
+            Vec3::new(0.5, 5.5, 0.5),
+            0.,
+            WaterEdit {
+                amount: Some(1.),
+                ..Default::default()
+            },
+            |_| true,
+        );
+        for _ in 0..120 {
+            t.advance_volume_water(1. / 120.);
+            assert!(
+                t.water
+                    .cells()
+                    .all(|(p, _)| p.y == 0 || (p.x == 0 && p.z == 0))
+            );
+        }
+        assert!(t.water.get(IVec3::X).amount > 0.);
+        assert!((t.water.volume() - 1.).abs() < 1e-5);
+    }
     #[test]
     fn water_falls_and_flows_under_roof_after_opening_barrier() {
         let mut t = Terrain::default();
