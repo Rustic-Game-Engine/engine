@@ -5,12 +5,17 @@ when Project Manager or the editor starts. Older installations need one manual
 upgrade from [GitHub Releases](https://github.com/Rustic-Game-Engine/engine/releases)
 to receive this feature. No Rust toolchain or GitHub login is needed.
 
-The updater checks on launch and every two minutes while Rustic is open, including
+The updater checks on launch and every seven minutes while Rustic is open, including
 while a previously downloaded update is waiting for the apps to close. A newer release
 replaces the waiting update after its installer has been verified. It includes the
 project's `vM.m-Pre-Alpha` releases, orders versions numerically, and also recognizes
 `vM.m.p` stable releases. GitHub's latest-release shortcut is not used because it
 excludes prereleases. Drafts and unrelated tag formats are ignored.
+
+On launch, a small **Checking for updates…** window appears before Project
+Manager or the editor opens. It closes after at most four seconds, even offline.
+Slow checks and downloads continue in the background. If another Rustic window
+already has the updater running, both windows share that worker.
 
 A newer Windows x64 installer downloads in the background. Its byte count and
 SHA-256 must match the asset metadata returned by GitHub's HTTPS API before Setup
@@ -68,7 +73,7 @@ names and IDs once a minute. Downloads disable PowerShell's progress rendering;
 retries reuse an existing installer only after rechecking its size and SHA-256.
 A file lock prevents duplicate workers from the same
 user and installation. Network/API rate-limit and Setup failures leave the current
-application usable and retry after two minutes while it remains open or on a later
+application usable and retry after seven minutes while it remains open or on a later
 launch. If download completed but Setup has not started, close remaining Rustic
 windows, standalone games and workers. Agent backends are stopped automatically
 once these close; termination failures are recorded in `update.log`. If a client

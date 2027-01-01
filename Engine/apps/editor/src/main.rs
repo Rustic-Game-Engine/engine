@@ -91,7 +91,7 @@ fn main() -> ExitCode {
     if let Err(error) = install_user_agent_integrations() {
         eprintln!("Could not install user AI-agent skill/plugin: {error}");
     }
-    if let Err(error) = engine_platform::start_desktop_updater() {
+    if let Err(error) = engine_desktop::check_for_updates_on_startup(app_icon) {
         eprintln!("Could not start automatic updates: {error}");
     }
     let title = format!("{} — Rustic Editor", project.metadata().name);
