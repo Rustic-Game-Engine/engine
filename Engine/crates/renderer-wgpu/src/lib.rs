@@ -18,7 +18,7 @@ pub use probe_capture::ReflectionProbeReadback;
 mod sky;
 mod terrain;
 pub mod terrain_maps;
-pub use terrain::{append_terrain, append_terrain_at};
+pub use terrain::{append_terrain, append_terrain_at, append_terrain_preview};
 mod sprites;
 mod surface;
 
@@ -165,10 +165,19 @@ struct VertexOutput {
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     let sine=sin(uniforms.surface_effect.x);let cosine=cos(uniforms.surface_effect.x);
-    let uv=select(input.uv,input.position.xz+vec2<f32>(input.uv.x,0.),surface.mask.y==20u)-vec2<f32>(0.5);
+    // Water carries phase and depth in UV. Project vertical cell faces along their height.
+    var texcoord = input.uv;
+    if surface.mask.y == 20u {
+        texcoord = input.position.xz;
+        if input.normal.y == 0. {
+            texcoord = select(input.position.xy, input.position.zy, abs(input.normal.x) > 0.5);
+        }
+        texcoord.x += max(input.uv.x, 0.);
+    }
+    let uv = texcoord - vec2<f32>(0.5);
     output.uv = vec2<f32>(uv.x*cosine-uv.y*sine,uv.x*sine+uv.y*cosine)+vec2<f32>(0.5);
     output.uv = (output.uv * surface.uv.xy + surface.uv.zw) * uniforms.surface_uv.xy + uniforms.surface_uv.zw;
-    let base_uv=input.uv*surface.uv.xy+surface.uv.zw;output.local_position=vec3<f32>(base_uv,0.);let geometry_uv=effect_texcoord(output.uv,base_uv);
+    let base_uv=texcoord*surface.uv.xy+surface.uv.zw;output.local_position=vec3<f32>(base_uv,0.);let geometry_uv=effect_texcoord(output.uv,base_uv);
     output.overlay_uv = select(input.uv * surface.overlay_uv.xy + surface.overlay_uv.zw,input.uv,surface.mask.y==20u);
     var position = input.position+uniforms.wind.xyz*input.position.y*input.position.y;
     if uniforms.lighting.y < 0.5 && has_map(5u) {
@@ -339,7 +348,8 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
         let weights=vec3<f32>(0.2126,0.7152,0.0722);
         n=normalize(n-(tangent*dot(weights,dhx)+cross(n,tangent)*dot(weights,dhy))*surface.factors.y);
     }
-    if surface.mask.y==20u {
+    // Negative phase marks still editor water. Keep authored normal maps in both modes.
+    if surface.mask.y==20u && input.overlay_uv.x >= 0. {
         let p=input.uv;
         let ripple=vec2<f32>(sin(13.0*p.x+4.0*p.y)+sin(21.0*p.y-7.0*p.x),cos(17.0*p.y+8.0*p.x));
         n=normalize(n+vec3<f32>(ripple.x,0,ripple.y)*0.045);
@@ -372,7 +382,7 @@ fn surface_discard(input:VertexOutput){if uniforms.effect_misc.x>0.5&&uniforms.e
         let cosine=clamp(dot(n,v),0.,1.);
         let reflection=0.02+0.98*pow(1.-cosine,5.);
         let optical_depth=input.overlay_uv.y/max(cosine,0.25);
-        color.a=1.-(1.-reflection)*exp(-0.9*optical_depth);
+        color.a=surface.base_color.a*base_sample.a*(1.-(1.-reflection)*exp(-0.9*optical_depth));
         color=vec4<f32>(color.rgb*exp(-vec3<f32>(0.34,0.12,0.06)*optical_depth),color.a);
     }
     let ao = mix(1.,clamp(sample_map(4u,input.uv,vec4<f32>(1.0)).r,0.0,1.0),surface.factors.x);

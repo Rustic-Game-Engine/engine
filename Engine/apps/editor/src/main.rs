@@ -4459,7 +4459,7 @@ fn viewport_scene(
         }
     }
     if let Some(t) = preview_terrain.or(document.world().environment().terrain.as_ref()) {
-        renderer_wgpu::append_terrain_at(t, &mut meshes, Some(camera.position()));
+        renderer_wgpu::append_terrain_preview(t, &mut meshes, Some(camera.position()));
     }
     geometry_cache.finish_frame();
     ViewportScene {

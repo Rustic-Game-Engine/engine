@@ -16,6 +16,40 @@ pub fn append_terrain(terrain: &Terrain, out: &mut Vec<ViewportMesh>) {
     append_terrain_at(terrain, out, None);
 }
 pub fn append_terrain_at(terrain: &Terrain, out: &mut Vec<ViewportMesh>, camera: Option<Vec3>) {
+    append_with_motion(terrain, out, camera, WaterMotion::Running);
+}
+
+/// Draw authored water levels without simulating waves, even at nonzero scene time.
+pub fn append_terrain_preview(
+    terrain: &Terrain,
+    out: &mut Vec<ViewportMesh>,
+    camera: Option<Vec3>,
+) {
+    append_with_motion(terrain, out, camera, WaterMotion::Still);
+}
+
+#[derive(Clone, Copy)]
+enum WaterMotion {
+    Still,
+    Running,
+}
+
+impl WaterMotion {
+    fn phase(self, terrain: &Terrain) -> f32 {
+        // The water shader reserves negative phase for editing. Zero is a live frame.
+        match self {
+            Self::Still => -1.,
+            Self::Running => terrain.time * terrain.speed * 0.1,
+        }
+    }
+}
+
+fn append_with_motion(
+    terrain: &Terrain,
+    out: &mut Vec<ViewportMesh>,
+    camera: Option<Vec3>,
+    motion: WaterMotion,
+) {
     if !terrain.valid() {
         return;
     }
@@ -56,6 +90,7 @@ pub fn append_terrain_at(terrain: &Terrain, out: &mut Vec<ViewportMesh>, camera:
                 terrain,
                 &heights,
                 &bed,
+                motion,
                 std::sync::Arc::make_mut(&mut batches[19].geometry),
             );
             continue;
@@ -104,7 +139,7 @@ pub fn append_terrain_at(terrain: &Terrain, out: &mut Vec<ViewportMesh>, camera:
                 .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         }
     }
-    append_cave_water(terrain, &mut batches[19], camera);
+    append_cave_water(terrain, &mut batches[19], camera, motion);
     append_volume(terrain, &mut batches, camera);
     append_spray(terrain, &mut batches);
     detail::append(terrain, &bed, camera, &mut batches);
@@ -157,7 +192,12 @@ fn append_volume(terrain: &Terrain, batches: &mut [ViewportMesh], camera: Option
 
 // Emit only exposed faces. Neighbouring cells share the same wave sample
 // along a full edge and waterfalls expose a vertical sheet down to the pool.
-fn append_cave_water(t: &Terrain, batch: &mut ViewportMesh, camera: Option<Vec3>) {
+fn append_cave_water(
+    t: &Terrain,
+    batch: &mut ViewportMesh,
+    camera: Option<Vec3>,
+    motion: WaterMotion,
+) {
     use glam::IVec3;
     let mesh = std::sync::Arc::make_mut(&mut batch.geometry);
     for (cell, fluid) in t.water.cells() {
@@ -207,7 +247,8 @@ fn append_cave_water(t: &Terrain, batch: &mut ViewportMesh, camera: Option<Vec3>
                 center + u + v,
                 center - u + v,
             ] {
-                if !bottom
+                if matches!(motion, WaterMotion::Running)
+                    && !bottom
                     && p.y >= base.y + fill - 0.0001
                     && t.water.get(cell + IVec3::Y).amount <= 0.
                 {
@@ -216,7 +257,7 @@ fn append_cave_water(t: &Terrain, batch: &mut ViewportMesh, camera: Option<Vec3>
                 mesh.vertices.push(ViewportVertex {
                     position: p.to_array(),
                     normal: normal.to_array(),
-                    uv: [t.time * t.speed * 0.1, fill],
+                    uv: [motion.phase(t), fill],
                 });
             }
             mesh.indices.extend([i, i + 2, i + 1, i, i + 3, i + 2]);
@@ -263,7 +304,13 @@ fn append_spray(terrain: &Terrain, batches: &mut Vec<ViewportMesh>) {
     clippy::many_single_char_names,
     reason = "local grid and UV coordinates and triangle indices"
 )]
-fn build_water(terrain: &Terrain, levels: &[f32], bed: &[f32], mesh: &mut ViewportGeometry) {
+fn build_water(
+    terrain: &Terrain,
+    levels: &[f32],
+    bed: &[f32],
+    motion: WaterMotion,
+    mesh: &mut ViewportGeometry,
+) {
     if !terrain.cells.iter().any(|c| c.depth >= 0.001) {
         return;
     }
@@ -296,13 +343,16 @@ fn build_water(terrain: &Terrain, levels: &[f32], bed: &[f32], mesh: &mut Viewpo
                     let depth = (y - interpolate(bed)).max(0.);
                     let px = (x as f32 + u) * terrain.spacing() - terrain.span * 0.5;
                     let pz = (z as f32 + v) * terrain.spacing() - terrain.span * 0.5;
-                    let position = Vec3::new(px, y, pz) + terrain.wave(px, pz, depth);
+                    let mut position = Vec3::new(px, y, pz);
+                    if matches!(motion, WaterMotion::Running) {
+                        position += terrain.wave(px, pz, depth);
+                    }
                     ids[index] = vertex_index(mesh.vertices.len());
                     // Planar UVs are generated in the shader. Carry phase and optical depth.
                     mesh.vertices.push(ViewportVertex {
                         position: position.to_array(),
                         normal: [0.; 3],
-                        uv: [terrain.time * terrain.speed * 0.1, depth],
+                        uv: [motion.phase(terrain), depth],
                     });
                 }
                 if a > 0 && b > 0 {
@@ -467,6 +517,62 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "still vertices must preserve exact authored values"
+    )]
+    fn editor_water_preserves_ground_and_volume_levels_until_play() {
+        let mut t = Terrain::default();
+        t.cells[0].depth = 1.;
+        t.stamp_water(
+            Vec3::new(0.5, 4., 1.),
+            0.,
+            engine_world::terrain::fluid::WaterEdit {
+                amount: Some(0.75),
+                ..Default::default()
+            },
+            |_| true,
+        );
+        for time in [0., 2.] {
+            t.time = time;
+            let mut preview = vec![];
+            append_terrain_preview(&t, &mut preview, None);
+            let mut play = vec![];
+            append_terrain(&t, &mut play);
+            let water = |meshes: Vec<ViewportMesh>| {
+                meshes
+                    .into_iter()
+                    .find(|m| m.textures.terrain_layer == 20)
+                    .unwrap()
+            };
+            let still = water(preview);
+            let live = water(play);
+            assert_eq!(still.textures, live.textures);
+            assert_eq!(still.color, live.color);
+            let (ground, volume) = still.geometry.vertices.split_at(9);
+            assert_eq!(volume.len(), 24);
+            assert!(
+                ground
+                    .iter()
+                    .all(|v| v.position[1] == 1. && v.uv == [-1., 1.])
+            );
+            assert!(
+                volume
+                    .iter()
+                    .all(|v| matches!(v.position[1], 4. | 4.75) && v.uv == [-1., 0.75])
+            );
+            let (surface, cells) = live.geometry.vertices.split_at(9);
+            assert!(live.geometry.vertices.iter().all(|v| v.uv[0] >= 0.));
+            assert!(surface.iter().any(|v| (v.position[1] - 1.).abs() > 0.0001));
+            assert!(
+                cells
+                    .iter()
+                    .any(|v| v.position[1] > 4. && (v.position[1] - 4.75).abs() > 0.0001)
+            );
+        }
+    }
+
+    #[test]
     fn adjacent_cave_cells_hide_shared_face() {
         let mut t = Terrain::default();
         for x in [0.5, 1.5] {
@@ -509,8 +615,7 @@ mod pixels {
     use engine_world::{
         Camera, EntitySnapshot, LocalTransform, Primitive, SceneWorld, WorldCommand,
     };
-    #[test]
-    fn water_rays_reflect_the_cube() {
+    fn lake_scene() -> crate::ViewportScene {
         let mut world = SceneWorld::new();
         let mut terrain = Terrain::default();
         terrain.amplitude = 0.;
@@ -545,8 +650,45 @@ mod pixels {
             ])
             .unwrap();
         world.propagate_transforms();
+        crate::game_scene(&world, 1.)
+    }
+
+    #[test]
+    fn still_water_uses_material_without_runtime_ripples() {
         let mut renderer = crate::SceneViewportRenderer::new(crate::BackendRequest::Auto).unwrap();
-        let mut scene = crate::game_scene(&world, 1.);
+        let mut scene = lake_scene();
+        let terrain = scene.environment.terrain.as_mut().unwrap();
+        terrain.ray_tracing = false;
+        // Zero wave amplitude isolates the fragment shader at the first frame of Play.
+        let running = renderer.render(64, 64, &scene).unwrap().unwrap();
+        scene.meshes.retain(|m| m.textures.terrain_layer == 0);
+        append_terrain_preview(
+            scene.environment.terrain.as_ref().unwrap(),
+            &mut scene.meshes,
+            None,
+        );
+        let still = renderer.render(64, 64, &scene).unwrap().unwrap();
+        assert!(
+            still.rgba8 != running.rgba8,
+            "missing runtime ripple shading"
+        );
+        let water = scene
+            .meshes
+            .iter_mut()
+            .find(|m| m.textures.terrain_layer == 20)
+            .unwrap();
+        water.textures.base_color[3] = 0.25;
+        let transparent = renderer.render(64, 64, &scene).unwrap().unwrap();
+        assert!(
+            still.rgba8 != transparent.rgba8,
+            "water ignored material alpha"
+        );
+    }
+
+    #[test]
+    fn water_rays_reflect_the_cube() {
+        let mut renderer = crate::SceneViewportRenderer::new(crate::BackendRequest::Auto).unwrap();
+        let mut scene = lake_scene();
         let reflected = renderer.render(64, 64, &scene).unwrap().unwrap();
         scene.environment.terrain.as_mut().unwrap().ray_tracing = false;
         let flat = renderer.render(64, 64, &scene).unwrap().unwrap();
