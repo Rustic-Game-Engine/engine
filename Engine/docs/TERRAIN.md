@@ -81,6 +81,10 @@ With Y present, depth sets the fill fraction from 0 to 1. A negative source drai
 
 ## Tune the water surface
 
+Paint water on the ground or in the volume layer. The editor shows the depths and cell fills you set, with no procedural waves or ripples. Press **Play** or use **Terrain Test** to see the waves. Stop Play to return to still water. Differences in ground height or cell fill can still create slopes and steps.
+
+To check the material, select **Water** in the material library and open **Edit selected material**. Tint and texture maps remain visible while editing. A custom normal map can make still water look rippled. Clear the normal map to isolate the procedural effect. Base color texture alpha controls how much of the depth-based opacity remains.
+
 Under **Water waves**, try amplitude 0.15 m, wavelength 5 m, speed 1.5 m/s and **Gerstner steepness** 0.65. Three directional waves move vertices in orbits. Steepness changes the horizontal motion that sharpens crests. Shallow cells limit the displacement. **Subdivisions** refines the water surface independently of flow, up to 256 intervals per side. At 128² fidelity the 2× and 4× options both reach this cap.
 
 Turn on **Splash particles** and drop a cube into the lake in Play. Fast changes in displaced water emit short-lived droplets, capped at 512. These particles are visual and do not add water. Currents drag floating objects. Wave crests also change the sampled buoyant lift.
